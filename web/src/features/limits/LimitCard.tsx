@@ -129,7 +129,7 @@ function Card({ id, from, pane }: { id: string; from: 'row' | 'chip'; pane?: str
         ? t('limits.card.unavailableNoRunner')
         : reason === 'agent_outdated'
           ? t('limits.card.unavailableOutdated')
-          : refreshHint();
+          : refreshHint(sub.provider);
 
   const onRefresh = async () => {
     setBusy(true);

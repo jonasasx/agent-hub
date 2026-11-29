@@ -6,6 +6,7 @@ import {
   isAuthErrorText,
   protocolAtLeast,
   type I18nText,
+  type McpActionMode,
   type McpAuthFlowView,
   type McpMachineView,
   type McpPendingAction,
@@ -78,6 +79,29 @@ export async function storeMachineServers(db: Db, runnerId: string, snap: McpSna
   return false;
 }
 
+/** provider-unification 7.3: the servers switched off for a session of a `restart` provider (table session_mcp_disabled). */
+export async function listDisabledServers(db: Db, sessionId: string): Promise<string[]> {
+  const rows = await db.selectFrom('session_mcp_disabled').select('server_name').where('session_id', '=', sessionId).orderBy('server_name').execute();
+  return rows.map(r => r.server_name);
+}
+
+/** The most names the protocol allows in `mcpDisabled` (`mcpDisabledServers` in shared/protocol.ts). */
+export const MCP_DISABLED_MAX = 200;
+
+/** Switch a server off (`disabled`) or on again for the session; both are idempotent. */
+export async function setServerDisabled(db: Db, sessionId: string, server: string, disabled: boolean): Promise<void> {
+  if (disabled) {
+    // the protocol caps the list at MCP_DISABLED_MAX: a longer one would make session.start/resume invalid
+    const have = await listDisabledServers(db, sessionId);
+    if (!have.includes(server) && have.length >= MCP_DISABLED_MAX) throw new Error(`too many disabled MCP servers in session ${sessionId}`);
+    await db
+      .insertInto('session_mcp_disabled')
+      .values({ session_id: sessionId, server_name: server })
+      .onConflict(oc => oc.doNothing())
+      .execute();
+  } else await db.deleteFrom('session_mcp_disabled').where('session_id', '=', sessionId).where('server_name', '=', server).execute();
+}
+
 /** The hub's state of one server: the action in flight and the last action's error. */
 export interface ServerState {
   pending?: McpPendingAction;
@@ -93,6 +117,12 @@ export function persistenceOf(s: Pick<McpServerSnapshot, 'scope' | 'transport'>)
 /** «Войти» is possible for http/sse (not claudeai-proxy, not stdio). */
 export function canAuthOf(s: Pick<McpServerSnapshot, 'transport'>): boolean {
   return s.transport === 'http' || s.transport === 'sse';
+}
+
+/** A server the hub keeps switched off: shown as `disabled` like a server the user switched off in Claude Code, until the agent's own snapshot says so. */
+function disabledRow(s: McpServerSnapshot): McpServerSnapshot {
+  const { error: _error, ...rest } = s;
+  return { ...rest, status: 'disabled' };
 }
 
 export function toServerView(s: McpServerSnapshot, st?: ServerState, gateway?: McpServerGatewayIssue): McpServerView {
@@ -130,6 +160,9 @@ export function toSessionMcpView(
     waking?: boolean;
     /** The gateway issues of the session's machine by registry server name. */
     gateway?: ReadonlyMap<string, McpServerGatewayIssue>;
+    /** 7.3: the mode of the provider's panel actions and the servers the hub keeps switched off for a `restart` provider. */
+    actionMode?: McpActionMode | undefined;
+    disabled?: ReadonlySet<string>;
   },
 ): McpSessionView {
   const servers = rowsOf(row.mcp_servers);
@@ -141,10 +174,11 @@ export function toSessionMcpView(
     live: row.process_alive && o.online,
     observedAt: row.mcp_observed_at ? row.mcp_observed_at.toISOString() : null,
     ...(row.mcp_project_root ? { projectRoot: row.mcp_project_root } : {}),
-    servers: servers.map(s => toServerView(s, o.states?.get(s.name), o.gateway?.get(s.name))),
+    servers: servers.map(s => toServerView(o.disabled?.has(s.name) ? disabledRow(s) : s, o.states?.get(s.name), o.gateway?.get(s.name))),
     authFlows: o.flows ?? [],
     waking: o.waking ?? false,
     authControls: protocolAtLeast(o.protocol, MCP_AUTH_CONTROLS_PROTOCOL),
+    ...(o.actionMode ? { actionMode: o.actionMode } : {}),
   };
 }
 

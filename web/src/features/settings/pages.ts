@@ -5,7 +5,7 @@
 import type { ReactNode } from 'react';
 import type { MessageKey } from '@agent-hub/shared';
 import type { SettingsTab } from '../../store';
-import { profileIcon, railIcon } from '../toolwindows/icons';
+import { menuIcon, profileIcon, railIcon } from '../toolwindows/icons';
 
 /** A real page: every `SettingsTab` except the phone root list. */
 export type SettingsPage = Exclude<SettingsTab, 'index'>;
@@ -30,6 +30,7 @@ export const SETTINGS_GROUPS: PageGroup[] = [
     label: 'settings.group.infra',
     pages: [
       { id: 'machines', label: 'settings.tab.machines' },
+      { id: 'mcp', label: 'settings.tab.mcp' },
       { id: 'subscriptions', label: 'settings.tab.subscriptions', subs: true },
       { id: 'usage', label: 'settings.tab.usage', subs: true },
     ],
@@ -79,6 +80,7 @@ export function availablePages(a: PageAccess): PageDef[] {
 
 const ICONS: Record<SettingsPage, () => ReactNode> = {
   machines: () => railIcon('machines'),
+  mcp: () => menuIcon('mcp'),
   subscriptions: () => railIcon('subs'),
   usage: () => profileIcon('usage'),
   sessions: () => profileIcon('clock'),

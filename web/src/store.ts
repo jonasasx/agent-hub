@@ -17,7 +17,7 @@ import type {
 } from './api/types';
 import { emptyWorkspace, type Workspace } from './features/layout/layout';
 import { regroup, type ProjectItem } from './features/projects/projects';
-import type { McpSessionView, SubscriptionLimitsResponse } from './api/types';
+import type { McpAction, McpSessionView, SubscriptionLimitsResponse } from './api/types';
 import { t } from './i18n';
 
 export interface Toast {
@@ -56,7 +56,7 @@ export type Modal = null | { type: 'search' } | { type: 'fork'; sessionId: strin
  * «Настройки» (change `multi-user`): `/settings/<tab>`; «Пользователи» — only for role admin. claude-subscriptions P12:
  * «Подписки» and «Расход» for every user, absent when the hub has no subscriptions API.
  */
-export type SettingsTab = 'index' | 'machines' | 'subscriptions' | 'usage' | 'users' | 'security' | 'notifications' | 'sessions' | 'language' | 'desktop';
+export type SettingsTab = 'index' | 'machines' | 'mcp' | 'subscriptions' | 'usage' | 'users' | 'security' | 'notifications' | 'sessions' | 'language' | 'desktop';
 
 /** A runner of the user that can run sessions: connected at least once and not disabled. */
 export const usableRunner = (r: RunnerView) => r.state !== 'pending' && r.state !== 'disabled';
@@ -71,6 +71,11 @@ export interface PendingSwitch {
 /** A restart of the session waiting for «Прервать и перезапустить» (change session-restart, design D1). */
 export interface PendingRestart {
   sessionId: string;
+  /**
+   * provider-unification 7.3: the restart is the carrying out of a panel action of a provider that cannot act on a live process.
+   * `busy` — a turn or background work runs (asks to interrupt); otherwise the dialog only confirms that the session restarts.
+   */
+  mcp?: { server: string; action: McpAction; busy: boolean };
 }
 
 export const projectKey = (id: string | null) => id ?? 'none';
@@ -130,6 +135,8 @@ interface State {
   subsError: boolean;
   /** claude-subscriptions P12: the subscription whose token form «Настройки → Подписки» opens (from the `auth` note). */
   settingsTokenFor: string | null;
+  /** mcp-ui-redesign: the server the «MCP» page has selected (`/settings/mcp?server=<id>`). */
+  settingsMcpServer: string | null;
   /** desktop-download: GET /api/desktop/info; null — not loaded yet (the «Приложение» tab stays hidden). */
   desktopInfo: DesktopInfo | null;
   /** profile-menu-grouping: the number of hidden project groups (the icon in the header «Проекты» while > 0). */
@@ -209,6 +216,7 @@ export const useStore = create<State>()((set, get) => ({
   subsMissing: false,
   subsError: false,
   settingsTokenFor: null,
+  settingsMcpServer: null,
   desktopInfo: null,
   hiddenGroups: 0,
   hiddenProjectsOpen: false,

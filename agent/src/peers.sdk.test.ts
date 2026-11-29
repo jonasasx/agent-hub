@@ -56,7 +56,7 @@ describe.skipIf(!RUN)('session peers: agent + hub + real SDK (haiku)', () => {
 
   const api = (method: 'GET' | 'POST', url: string, payload?: object) =>
     t.hub.app.inject({ method, url, cookies: { ah_session: cookie }, headers: { origin: PUBLIC_URL }, ...(payload ? { payload } : {}) });
-  const claudeId = async (id: string) => (await t.tdb.pool.query(`SELECT claude_session_id FROM sessions WHERE id = $1`, [id])).rows[0].claude_session_id as string;
+  const claudeId = async (id: string) => (await t.tdb.pool.query(`SELECT provider_session_id FROM sessions WHERE id = $1`, [id])).rows[0].provider_session_id as string;
   const transcript = (sid: string) => {
     const f = join(projectsDir, encodeCwd(cwd), `${sid}.jsonl`);
     return existsSync(f) ? readFileSync(f, 'utf8') : '';

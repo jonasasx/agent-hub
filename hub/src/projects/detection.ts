@@ -1,13 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { sql } from 'kysely';
-import { allocateProjectColor, platformOfHome, projectDir, type ProjectSuggestionAnswer } from '@agent-hub/shared';
+import { UTILITY_REASON_PREFIX, allocateProjectColor, platformOfHome, projectDir, type ProjectSuggestionAnswer } from '@agent-hub/shared';
 import type { Config } from '../config.js';
 import type { Db } from '../db/db.js';
 import { normalizeRemote } from './catalog.js';
 import { classificationSchema, redactClassifierText, type ProjectClassifier } from './haiku.js';
 import { toolPaths } from './signals.js';
 import { HttpError } from '../sessions/service.js';
+import { UtilityNotConfiguredError, UtilityUnavailableError, skipReasonCode } from '../utility/service.js';
 import type { ProjectService } from './service.js';
 
 const RULE_REASONS = new Set(['cwd', 'remote', 'changed_files']);
@@ -219,10 +220,13 @@ export class CatalogDetection {
     } catch (error) {
       // No machine took the turn: the model never ran, so the attempt does not count against the limits.
       const offline = error instanceof HttpError && error.code === 'runner_offline';
-      if (offline) await db.deleteFrom('project_classifier_usage').where('id', '=', allowed).execute();
+      // provider-unification D4: the utility model is not chosen or cannot answer; the project stays as it was and the row of the session says why
+      const utility = error instanceof UtilityNotConfiguredError || error instanceof UtilityUnavailableError ? error : null;
+      if (offline || utility) await db.deleteFrom('project_classifier_usage').where('id', '=', allowed).execute();
       // The parse error text can quote the model answer; log only its kind.
-      const reasonCode = signal.aborted ? 'timeout' : offline ? 'runner_offline' : 'provider_error';
+      const reasonCode = utility ? skipReasonCode(utility) : signal.aborted ? 'timeout' : offline ? 'runner_offline' : 'provider_error';
       this.o.log.info({ reasonCode, error: error instanceof HttpError ? error.code : (error as Error).name, latencyMs: Date.now() - started }, 'project classifier skipped');
+      if (utility) await this.noteSkipped(s.user_id, id, hash, reasonCode);
       return;
     }
     const known = new Set(candidates.slice(0, config.PROJECT_CLASSIFIER_MAX_CANDIDATES).map(c => c.id));
@@ -267,6 +271,48 @@ export class CatalogDetection {
     });
     this.o.log.info({ latencyMs: Date.now() - started, reasonCode: decision.reasonCode, confidence: decision.confidence, auto }, 'project classifier decided');
     await this.o.changed(id);
+  }
+
+  /**
+   * A pending row without a candidate whose `reason_code` is `utility_*`: the session's project line shows why the classifier did not
+   * run. Its `input_hash` is empty, so the next evaluation tries again; a real answer replaces the row.
+   */
+  private async noteSkipped(userId: string, sessionId: string, messagesHash: string, reasonCode: string): Promise<void> {
+    const values = {
+      project_id: null,
+      options: [],
+      new_project_name: null,
+      confidence: 0,
+      reason_code: reasonCode,
+      input_hash: '',
+      messages_hash: messagesHash,
+      state: 'pending' as const,
+      updated_at: new Date(),
+    };
+    let unchanged = false;
+    await this.o.db.transaction().execute(async tx => {
+      if (await tx.selectFrom('session_projects').select('session_id').where('user_id', '=', userId).where('session_id', '=', sessionId).executeTakeFirst()) return;
+      const old = await tx
+        .selectFrom('project_suggestions')
+        .select(['state', 'messages_hash', 'reason_code'])
+        .where('user_id', '=', userId)
+        .where('session_id', '=', sessionId)
+        .forUpdate()
+        .executeTakeFirst();
+      // a card of an earlier answer or a dismissal is the user's: only an earlier skip row is replaced
+      if (old && !old.reason_code.startsWith(UTILITY_REASON_PREFIX)) return;
+      // the same skip for the same messages is already there: no write, no notification of the sessions
+      if (old && old.reason_code === reasonCode && old.messages_hash === messagesHash) {
+        unchanged = true;
+        return;
+      }
+      await tx
+        .insertInto('project_suggestions')
+        .values({ user_id: userId, session_id: sessionId, ...values })
+        .onConflict(oc => oc.columns(['user_id', 'session_id']).doUpdateSet(values))
+        .execute();
+    });
+    if (!unchanged) await this.o.changed(sessionId);
   }
 
   async catalogChanged(userId: string): Promise<void> {

@@ -1,10 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { McpRegistry } from './McpRegistry';
+import { McpPage } from './McpPage';
 import { mcpImportPreview, mockFetch, runner } from '../../test/factories';
 import { useStore } from '../../store';
 import type { McpImportEntry, McpRegistryDraftState, McpRegistryDraftView, McpRegistryValidation } from '../../api/mcpRegistryTypes';
+
+/** The page opened on a server, as `openSettings('mcp', { server })` leaves the store. */
+function McpRegistry({ focusServerId = id }: { focusServerId?: string; onClose?: () => void; sessionId?: string }) {
+  useStore.setState({ settingsMcpServer: focusServerId });
+  return <McpPage />;
+}
+
+/** The server card of the page: the sign-in and the machine blocks live there; the table and the machine states repeat the labels. */
+const card = () => within(document.querySelector('article.mcp-row') as HTMLElement);
 
 const blank = { revision: 0, servers: [], drafts: [] };
 const reply =
@@ -36,7 +45,7 @@ function isConfirmedBody(body: unknown): boolean {
   return body.userConfirmed === true;
 }
 async function getToCheck() {
-  await userEvent.click(screen.getByRole('button', { name: 'Добавить сервер' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Добавить сервер' }));
   await userEvent.click(screen.getByRole('button', { name: 'Далее' }));
   await userEvent.type(screen.getByLabelText('Имя'), 'demo');
   await userEvent.type(screen.getByLabelText('Команда'), 'node');
@@ -47,7 +56,7 @@ async function getToCheck() {
 }
 
 async function getToCheckWithMissingSecret(transport: 'stdio' | 'http') {
-  await userEvent.click(screen.getByRole('button', { name: 'Добавить сервер' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Добавить сервер' }));
   if (transport === 'http') {
     await userEvent.click(screen.getByRole('radio', { name: /Удалённый HTTP/ }));
   }
@@ -75,9 +84,7 @@ describe('MCP registry wizard', () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
-  it('Переход к настройке: focusServerId scrolls to the server card and highlights it', async () => {
-    const scroll = vi.fn();
-    Element.prototype.scrollIntoView = scroll;
+  it('Переход к настройке: the page opens on the card of the server and marks its table row', async () => {
     const other = '0b9a4c1e-7d2f-4e8a-9c3b-5f6d7e8a9b0c';
     const server = (sid: string, name: string) => ({ ...draft().server, id: sid, name });
     mockFetch({
@@ -86,10 +93,11 @@ describe('MCP registry wizard', () => {
       'GET /api/catalog/projects': reply([]),
     });
     render(<McpRegistry focusServerId={id} onClose={() => undefined} />);
-    await waitFor(() => expect(document.querySelector('article.mcp-row.focused')).toHaveTextContent('rdp'));
-    expect(document.querySelectorAll('article.mcp-row.focused')).toHaveLength(1);
-    expect(scroll).toHaveBeenCalledTimes(1);
-    Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+    expect(await screen.findByRole('region', { name: 'rdp' })).toBeInTheDocument();
+    expect(document.querySelectorAll('article.mcp-row')).toHaveLength(1);
+    expect(document.querySelector('article.mcp-row')).toHaveTextContent('rdp');
+    const rows = within(screen.getByRole('list', { name: 'MCP-серверы' })).getAllByRole('button');
+    expect(rows.map(row => row.getAttribute('aria-current'))).toEqual([null, 'true']);
   });
   it('renders transport choices as descriptive radio segments', async () => {
     mockFetch({
@@ -116,7 +124,7 @@ describe('MCP registry wizard', () => {
     await userEvent.click(await screen.findByRole('button', { name: /Добавить сервер/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Далее' }));
     await userEvent.type(screen.getByLabelText('Имя'), 'unsaved');
-    await userEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
+    await userEvent.click(screen.getByRole('button', { name: /К списку/ }));
 
     expect(confirm).toHaveBeenCalled();
     expect(screen.getByRole('button', { name: /Добавить сервер/ })).toBeInTheDocument();
@@ -162,15 +170,14 @@ describe('MCP registry wizard', () => {
       [`POST /api/mcp/registry/drafts/${id}/validate`]: reply(draft('checked', { ok: true, tools: [{ name: 'search' }] })),
       [`POST /api/mcp/registry/drafts/${id}/connect`]: reply({}),
     });
-    render(<McpRegistry sessionId="originating-session" onClose={() => undefined} />);
-    await screen.findByText('Изменение 0');
+    render(<McpRegistry onClose={() => undefined} />);
+    await screen.findByText('MCP-серверов пока нет');
     await getToCheck();
     await userEvent.click(screen.getByRole('button', { name: 'Проверить' }));
     expect(await screen.findByText(/Проверка успешна/)).toBeInTheDocument();
     expect(screen.getByText('search')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Подключить' }));
     await waitFor(() => expect(calls.some(c => c.url.includes('/connect'))).toBe(true));
-    expect(calls.find(call => call.url.endsWith('/drafts'))?.body).toMatchObject({ sessionId: 'originating-session' });
   });
   it('shows a safe validation error and keeps ordinary connect disabled', async () => {
     mockFetch({
@@ -181,7 +188,7 @@ describe('MCP registry wizard', () => {
       [`POST /api/mcp/registry/drafts/${id}/validate`]: reply(draft('validation-failed', { ok: false, error: 'Connection refused' })),
     });
     render(<McpRegistry onClose={() => undefined} />);
-    await screen.findByText('Изменение 0');
+    await screen.findByText('MCP-серверов пока нет');
     await getToCheck();
     await userEvent.click(screen.getByRole('button', { name: 'Проверить' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Connection refused');
@@ -250,7 +257,7 @@ describe('MCP registry wizard', () => {
       [`POST /api/mcp/registry/drafts/${id}/save-unchecked`]: reply({}),
     });
     render(<McpRegistry onClose={() => undefined} />);
-    await screen.findByText('Изменение 0');
+    await screen.findByText('MCP-серверов пока нет');
     await getToCheck();
     await userEvent.click(screen.getByRole('button', { name: 'Сохранить без проверки…' }));
     await waitFor(() => expect(calls.some(call => call.url.includes('/save-unchecked') && isConfirmedBody(call.body))).toBe(true));
@@ -610,8 +617,8 @@ describe('MCP registry wizard', () => {
     const sentinel = 'super-secret-value';
     mockFetch({ 'GET /api/mcp/registry': initial, 'GET /api/mcp/registry/status': reply({}), 'GET /api/catalog/projects': reply([]), 'POST /api/mcp/registry/drafts': reply(draft(), 201) });
     render(<McpRegistry onClose={() => undefined} />);
-    await screen.findByText('Изменение 0');
-    await userEvent.click(screen.getByRole('button', { name: 'Добавить сервер' }));
+    await screen.findByText('MCP-серверов пока нет');
+    await userEvent.click(await screen.findByRole('button', { name: 'Добавить сервер' }));
     await userEvent.click(screen.getByRole('button', { name: 'Далее' }));
     await userEvent.type(screen.getByLabelText('Имя'), 'demo');
     await userEvent.type(screen.getByLabelText('Команда'), 'node');
@@ -804,7 +811,7 @@ describe('MCP registry wizard', () => {
       'GET /api/catalog/projects': reply([]),
     });
     render(<McpRegistry onClose={() => undefined} />);
-    await userEvent.click(screen.getByRole('button', { name: 'Добавить сервер' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Добавить сервер' }));
     await userEvent.click(screen.getByRole('radio', { name: /Удалённый HTTP/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Далее' }));
     await userEvent.type(screen.getByLabelText('Имя'), 'duplicate-secret-demo');
@@ -874,8 +881,8 @@ describe('MCP registry wizard', () => {
       'POST /api/mcp/registry/import/commit': reply({ imported: 1, servers: [] }),
     });
     render(<McpRegistry onClose={() => undefined} />);
-    await screen.findByRole('dialog');
-    await userEvent.click(screen.getByText('Импортировать конфигурацию'));
+    await screen.findByRole('region', { name: 'MCP-серверы' });
+    await userEvent.click(screen.getByRole('button', { name: 'Импортировать с машины' }));
     await userEvent.click(screen.getByRole('radio', { name: /X1/ }));
     expect(await screen.findByText('Claude · .mcp.json')).toBeInTheDocument();
     expect(screen.getByText('C:/work/demo/.mcp.json')).toBeInTheDocument();
@@ -906,7 +913,7 @@ describe('MCP registry wizard', () => {
       [`PUT ${path}`]: reply({ serverId: server.id, projectId: project.id, enabled: false, revision: 4 }),
     });
     render(<McpRegistry onClose={() => undefined} />);
-    await screen.findByText('demo');
+    await screen.findByRole('region', { name: 'demo' });
     await userEvent.selectOptions(screen.getByLabelText('Переопределение для проекта'), project.id);
     await screen.findByRole('option', { name: 'Включён в проекте' });
     await userEvent.selectOptions(screen.getByLabelText('Доступность в проекте'), 'disabled');
@@ -923,7 +930,7 @@ describe('MCP registry wizard', () => {
       [`DELETE /api/mcp/registry/servers/${server.id}`]: () => ({ status: 204 }),
     });
     render(<McpRegistry onClose={() => undefined} />);
-    await screen.findByText(server.name);
+    await screen.findByRole('region', { name: server.name });
     await userEvent.click(screen.getByRole('button', { name: /Удалить/ }));
     await waitFor(() => expect(calls.find(call => call.method === 'DELETE')?.body).toEqual({ revision: server.revision }));
   });
@@ -941,7 +948,7 @@ describe('MCP registry wizard', () => {
       }),
     });
     render(<McpRegistry onClose={() => undefined} />);
-    await screen.findByText(server.name);
+    await screen.findByRole('region', { name: server.name });
     await userEvent.click(screen.getByText('Изменить режим и доступ по машинам'));
     await userEvent.click(screen.getByRole('radio', { name: /На сессию/ }));
     await userEvent.click(screen.getByRole('checkbox', { name: 'Все машины' }));
@@ -984,13 +991,14 @@ describe('MCP registry wizard', () => {
       ),
     });
     render(<McpRegistry onClose={() => undefined} />);
-    await screen.findByText(server.name);
+    await screen.findByRole('region', { name: server.name });
     await screen.findAllByRole('option', { name: 'X1' });
-    expect(screen.getByText('Нужен вход')).toBeInTheDocument();
+    expect(card().getByText('Нужен вход')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Войти' }));
     await waitFor(() => expect(calls.find(call => call.url.endsWith('/oauth/start'))?.body).toEqual({ machineId: id }));
     expect(authWindow.location.href).toBe('https://auth.example.test/login?state=private');
-    expect(await screen.findByText('Ожидает входа')).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector('article.mcp-row')).not.toBeNull());
+    expect(await card().findByText('Ожидает входа')).toBeInTheDocument();
   });
 
   it('shows the pasted-address field after a reload when the hub marks a pending sign-in as manual', async () => {
@@ -1013,7 +1021,8 @@ describe('MCP registry wizard', () => {
 
     callback = 'hub';
     render(<McpRegistry onClose={() => undefined} />);
-    expect(await screen.findByText('Ожидает входа')).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector('article.mcp-row')).not.toBeNull());
+    expect(await card().findByText('Ожидает входа')).toBeInTheDocument();
     expect(screen.queryByLabelText('Адрес после входа')).toBeNull();
   });
 
@@ -1046,7 +1055,7 @@ describe('MCP registry wizard', () => {
     await screen.findByText(/Вход выполнен/);
     await userEvent.click(screen.getByRole('button', { name: 'Выйти' }));
     await waitFor(() => expect(calls.find(call => call.url.endsWith('/oauth/revoke'))?.body).toEqual({ machineId: id }));
-    expect(await screen.findByText(/Нужен вход/)).toBeInTheDocument();
+    expect(await card().findByText(/Нужен вход/)).toBeInTheDocument();
   });
 
   it('persists an OAuth draft, signs in, revalidates, and explicitly connects it', async () => {
@@ -1090,8 +1099,8 @@ describe('MCP registry wizard', () => {
       [`POST /api/mcp/registry/servers/${persistedServerId}/oauth/connect`]: reply({ serverId: persistedServerId, machineId: id, state: 'connected' }),
     });
     render(<McpRegistry onClose={() => undefined} />);
-    await screen.findByRole('dialog');
-    await userEvent.click(screen.getByRole('button', { name: 'Добавить сервер' }));
+    await screen.findByRole('region', { name: 'MCP-серверы' });
+    await userEvent.click(await screen.findByRole('button', { name: 'Добавить сервер' }));
     await userEvent.click(screen.getByRole('radio', { name: /Удалённый HTTP/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Далее' }));
     await userEvent.type(screen.getByLabelText('Имя'), 'oauth-demo');
@@ -1158,8 +1167,8 @@ describe('MCP registry wizard', () => {
       },
     });
     render(<McpRegistry onClose={() => undefined} />);
-    await screen.findByRole('dialog');
-    await userEvent.click(screen.getByRole('button', { name: 'Добавить сервер' }));
+    await screen.findByRole('region', { name: 'MCP-серверы' });
+    await userEvent.click(await screen.findByRole('button', { name: 'Добавить сервер' }));
     await userEvent.click(screen.getByRole('radio', { name: /Удалённый HTTP/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Далее' }));
     await userEvent.type(screen.getByLabelText('Имя'), 'loopback-demo');
@@ -1217,8 +1226,8 @@ describe('MCP registry wizard', () => {
       },
     });
     render(<McpRegistry onClose={() => undefined} />);
-    await screen.findByRole('dialog');
-    await userEvent.click(screen.getByRole('button', { name: 'Добавить сервер' }));
+    await screen.findByRole('region', { name: 'MCP-серверы' });
+    await userEvent.click(await screen.findByRole('button', { name: 'Добавить сервер' }));
     await userEvent.click(screen.getByRole('radio', { name: /Удалённый HTTP/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Далее' }));
     expect(screen.getByLabelText('OAuth client ID (необязательно)')).toHaveValue('');
@@ -1252,7 +1261,7 @@ describe('MCP registry wizard', () => {
       [`PATCH /api/mcp/registry/servers/${server.id}`]: reply(server),
     });
     render(<McpRegistry onClose={() => undefined} />);
-    await screen.findByText(server.name);
+    await screen.findByRole('region', { name: server.name });
     await userEvent.click(screen.getByText('Изменить режим и доступ по машинам'));
     const field = screen.getByLabelText('OAuth client ID');
     expect(field).toHaveValue('old-client');
@@ -1278,7 +1287,7 @@ describe('MCP registry wizard', () => {
       [`POST /api/mcp/registry/servers/${id}/oauth/start`]: reply({ error: 'oauth_registration_rejected', message: 'raw' }, 502),
     });
     render(<McpRegistry onClose={() => undefined} />);
-    await screen.findByText(server.name);
+    await screen.findByRole('region', { name: server.name });
     await screen.findAllByRole('option', { name: 'X1' });
     await userEvent.click(screen.getByRole('button', { name: 'Войти' }));
     expect(await screen.findByText(/запрещает автоматическую регистрацию клиента — укажите заранее созданный client ID/)).toBeInTheDocument();
@@ -1391,7 +1400,7 @@ describe('MCP registry wizard', () => {
       'POST /api/mcp/registry/drafts': reply(draft(), 201),
     });
     render(<McpRegistry onClose={() => undefined} />);
-    await screen.findByText(/Изменение 0/);
+    await screen.findByText('MCP-серверов пока нет');
     await getToCheckWithMissingSecret('stdio');
 
     expect(screen.getByRole('alert')).toHaveTextContent('API_TOKEN');

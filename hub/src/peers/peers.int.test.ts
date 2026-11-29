@@ -54,7 +54,7 @@ describe('session peers (integration)', () => {
     const r = await api('POST', '/api/sessions', { runnerId: runner, model: 'haiku', prompt: 'hi' });
     expect(r.statusCode, r.body).toBe(201);
     const id = (r.json() as SessionView).id;
-    const sid = (await t.tdb.pool.query(`SELECT claude_session_id FROM sessions WHERE id = $1`, [id])).rows[0].claude_session_id as string;
+    const sid = (await t.tdb.pool.query(`SELECT provider_session_id FROM sessions WHERE id = $1`, [id])).rows[0].provider_session_id as string;
     const a = agents.get(runner)!;
     a.ws.send(JSON.stringify(envelope('session.result', { sessionId: sid, subtype: 'success', isError: false, durationMs: 1, costUsd: 0 })));
     await waitFor(async () => (await t.tdb.pool.query(`SELECT status FROM sessions WHERE id = $1`, [id])).rows[0].status === 'waiting');
@@ -118,7 +118,7 @@ describe('session peers (integration)', () => {
     const u = await t.tdb.pool.query(`INSERT INTO users (email) VALUES ('other@example.com') RETURNING id`);
     await t.tdb.pool.query(`INSERT INTO runners (id, user_id, name, os) VALUES ('other', $1, 'OTHER', 'Windows 11')`, [u.rows[0].id]);
     const s = await t.tdb.pool.query(
-      `INSERT INTO sessions (user_id, runner_id, claude_session_id, cwd, source, status, is_hub_managed, title) VALUES ($1, 'other', $2, $3, 'hub', 'waiting', true, 'чужая') RETURNING id`,
+      `INSERT INTO sessions (user_id, runner_id, provider_session_id, cwd, source, status, is_hub_managed, title) VALUES ($1, 'other', $2, $3, 'hub', 'waiting', true, 'чужая') RETURNING id`,
       [u.rows[0].id, randomUUID(), VAULT],
     );
     OTHER = s.rows[0].id as string;
@@ -173,7 +173,7 @@ describe('session peers (integration)', () => {
     const owner = (await t.tdb.pool.query(`SELECT user_id FROM sessions WHERE id = $1`, [A.id])).rows[0].user_id as string;
     const add = async (source: string, managed: boolean, title: string) => {
       const r = await t.tdb.pool.query(
-        `INSERT INTO sessions (user_id, runner_id, claude_session_id, cwd, source, status, is_hub_managed, title) VALUES ($1, 'hp', $2, $3, $4, 'closed', $5, $6) RETURNING id`,
+        `INSERT INTO sessions (user_id, runner_id, provider_session_id, cwd, source, status, is_hub_managed, title) VALUES ($1, 'hp', $2, $3, $4, 'closed', $5, $6) RETURNING id`,
         [owner, randomUUID(), VAULT, source, managed, title],
       );
       return r.rows[0].id as string;

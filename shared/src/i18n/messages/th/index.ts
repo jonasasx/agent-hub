@@ -13,6 +13,7 @@ import newSession from './newSession.js';
 import workspace from './workspace.js';
 import hub from './hub.js';
 import desktop from './desktop.js';
+import utility from './utility.js';
 
 import type { Dict } from '../../index.js';
 
@@ -31,4 +32,5 @@ export default {
   ...workspace,
   ...hub,
   ...desktop,
+  ...utility,
 } satisfies Dict;

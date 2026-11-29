@@ -34,11 +34,10 @@ export function draftArrived(d: HandoffDraft): void {
 
 /**
  * Starts a draft for the session; returns its id, or throws the hub's error. Polls until ready, error or timeout.
- * `subscriptionId` — the subscription the user picked in the form (claude-subscriptions QA B1); absent — the hub's
- * choice (the default one unless it has a limit or a rejected token).
+ * The draft runs on the utility model of the hub, not on a subscription of the form (`hub/src/sessions/handoff.ts`).
  */
-export async function startDraft(sessionId: string, timeoutMs = DRAFT_TIMEOUT_MS, pollMs = POLL_MS, subscriptionId?: string): Promise<string> {
-  const d = await api.createHandoffDraft(sessionId, subscriptionId);
+export async function startDraft(sessionId: string, timeoutMs = DRAFT_TIMEOUT_MS, pollMs = POLL_MS): Promise<string> {
+  const d = await api.createHandoffDraft(sessionId);
   // the WS answer may come before this response: never overwrite it with `pending`
   if (!useDrafts.getState().byId[d.id]) put({ ...d, status: d.status ?? 'pending' });
   const started = Date.now();

@@ -5,7 +5,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import { useStore } from '../../store';
-import { activeAllSubs, hasActive } from '../subscriptions/model';
+import { REGISTRY_PROVIDERS, activeAllSubs, hasActive } from '../subscriptions/model';
 import type { Badge } from './limitsModel';
 import { outdatedMachines, rowModel, type RowModel } from './limitsModel';
 import type { SubscriptionView } from '../../api/types';
@@ -44,7 +44,7 @@ export function useLimitRows(now: number): LimitRowData[] | null {
   const subs = useStore(s => s.subs);
   const limits = useStore(s => s.limits);
   const runners = useStore(s => s.runners);
-  if (!limits || !(hasActive(subs, 'claude') || hasActive(subs, 'codex'))) return null;
+  if (!limits || !REGISTRY_PROVIDERS.some(p => hasActive(subs, p))) return null;
   const outdated = outdatedMachines(runners);
   return activeAllSubs(subs).map(sub => ({
     sub,

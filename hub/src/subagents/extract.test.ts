@@ -133,6 +133,49 @@ describe('background commands', () => {
     expect(scanLines(main, [result('moved', { backgroundTaskId: 'beqf5k97b', timedOutAfterMs: 600000 })])).toEqual([start]);
     expect(scanLines(main, [call, result('total 0')])).toEqual([]);
   });
+
+  // background-foreground-command D4: the text and toolUseResult are those of a live SDK run (2026-11-29)
+  it('a command moved to the background by the user is a background task', () => {
+    const main = { kind: 'main' as const, agentIdOfFile: null };
+    const call = {
+      lineNo: 1,
+      obj: {
+        type: 'assistant',
+        timestamp: '2026-11-29T10:00:00.000Z',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_3', name: 'Bash', input: { command: 'npm test', description: 'Run tests' } }] },
+      },
+    };
+    const result = (content: string, toolUseResult?: Record<string, unknown>) => ({
+      lineNo: 2,
+      obj: { type: 'user', timestamp: '2026-11-29T10:00:06.000Z', toolUseResult, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_3', is_error: false, content }] } },
+    });
+    const manual =
+      'Command was manually backgrounded by user with ID: bl3pav70g. Output is being written to: x. If it is still running after 30m in the background, it will be stopped and you will be notified.';
+    const start = { t: 'bgstart', toolUseId: 'toolu_3', taskId: 'bl3pav70g', kind: 'bash', timeoutMs: null, persistent: false, ownerAgentId: null, ts: new Date('2026-11-29T10:00:06.000Z') };
+    expect(scanLines(main, [call, result(manual, { stdout: '', stderr: '', backgroundTaskId: 'bl3pav70g', backgroundedByUser: true })])).toEqual([
+      {
+        t: 'bgcall',
+        toolUseId: 'toolu_3',
+        kind: 'bash',
+        description: 'Run tests',
+        command: 'npm test',
+        timeoutMs: null,
+        persistent: false,
+        ownerAgentId: null,
+        ts: new Date('2026-11-29T10:00:00.000Z'),
+      },
+      start,
+    ]);
+    // the text changed but toolUseResult names the task
+    expect(scanLines(main, [result('moved', { backgroundTaskId: 'bl3pav70g', backgroundedByUser: true })])).toEqual([start]);
+    // an error result, or a result without the task, starts nothing
+    expect(
+      scanLines(main, [
+        call,
+        { ...result(manual), obj: { ...result(manual).obj, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_3', is_error: true, content: manual }] } } },
+      ]).some(f => f.t === 'bgstart'),
+    ).toBe(false);
+  });
 });
 
 // Change `background-tasks`: lines in the format of the X1 session 4a49f2ec (2026-10-08). Requirement

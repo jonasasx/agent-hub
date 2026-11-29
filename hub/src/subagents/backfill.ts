@@ -42,10 +42,10 @@ export async function backfillSubagents(
   const report: BackfillReport = { sessions: 0, files: 0, facts: 0, rows: 0, fromEvents: 0, errors: 0 };
   // sessions with subagent transcripts or with a call of Agent/Task in their events
   const sessions = o.sessionId
-    ? await db.selectFrom('sessions').select(['id', 'user_id', 'runner_id', 'claude_session_id']).where('id', '=', o.sessionId).execute()
+    ? await db.selectFrom('sessions').select(['id', 'user_id', 'runner_id', 'provider_session_id']).where('id', '=', o.sessionId).execute()
     : await db
         .selectFrom('sessions as s')
-        .select(['s.id', 's.user_id', 's.runner_id', 's.claude_session_id'])
+        .select(['s.id', 's.user_id', 's.runner_id', 's.provider_session_id'])
         .where(eb =>
           eb.or([
             eb.exists(eb.selectFrom('transcript_files as f').select('f.id').whereRef('f.session_id', '=', 's.id').where('f.kind', '=', 'subagent')),
@@ -106,7 +106,7 @@ export async function backfillSubagents(
                 try {
                   let i = 0;
                   let batch: Array<{ lineNo: number; obj: Record<string, unknown> | null }> = [];
-                  for await (const l of rawLines(store, rawPrefix(s.runner_id, s.claude_session_id, f.rel_key, f.generation), Number(f.acked_line))) {
+                  for await (const l of rawLines(store, rawPrefix(s.runner_id, s.provider_session_id, f.rel_key, f.generation), Number(f.acked_line))) {
                     batch.push({ lineNo: i++, obj: parseLine(l) });
                     if (batch.length >= BATCH) {
                       await apply(batch);
@@ -132,7 +132,7 @@ export async function backfillSubagents(
             }
             // meta.json after the transcripts (QA subagents): the held ones and those stored on the rows, by the meta rule
             // (a call in a transcript keeps its type, description and parent; a row without one takes them from meta)
-            await applyHeldMeta(tx, { userId: s.user_id, sessionId: s.id, runnerId: s.runner_id, claudeSessionId: s.claude_session_id });
+            await applyHeldMeta(tx, { userId: s.user_id, sessionId: s.id, runnerId: s.runner_id, providerSessionId: s.provider_session_id });
             const n = await tx
               .selectFrom('subagent_runs')
               .select(eb => eb.fn.countAll<string>().as('n'))

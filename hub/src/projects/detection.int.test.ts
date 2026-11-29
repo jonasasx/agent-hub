@@ -24,7 +24,7 @@ describe('catalog detection and suggestion ownership (Postgres)', () => {
     });
   const session = async (values: { cwd?: string; remote?: string; user?: string; id?: string } = {}) => {
     const id = values.id ?? randomUUID();
-    await t.tdb.pool.query(`INSERT INTO sessions(id,user_id,runner_id,claude_session_id,cwd,git_remote,source,status) VALUES($1,$2,$3,$4,$5,$6,'terminal','closed')`, [
+    await t.tdb.pool.query(`INSERT INTO sessions(id,user_id,runner_id,provider_session_id,cwd,git_remote,source,status) VALUES($1,$2,$3,$4,$5,$6,'terminal','closed')`, [
       id,
       values.user ?? owner,
       values.user ? 'foreign' : 'hp',
@@ -59,7 +59,7 @@ describe('catalog detection and suggestion ownership (Postgres)', () => {
   it('external VPN session at vault root with two unrelated reads stays without a project until confirmation', async () => {
     const id = await session({ id: '2efa9fb7-1d15-4ae2-9c3e-32614a6ed1b0' });
     const file = (
-      await t.tdb.pool.query(`INSERT INTO transcript_files(user_id,session_id,runner_id,claude_session_id,rel_key,rel_path,kind) VALUES($1,$2,'hp',$3,'vpn.jsonl','vpn.jsonl','main') RETURNING id`, [
+      await t.tdb.pool.query(`INSERT INTO transcript_files(user_id,session_id,runner_id,provider_session_id,rel_key,rel_path,kind) VALUES($1,$2,'hp',$3,'vpn.jsonl','vpn.jsonl','main') RETURNING id`, [
         owner,
         id,
         randomUUID(),
@@ -217,7 +217,7 @@ describe('catalog detection and suggestion ownership (Postgres)', () => {
     await t.tdb.pool.query(`UPDATE session_projects SET source='explicit' WHERE session_id=$1`, [pinned]);
     // Replay first text as an existing main transcript, as CLI replication does.
     const f = (
-      await t.tdb.pool.query(`INSERT INTO transcript_files(user_id,session_id,runner_id,claude_session_id,rel_key,rel_path,kind) VALUES($1,$2,'hp',$3,$4,$4,'main') RETURNING id`, [
+      await t.tdb.pool.query(`INSERT INTO transcript_files(user_id,session_id,runner_id,provider_session_id,rel_key,rel_path,kind) VALUES($1,$2,'hp',$3,$4,$4,'main') RETURNING id`, [
         owner,
         id,
         randomUUID(),
@@ -246,7 +246,7 @@ describe('catalog detection and suggestion ownership (Postgres)', () => {
   it('classifies edit calls outside vault, persists limits, and contains timeouts and network failures', async () => {
     const id = await session();
     const file = (
-      await t.tdb.pool.query(`INSERT INTO transcript_files(user_id,session_id,runner_id,claude_session_id,rel_key,rel_path,kind) VALUES($1,$2,'hp',$3,$4,$4,'main') RETURNING id`, [
+      await t.tdb.pool.query(`INSERT INTO transcript_files(user_id,session_id,runner_id,provider_session_id,rel_key,rel_path,kind) VALUES($1,$2,'hp',$3,$4,$4,'main') RETURNING id`, [
         owner,
         id,
         randomUUID(),

@@ -36,6 +36,9 @@ export default {
   'newSession.chips': 'การตั้งค่าการเริ่ม',
   'newSession.chip.machine': 'เครื่อง',
   'newSession.chip.noMachine': 'ไม่มีเครื่องที่ออนไลน์',
-  'newSession.provider.qwenDown': 'เอนด์พอยต์โมเดลไม่ตอบสนอง ตรวจสอบ agent.env',
-  'newSession.provider.qwenSub': 'เอนด์พอยต์โมเดลของตนเอง',
+  'newSession.provider.endpointDown': 'เอนด์พอยต์โมเดลไม่ตอบสนอง ตรวจสอบ agent.env',
+  'newSession.provider.endpointSub': 'เอนด์พอยต์โมเดลของตนเอง',
+  'newSession.provider.loginRequired': '{provider} ยังไม่ได้ลงชื่อเข้าใช้บนเครื่อง — เพิ่มการสมัครใช้งาน',
+  'newSession.subs.endpoint': '{provider}: การลงชื่อเข้าใช้คือเอนด์พอยต์ของเครื่อง ไม่มีการสมัครใช้งานให้เลือก',
+  'newSession.subs.none': '{provider} ไม่มีการสมัครใช้งาน',
 } satisfies Dict;

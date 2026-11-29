@@ -17,6 +17,7 @@ import { confirmProject, loadProjectDir, moveWithUndo, setPinned } from '../work
 import { hubText, t, useT } from '../../i18n';
 import { kindLabel, evidenceText, filterProjects, secondaryProject, type ProjectInfo, type ProjectItem } from './projects';
 import { useUnsavedInput } from '../update/unsaved';
+import { ProjectUtilityNote } from '../utility/UtilityNote';
 
 const PIN = (
   <svg className="pin" viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
@@ -359,7 +360,9 @@ export function ProjectLine({ s, note, noteTitle }: { s: SessionView; note?: str
   const project = s.project as ProjectInfo;
   const projectName = hubText(project.title, project.i18n);
   const pinned = s.catalogProject ? s.catalogProjectSource !== 'auto' : s.projectSource === 'manual';
-  const asking = !!s.projectSuggestion && !s.catalogProject;
+  // provider-unification 6.6: the classifier was skipped because of the utility model: the line shows why, not a card
+  const utility = s.catalogProject ? undefined : s.projectSuggestion?.utility;
+  const asking = !!s.projectSuggestion && !s.catalogProject && !utility;
   const auto = s.catalogProjectSource === 'auto';
   const evidence = auto
     ? s.catalogProjectReason === 'classifier'
@@ -400,11 +403,12 @@ export function ProjectLine({ s, note, noteTitle }: { s: SessionView; note?: str
           </>
         )}
       </span>
-      {!asking && (
+      {!asking && !(utility && !note) && (
         <span className="evidence" title={note ? `${noteTitle ?? note}\n${tr('projects.line.evidenceTitle', { evidence })}` : evidence}>
           {note ?? evidence}
         </span>
       )}
+      {utility && !note && <ProjectUtilityNote utility={utility} />}
       {!asking && !note && project.archived && (
         <>
           <span className="evidence archived-note">{tr('projects.line.archivedNote')}</span>

@@ -4,7 +4,7 @@
 // of the machine's. The tokens rotate: the file is read back and the hub gets the new one.
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Logger } from '../../log.js';
 
@@ -319,4 +319,56 @@ function tomlBraceDelta(line: string): number {
     else if (char === '}') delta--;
   }
   return delta;
+}
+
+/** A folder removed for good: the retries cover a Windows process that has not let go of its files yet; a failure is logged, never thrown. */
+export async function removeTree(path: string, log?: Pick<Logger, 'warn'>): Promise<void> {
+  try {
+    await rm(path, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+  } catch (error) {
+    log?.warn('a temporary folder could not be removed', { path, error: error instanceof Error ? error.message : 'unknown file error' });
+  }
+}
+
+/** A one-off CODEX_HOME for work under the machine's own sign-in (provider-unification H1): no MCP servers of the user, no sessions. */
+export interface OneOffHome {
+  home: string;
+  /** Call after the process under the home has ended: a refreshed token goes back to the machine's auth.json, the folder is removed. */
+  dispose(): Promise<void>;
+}
+
+/** Only the machine's auth.json is copied into a folder of its own; null — the machine keeps its sign-in elsewhere (keyring) or has none. */
+export async function oneOffCodexHome(baseHome: string, log?: Pick<Logger, 'warn'>): Promise<OneOffHome | null> {
+  const source = join(baseHome, 'auth.json');
+  let auth: string;
+  try {
+    auth = await readFile(source, 'utf8');
+    JSON.parse(auth);
+  } catch {
+    return null;
+  }
+  const home = await mkdtemp(join(tmpdir(), 'agent-hub-codex-home-'));
+  try {
+    await writeFile(join(home, 'auth.json'), auth, { mode: 0o600 });
+    await writeFile(join(home, 'config.toml'), fileCredentialStore(''), { mode: 0o600 });
+  } catch (error) {
+    await removeTree(home, log);
+    throw error;
+  }
+  return {
+    home,
+    dispose: async () => {
+      try {
+        // the CLI may have rotated the refresh token: the machine's file is replaced only while nobody else changed it
+        const rotated = await readFile(join(home, 'auth.json'), 'utf8');
+        if (rotated !== auth) {
+          JSON.parse(rotated);
+          if ((await readFile(source, 'utf8')) === auth) await writeFile(source, rotated, { mode: 0o600 });
+        }
+      } catch {
+        // unreadable copy or machine file: nothing to carry back
+      }
+      await removeTree(home, log);
+    },
+  };
 }

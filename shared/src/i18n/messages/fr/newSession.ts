@@ -36,6 +36,9 @@ export default {
   'newSession.chips': 'Paramètres de lancement',
   'newSession.chip.machine': 'Machine',
   'newSession.chip.noMachine': 'aucune machine en ligne',
-  'newSession.provider.qwenDown': 'le point de terminaison du modèle ne répond pas : vérifiez agent.env',
-  'newSession.provider.qwenSub': 'point de terminaison de modèle propre',
+  'newSession.provider.endpointDown': 'le point de terminaison du modèle ne répond pas : vérifiez agent.env',
+  'newSession.provider.endpointSub': 'point de terminaison de modèle propre',
+  'newSession.provider.loginRequired': '{provider} n’est pas connecté sur la machine — ajoutez un abonnement',
+  'newSession.subs.endpoint': '{provider} : la connexion est le point de terminaison de la machine, pas d’abonnement à choisir',
+  'newSession.subs.none': '{provider} n’a pas d’abonnements',
 } satisfies Dict;

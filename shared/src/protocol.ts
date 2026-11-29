@@ -27,6 +27,7 @@ import {
   mcpRegistrySessionUpdateAckPayload,
 } from './mcpRegistry.js';
 import { fsListPayload, fsReadChunkPayload, fsReadPayload } from './files.js';
+import { PROVIDERS, deviceLoginProviderSchema, extraProviderSchema, providerDescriptor, providerSchema, reportedCapabilitiesSchema } from './providers.js';
 
 /**
  * 1.1 (M3a): repl.files, side files. 1.2 (M3b): attachments, attachments.fetch, fs.read_image, fs.stat size/mtime.
@@ -56,11 +57,19 @@ import { fsListPayload, fsReadChunkPayload, fsReadPayload } from './files.js';
  * 1.20 (change `session-context-usage`, design D1): message session.context — a snapshot of a session's context window.
  * 1.21 (change `qwen-provider`, design D7): the provider `qwen` (an OpenAI-compatible endpoint, no subscriptions) in session.start/resume/fork and hello.providers.
  * 1.22 (change `session-effort`, design D3): `effort` in session.start/resume, command session.set_effort.
+ * 1.23 (change `provider-unification`, design D3): `providerRegistry` in hello/agent.status — all providers of the machine, Claude included, with capabilities;
+ * design D4: command `utility.generate` (a one-off turn of any provider), announced by the capability `utilityTurn`, the version does not change.
+ * 1.24 (change `background-foreground-command`, design D1): command session.background — move a running command (or all) to the background,
+ * announced by the capability `backgroundCommand`.
  * Minor versions talk to each other (D3); images need 1.2 on the agent, subscriptions 1.4, self-update 1.5, limits 1.6,
  * MCP management 1.7, MCP sign-out 1.8, session peers 1.9, providers other than Claude 1.10, negotiated fs.list-dirs 1.13, fs.browse 1.14,
  * the project catalogue in the session context 1.15, file download 1.16.
  */
-export const PROTOCOL_VERSION = '1.22';
+export const PROTOCOL_VERSION = '1.24';
+/** The first protocol version whose agents take session.background and report the capability `backgroundCommand` (background-foreground-command D1). */
+export const BACKGROUND_COMMAND_PROTOCOL = '1.24';
+/** The first protocol version whose agents send `providerRegistry` in hello and agent.status (provider-unification D3). */
+export const PROVIDER_REGISTRY_PROTOCOL = '1.23';
 /** The first protocol version whose agents take `effort` in session.start/resume and session.set_effort (session-effort D3). */
 export const EFFORT_PROTOCOL = '1.22';
 /** The first protocol version whose agents run sessions of the provider `qwen` (change `qwen-provider`, design D7). */
@@ -188,40 +197,88 @@ export type ClaudeStatus = z.infer<typeof claudeStatusSchema>;
 export const protectedDirsSchema = z.enum(['ok', 'denied', 'n/a']);
 export type ProtectedDirs = z.infer<typeof protectedDirsSchema>;
 
-/** agent-providers D1: the vendor of a session. Absent in a command — `claude` (hubs and agents before 1.10). */
-export const PROVIDERS = ['claude', 'codex', 'qwen'] as const;
-export const providerSchema = z.enum(PROVIDERS);
-
-/** session-effort D1: the effort levels the hub knows; Claude Code reports which of them a model supports. */
-export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+/** session-effort D1: the effort levels the hub knows; the provider (Claude Code, Codex) reports which of them a model supports; `ultra` is reported by some Codex models. */
+export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
 export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 export const effortLevelSchema = z.enum(EFFORT_LEVELS);
-export type Provider = z.infer<typeof providerSchema>;
-/** Providers whose sessions run under a subscription of the registry; qwen has none (qwen-provider D6). */
-export const SUBSCRIPTION_PROVIDERS = ['claude', 'codex'] as const;
-export type SubscriptionProvider = (typeof SUBSCRIPTION_PROVIDERS)[number];
-/** Providers other than Claude an agent reports (Claude has hello.claude). */
-export const extraProviderSchema = z.enum(['codex', 'qwen']);
-export type ExtraProvider = z.infer<typeof extraProviderSchema>;
-/** Providers with a device-code sign-in; qwen has none, its sign-in is the reachability of the endpoint (qwen-provider D2). */
-export const deviceLoginProviderSchema = z.enum(['codex']);
-export type DeviceLoginProvider = z.infer<typeof deviceLoginProviderSchema>;
 export const providerLoginSchema = z.enum(['ok', 'missing', 'rejected', 'unknown']);
 export type ProviderLogin = z.infer<typeof providerLoginSchema>;
+/** The models of a provider for the new-session form (signed in only). */
+const providerModelsSchema = z
+  .array(
+    z.object({
+      value: z.string().min(1).max(200),
+      displayName: z.string().max(200),
+      /** provider-unification 5.5: the effort levels of the model; a name this hub does not know is dropped. */
+      efforts: z
+        .array(z.unknown())
+        .transform(levels => EFFORT_LEVELS.filter(l => levels.includes(l)))
+        .optional(),
+    }),
+  )
+  .max(50)
+  .optional();
+const registryModelSchema = z.object({
+  value: z.string().min(1).max(200),
+  displayName: z.string().max(200),
+  efforts: z
+    .array(z.unknown())
+    .transform(levels => EFFORT_LEVELS.filter(l => levels.includes(l)))
+    .optional()
+    .catch(undefined),
+});
+/** The models of a registry entry, read one by one: a model with an empty value or a broken shape is dropped alone, a list that is not one is absent. */
+const registryModelsSchema = z
+  .array(z.unknown())
+  .transform(models =>
+    models
+      .flatMap(m => {
+        const parsed = registryModelSchema.safeParse(m);
+        return parsed.success ? [parsed.data] : [];
+      })
+      .slice(0, 50),
+  )
+  .optional()
+  .catch(undefined);
+const providerAccountSchema = z.object({ email: z.string().max(320).nullable(), plan: z.string().max(100).nullable() });
 /** 1.10 (agent-providers D2): a provider of the machine — CLI version, sign-in and its account. Never a token. */
 export const providerStatusSchema = z.object({
   id: extraProviderSchema,
   version: z.string().max(100).nullable(),
   login: providerLoginSchema,
-  account: z.object({ email: z.string().max(320).nullable(), plan: z.string().max(100).nullable() }).optional(),
+  account: providerAccountSchema.optional(),
   /** The models of the provider for the new-session form (signed in only). */
-  models: z
-    .array(z.object({ value: z.string().min(1).max(200), displayName: z.string().max(200) }))
-    .max(50)
-    .optional(),
+  models: providerModelsSchema,
 });
 export type ProviderStatus = z.infer<typeof providerStatusSchema>;
 export const providersStatusSchema = z.array(providerStatusSchema).max(10);
+/**
+ * 1.23 (provider-unification D3): one provider of the machine, Claude included. `login` of Claude is ok|missing|rejected, of the
+ * others also unknown (as `providers` of 1.10); `capabilities` is what the adapter does now, an unknown name is ignored.
+ */
+export const providerRegistryEntrySchema = z.object({
+  id: providerSchema,
+  version: z.string().max(100).nullable(),
+  /** A value this hub does not know is `unknown` (an agent newer than the hub), not a reason to drop the provider. */
+  login: providerLoginSchema.catch('unknown'),
+  account: providerAccountSchema.optional(),
+  models: registryModelsSchema,
+  capabilities: reportedCapabilitiesSchema,
+});
+export type ProviderRegistryEntry = z.infer<typeof providerRegistryEntrySchema>;
+/**
+ * Entries are read one by one: an entry with an unknown provider or a malformed one is dropped, the other entries and the whole
+ * message stay valid, so an agent with a provider this hub does not know still connects. The cap is generous for the same reason.
+ */
+export const providerRegistrySchema = z
+  .array(z.unknown())
+  .max(100)
+  .transform(entries =>
+    entries.flatMap(entry => {
+      const parsed = providerRegistryEntrySchema.safeParse(entry);
+      return parsed.success ? [parsed.data] : [];
+    }),
+  );
 
 /**
  * 1.5 agent.status: the agent re-checked the Claude login (after an authorization failure in a turn, after
@@ -231,6 +288,8 @@ export const agentStatusPayload = z.object({
   claude: claudeStatusSchema.optional(),
   /** 1.10: the full list of the machine's other providers when one of them changed. */
   providers: providersStatusSchema.optional(),
+  /** 1.23: the full list of the machine's providers, Claude included (the fields `claude` and `providers` stay for hubs below 1.23). */
+  providerRegistry: providerRegistrySchema.optional().catch(undefined),
   protectedDirs: protectedDirsSchema.optional(),
 });
 
@@ -271,6 +330,8 @@ export const helloPayload = z.object({
   root: z.boolean().optional(),
   /** 1.10 (agent-providers D2): providers other than Claude installed on the machine. Absent — none or an older agent. */
   providers: providersStatusSchema.optional(),
+  /** 1.23: all providers of the machine, Claude included, with their capabilities. Absent — an agent below 1.23. */
+  providerRegistry: providerRegistrySchema.optional().catch(undefined),
   /** Registry and gateway features supported by this agent. */
   capabilities: z.array(z.string().min(1).max(100)).max(100).optional(),
 });
@@ -755,7 +816,7 @@ export const subscriptionCredSchema = z
     token: z.string().min(2).max(65536),
   })
   .superRefine((c, ctx) => {
-    const r = (c.provider ?? 'claude') === 'codex' ? codexCredentialSchema.safeParse(c.token) : subscriptionTokenSchema.safeParse(c.token);
+    const r = c.provider && providerDescriptor(c.provider).login === 'device-code' ? codexCredentialSchema.safeParse(c.token) : subscriptionTokenSchema.safeParse(c.token);
     if (!r.success) ctx.addIssue({ code: 'custom', path: ['token'], message: r.error.issues[0]?.message ?? 'invalid token' });
   });
 export type SubscriptionCred = z.infer<typeof subscriptionCredSchema>;
@@ -783,6 +844,11 @@ export type ProjectCatalogEntry = z.infer<typeof projectCatalogEntry>;
 export const projectCatalog = z.array(projectCatalogEntry).max(PROJECT_CATALOG_MAX);
 /** The hub name of a runner for the session's instructions (session-machine-context D1). */
 export const machineName = z.string().min(1).max(200);
+/**
+ * provider-unification 7.3: the MCP servers switched off for the session. Sent only to an agent whose provider reported `mcpActions: 'restart'`
+ * (it cannot switch a server off in a live process), and only when the set is not empty; the other agents never get the field.
+ */
+export const mcpDisabledServers = z.array(z.string().min(1).max(200)).max(200);
 
 export const sessionStartPayload = z.object({
   sessionId,
@@ -793,6 +859,8 @@ export const sessionStartPayload = z.object({
   projectCatalog: projectCatalog.optional(),
   /** 1.19: the hub name of the session's machine; the agent always adds it to the session's instructions. */
   machineName: machineName.optional(),
+  /** provider-unification 7.3: servers the agent must not connect (see mcpDisabledServers); absent — none. */
+  mcpDisabled: mcpDisabledServers.optional(),
   permissionMode: permissionModeSchema,
   model: nonEmpty,
   prompt: z.string(),
@@ -814,6 +882,8 @@ export const sessionResumePayload = z.object({
   projectCatalog: projectCatalog.optional(),
   /** 1.19: the hub name of the session's machine; the agent always adds it to the session's instructions. */
   machineName: machineName.optional(),
+  /** provider-unification 7.3: servers the agent must not connect (see mcpDisabledServers); absent — none. */
+  mcpDisabled: mcpDisabledServers.optional(),
   permissionMode: permissionModeSchema,
   /** Absent: the user's default model on that machine (sessions started outside the hub). Optional since M2 (agents of M1 do not handle resume). */
   model: nonEmpty.optional(),
@@ -829,6 +899,9 @@ export const sessionResumePayload = z.object({
 
 export const sessionSendPayload = z.object({ sessionId, text: z.string(), promptUuid: z.guid(), attachments });
 export const sessionInterruptPayload = z.object({ sessionId });
+/** 1.24: without toolUseId — every foreground task of the session (Ctrl+B); cmd.ok result is {backgrounded}. */
+export const sessionBackgroundPayload = z.object({ sessionId, toolUseId: z.string().min(1).max(200).optional() });
+export const sessionBackgroundResultSchema = z.object({ backgrounded: z.boolean() });
 export const sessionSetModePayload = z.object({ sessionId, mode: permissionModeSchema });
 export const sessionSetModelPayload = z.object({ sessionId, model: nonEmpty });
 /** 1.22: null — back to the model's default. */
@@ -884,7 +957,7 @@ export const providerCredentialUpdatePayload = z.object({ subscriptionId: z.guid
  * subscription home not in `keep` is removed; of the ones in `forget` (credential replaced) only the auth.json.
  */
 export const providerCredentialsSyncPayload = z.object({
-  provider: z.literal('codex'),
+  provider: deviceLoginProviderSchema,
   keep: z.array(z.guid()).max(1000),
   forget: z.array(z.guid()).max(1000).optional(),
 });
@@ -940,6 +1013,18 @@ export const handoffGeneratePayload = z.object({
   transcript: z.string(),
   model: nonEmpty,
   systemPrompt: z.string(),
+  subscription,
+});
+
+/**
+ * provider-unification D4: one turn of the provider's model without tools and without a record of a session; cmd.ok {text}. The
+ * agent answers only for a provider whose `utilityTurn` it reports; failures — as for handoff.generate (cmd.error with `failure`).
+ */
+export const utilityGeneratePayload = z.object({
+  provider: providerSchema,
+  model: nonEmpty,
+  prompt: z.string(),
+  systemPrompt: z.string().optional(),
   subscription,
 });
 
@@ -1024,6 +1109,7 @@ export const hubMessageSchema = z.discriminatedUnion('type', [
   command('session.resume', sessionResumePayload),
   command('session.send', sessionSendPayload),
   command('session.interrupt', sessionInterruptPayload),
+  command('session.background', sessionBackgroundPayload),
   command('session.set_mode', sessionSetModePayload),
   command('session.set_model', sessionSetModelPayload),
   command('session.set_effort', sessionSetEffortPayload),
@@ -1039,6 +1125,7 @@ export const hubMessageSchema = z.discriminatedUnion('type', [
   command('fs.read_image', fsReadImagePayload),
   command('attachments.fetch', attachmentsFetchPayload),
   command('handoff.generate', handoffGeneratePayload),
+  command('utility.generate', utilityGeneratePayload),
   msg('agent.update', agentUpdatePayload),
   command('limits.probe', limitsProbePayload),
   command('mcp.status.get', mcpStatusGetPayload),

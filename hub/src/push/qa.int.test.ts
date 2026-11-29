@@ -101,7 +101,7 @@ describe('push QA: the window of 30 s for the end of a turn, the cascade', () =>
   it('a second end of a turn within 30 s of the first push is dropped, not delayed; later it is sent', async () => {
     const cid = randomUUID();
     const row = await q(
-      `INSERT INTO sessions (user_id, runner_id, claude_session_id, source, status, title, cwd, is_hub_managed, process_alive) VALUES ($1, 'x1', $2, 'hub', 'working', 'Релиз', '/home/a', true, true) RETURNING id`,
+      `INSERT INTO sessions (user_id, runner_id, provider_session_id, source, status, title, cwd, is_hub_managed, process_alive) VALUES ($1, 'x1', $2, 'hub', 'working', 'Релиз', '/home/a', true, true) RETURNING id`,
       [userId, cid],
     );
     const id = row.rows[0].id as string;

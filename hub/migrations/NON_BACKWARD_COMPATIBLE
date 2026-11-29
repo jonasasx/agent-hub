@@ -1,0 +1,6 @@
+# Migrations that the previous hub image does not work with once they are applied (a renamed or dropped column,
+# a changed meaning of data). deploy/deploy.sh reads this list before a release: while one of these numbers is still
+# unapplied, a failed start does NOT roll the image back (the old image would break on the new schema) — the script
+# demands a fresh backup first and prints the manual rollback with the *.down.sql files instead.
+# One three-digit number per line; text after it is a comment. Add the number in the change that adds the migration.
+060 # sessions/transcript_files/pending_agent_meta: claude_session_id -> provider_session_id

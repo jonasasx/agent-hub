@@ -1,5 +1,6 @@
 // The Qwen provider against the real @qwen-code/sdk and a mock OpenAI-compatible server (change qwen-provider, task 4):
-// start, text turn, tool call with a permission, interrupt, resume, fork, mirror, rejected key.
+// start, text turn, tool call with a permission, resume, fork, mirror, rejected key. Deny, interrupt and the behaviour common to
+// all providers are in ../provider.contract.test.ts.
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -104,7 +105,7 @@ describe('pure helpers (design D6)', () => {
   it('maps the permission modes', () => {
     expect(qwenModeOf('bypassPermissions')).toBe('yolo');
     expect(qwenModeOf('acceptEdits')).toBe('auto-edit');
-    expect(qwenModeOf('dontAsk')).toBe('auto-edit');
+    expect(qwenModeOf('dontAsk')).toBe('default');
     expect(qwenModeOf('plan')).toBe('plan');
     expect(qwenModeOf('default')).toBe('default');
   });
@@ -205,35 +206,6 @@ describe('QwenProvider with the real SDK', () => {
   );
 
   it(
-    'deny keeps the file away',
-    async () => {
-      const t = setup();
-      const { sessionId } = await started(t, 'default');
-      const target = join(t.cwd, 'denied.txt');
-      await send(t, sessionId, `WRITE ${target}`);
-      await until(() => t.of(sessionId, 'permission.request').length === 1, 'a permission request');
-      await t.p.handle(cmd('permission.response', { requestId: t.of(sessionId, 'permission.request')[0]!.payload.requestId, behavior: 'deny' }));
-      await until(() => t.of(sessionId, 'session.result').length === 1, 'the result after deny');
-      expect(existsSync(target)).toBe(false);
-    },
-    TURN_MS,
-  );
-
-  it(
-    'interrupt ends a running turn with the interrupted result',
-    async () => {
-      const t = setup();
-      const { sessionId } = await started(t, 'bypassPermissions', 'SLOW please');
-      await until(() => t.of(sessionId, 'session.partial').length > 0, 'the stream to start');
-      await t.p.handle(cmd('session.interrupt', { sessionId }));
-      await until(() => t.of(sessionId, 'session.result').length === 1, 'the result of the interrupted turn');
-      expect(t.of(sessionId, 'session.result')[0]!.payload.subtype).toBe('interrupted');
-      await until(() => t.of(sessionId, 'session.state').at(-1)?.payload.state === 'waiting', 'the waiting state');
-    },
-    TURN_MS,
-  );
-
-  it(
     'stop ends the process; resume continues the same session from the mirror',
     async () => {
       const t = setup();
@@ -306,7 +278,7 @@ describe('QwenProvider with the real SDK', () => {
     async () => {
       const t = setup();
       const claude = { id: 'claude', has: () => false, ownsRequest: () => false, handle: async () => ({ claude: true }) } as unknown as SessionProvider;
-      const router = new ProviderRouter(claude, [t.p]);
+      const router = new ProviderRouter([claude, t.p], { handle: async () => undefined });
       const sessionId = randomUUID();
       await router.handle(cmd('session.start', { sessionId, cwd: t.cwd, permissionMode: 'bypassPermissions', model: null, prompt: 'via router', promptUuid: randomUUID(), provider: 'qwen' }));
       await until(() => t.of(sessionId, 'session.result').length === 1, 'the routed result');

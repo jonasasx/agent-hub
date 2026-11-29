@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { SessionContextView } from '@agent-hub/shared';
-import type { SessionView } from '../../api/types';
+import type { ProviderCapabilities, SessionView } from '../../api/types';
 import { useStore } from '../../store';
-import { mockFetch, resetStore, session } from '../../test/factories';
+import { mockFetch, resetStore, runner, session, withRegistry } from '../../test/factories';
 import { ContextRing, contextTone, formatTokens } from './ContextUsage';
 
 const CLAUDE_CTX: SessionContextView = {
@@ -27,7 +27,11 @@ const CLAUDE_CTX: SessionContextView = {
   agents: [],
 };
 
-function setup(s: SessionView, ctx: SessionContextView | null, busy = false) {
+const BREAKDOWN: ProviderCapabilities = { contextUsage: 'breakdown', contextCompact: true };
+
+/** The machine of the session reports `caps` for the provider of the session (the web reads the capabilities from the registry). */
+function setup(s: SessionView, ctx: SessionContextView | null, busy = false, caps: ProviderCapabilities = BREAKDOWN) {
+  useStore.setState({ runners: [withRegistry(runner(), [[s.provider, caps]])] });
   useStore.getState().upsertSessions([s]);
   const calls = mockFetch({
     'GET /api/sessions/': () => ({ status: 200, body: { context: ctx } }),
@@ -93,13 +97,36 @@ describe('context ring', () => {
     expect(useStore.getState().drafts[s.id]).toBe('черновик');
   });
 
-  it('Codex: the bar of used and free space only, no categories and no «Сжать контекст»', async () => {
+  it('Codex (contextUsage summary): the bar of used and free space only, no categories and no «Сжать контекст»', async () => {
     const s = session({ provider: 'codex', context: { usedTokens: 95000, windowTokens: 475000, percent: 20 } });
-    setup(s, { observedAt: '2026-11-14T15:30:00.000Z', model: 'gpt-5.5', usedTokens: 95000, windowTokens: 475000, percent: 20 });
+    setup(s, { observedAt: '2026-11-14T15:30:00.000Z', model: 'gpt-5.5', usedTokens: 95000, windowTokens: 475000, percent: 20 }, false, { contextUsage: 'summary' });
     await userEvent.click(screen.getByRole('button', { name: 'Контекст заполнен на 20%' }));
     const panel = screen.getByRole('dialog', { name: 'Контекстное окно' });
     await waitFor(() => expect(panel.querySelectorAll('.ctx-bar > span')).toHaveLength(2));
     expect(panel.querySelector('.ctx-rows')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Сжать контекст' })).toBeNull();
+  });
+
+  // provider-registry «Провайдер без возможности»: the record names no contextUsage — nothing is fetched, only the fill the session carries
+  it('a provider without contextUsage: no breakdown request, the fill of the session only, no «Сжать контекст»', async () => {
+    const s = session({ provider: 'qwen', context: { usedTokens: 12000, windowTokens: 128000, percent: 9 } });
+    const { calls } = setup(s, CLAUDE_CTX, false, {});
+    await userEvent.click(screen.getByRole('button', { name: 'Контекст заполнен на 9%' }));
+    const panel = screen.getByRole('dialog', { name: 'Контекстное окно' });
+    expect(panel).toHaveTextContent('12k из 128k токенов · 9%');
+    expect(panel.querySelectorAll('.ctx-bar > span')).toHaveLength(2);
+    expect(panel).not.toHaveTextContent('Загрузка');
+    expect(panel.querySelector('.ctx-rows')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Сжать контекст' })).toBeNull();
+    expect(calls).toHaveLength(0);
+  });
+
+  it('«Сжать контекст» is its own capability: a breakdown without contextCompact has the categories and no button', async () => {
+    const s = session({ provider: 'claude', context: { usedTokens: 66000, windowTokens: 200000, percent: 33 } });
+    setup(s, CLAUDE_CTX, false, { contextUsage: 'breakdown' });
+    await userEvent.click(screen.getByRole('button', { name: 'Контекст заполнен на 33%' }));
+    const panel = screen.getByRole('dialog', { name: 'Контекстное окно' });
+    await waitFor(() => expect(panel).toHaveTextContent('Messages'));
     expect(screen.queryByRole('button', { name: 'Сжать контекст' })).toBeNull();
   });
 });

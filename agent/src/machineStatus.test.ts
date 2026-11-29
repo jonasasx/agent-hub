@@ -2,7 +2,7 @@
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { checkClaude, isAuthError, type RunFn } from './claudeStatus.js';
+import { checkClaude, isAuthError, marksLoginRejected, type RunFn } from './claudeStatus.js';
 import { Caffeinator, checkProtectedDirs } from './macos.js';
 import { buildHello, runsAsRoot } from './machine.js';
 import { TurnTracker } from './turns.js';
@@ -44,6 +44,18 @@ describe('checkClaude (Requirement: Установщик — «Нет входа
     expect(isAuthError('Read 401 lines')).toBe(false);
     expect(isAuthError(undefined)).toBe(false);
   });
+  // change machine-login-subscriptions: «Отказ токена подписки не помечает машину»
+  it('a rejected login under a subscription does not mark the machine', () => {
+    const subs = new Map([['s-sub', 'sub-1']]);
+    const of = (id: string) => subs.get(id) ?? null;
+    const auth = 'Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error"}}';
+    expect(marksLoginRejected('session.result', { sessionId: 's-sub', errorText: auth }, of)).toBe(false);
+    expect(marksLoginRejected('session.exited', { sessionId: 's-sub', errorText: auth }, of)).toBe(false);
+    expect(marksLoginRejected('session.result', { sessionId: 's-machine', errorText: auth }, of)).toBe(true);
+    expect(marksLoginRejected('session.exited', { errorText: auth }, of)).toBe(true);
+    expect(marksLoginRejected('session.result', { sessionId: 's-machine', errorText: 'error_max_turns' }, of)).toBe(false);
+    expect(marksLoginRejected('session.state', { sessionId: 's-machine', errorText: auth }, of)).toBe(false);
+  });
 });
 
 describe('checkProtectedDirs (Requirement: macOS — «Mac без полного доступа к диску»)', () => {
@@ -68,10 +80,10 @@ describe('checkProtectedDirs (Requirement: macOS — «Mac без полного
 describe('hello 1.5 fields (protocol 1.9, version of agent/package.json)', () => {
   it('carries agent hello fields for protocol 1.17 and supported features', () => {
     const h = buildHello({ vaultRoot: null, status: { claude: { login: 'missing', version: null }, protectedDirs: 'n/a' } });
-    expect(h.protocol).toBe('1.22');
+    expect(h.protocol).toBe('1.24');
     expect(h.capabilities).toContain('fs.list-dirs');
     expect(h.capabilities).toContain('mcp.import.v2');
-    expect(h.agentVersion).toBe('0.9.1');
+    expect(h.agentVersion).toBe('0.11.0');
     expect(h.claude).toEqual({ login: 'missing', version: null });
     expect(h.protectedDirs).toBe('n/a');
     expect(h.arch).toBe(process.arch);

@@ -54,16 +54,16 @@ export function redactSecrets(text: string): string {
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+(?::[^\s/@]*)?@/gi, '$1[REDACTED]@');
 }
 
-/** One turn of a small model on the utility runner under the user's subscription (the same path as handoff). */
+/** One turn of the user's utility model (change provider-unification D4): the provider and the model are the user's choice. */
 export class SubscriptionProjectClassifier implements ProjectClassifier {
   constructor(
-    private readonly run: (userId: string, p: { prompt: string; systemPrompt: string; model: string; timeoutMs: number }) => Promise<string>,
-    private readonly o: { model: string; timeoutMs: number },
+    private readonly run: (userId: string, p: { prompt: string; systemPrompt: string; timeoutMs: number }) => Promise<string>,
+    private readonly o: { timeoutMs: number },
   ) {}
 
   async classify(userId: string, input: string, signal: AbortSignal): Promise<Classification> {
     if (signal.aborted) throw new Error('classifier_timeout');
-    const text = await this.run(userId, { prompt: input, systemPrompt: CLASSIFIER_SYSTEM_PROMPT, model: this.o.model, timeoutMs: this.o.timeoutMs });
+    const text = await this.run(userId, { prompt: input, systemPrompt: CLASSIFIER_SYSTEM_PROMPT, timeoutMs: this.o.timeoutMs });
     return parseClassification(text);
   }
 }

@@ -62,3 +62,14 @@ export function isAuthError(text: string | undefined | null): boolean {
     text,
   );
 }
+
+/**
+ * Whether a message of a Claude session marks the machine login rejected (the banner with `agent-hub login`): an
+ * authorization error of session.result or session.exited, unless the process ran under a subscription of the hub —
+ * then the token of the subscription was rejected, not the login of the machine (change machine-login-subscriptions).
+ */
+export function marksLoginRejected(type: string, payload: { sessionId?: string; errorText?: string }, subscriptionOf: (sessionId: string) => string | null): boolean {
+  if (type !== 'session.result' && type !== 'session.exited') return false;
+  if (!isAuthError(payload.errorText)) return false;
+  return !(payload.sessionId && subscriptionOf(payload.sessionId));
+}

@@ -18,11 +18,12 @@ import { MicButton } from '../voice/MicButton';
 import { VoiceBar, VoiceNote, shownHere } from '../voice/VoiceBar';
 import { claimDictation, finishDictation, useVoice } from '../voice/voice';
 import { createSession, moveToProject } from '../workspace/actions';
-import { subscriptionChoice, unavailableText } from '../subscriptions/SubscriptionField';
+import { sendsSubscription, subscriptionChoice, unavailableText } from '../subscriptions/SubscriptionField';
 import { activeSubs, choiceWarning, formField, optionLabel, outdatedText, subName } from '../subscriptions/model';
+import { ProviderIcon } from '../chat/ProviderIcon';
 import { ProjectPicker, type Row } from '../projects/ProjectButton';
 import { startFolder } from '../projects/ProjectFolderField';
-import { providerModels, providerSubline, providerUnavailable } from './ProviderField';
+import { effortLevels, hasSubscriptions, loginKind, providerModels, providerSubline, providerUnavailable, resolveProvider } from '../providers/providers';
 import { chooseInDraft, patchDraft, useDrafts, type Draft, type DraftField } from './draftStore';
 
 export function DraftView({ draftId, paneId }: { draftId: string; paneId: string }) {
@@ -34,18 +35,18 @@ export function DraftView({ draftId, paneId }: { draftId: string; paneId: string
 /** The values the launch uses: the draft's choices where they still fit the machine, the defaults otherwise. */
 function useLaunch(draftId: string, d: Draft) {
   const all = useStore(s => s.runners);
-  const claudeModels = useStore(s => s.models);
+  const hubModels = useStore(s => s.models);
   const subs = useStore(s => s.subs);
   const runners = all.filter(usableRunner);
   const runner = d.runnerId ? runners.find(r => r.id === d.runnerId) : runners.find(r => r.online);
-  // another machine without the chosen agent: back to Claude
-  const provider = d.provider !== 'claude' && providerUnavailable(runner, d.provider) ? 'claude' : d.provider;
+  // another machine that cannot start the chosen agent (or none chosen yet): the first agent it can start
+  const provider = resolveProvider(runner, d.provider, p => sendsSubscription(subs, runner, p, p === d.provider ? (d.subPicked ?? null) : null));
   const noBypass = bypassUnavailable(runner);
   const mode = noBypass && (d.mode ?? 'bypassPermissions') === 'bypassPermissions' ? 'acceptEdits' : (d.mode ?? 'bypassPermissions');
-  const models = providerModels(runner, provider, claudeModels);
+  const models = providerModels(runner, provider, hubModels);
   const model = models.some(m => m.value === d.model) ? d.model : (models[0]?.value ?? '');
   // session-effort D7: the levels come from the model's entry; a level the model does not have is dropped
-  const efforts = provider === 'claude' ? (models.find(m => m.value === model)?.efforts ?? []) : [];
+  const efforts = effortLevels(runner, provider, models, model);
   const effort = (efforts as string[]).includes(d.effort) ? d.effort : '';
   const sub = subscriptionChoice(
     subs,
@@ -84,7 +85,7 @@ function DraftBody({ draftId, paneId, d }: { draftId: string; paneId: string; d:
         ...(l.effort ? { effort: l.effort as EffortLevel } : {}),
         prompt: text.trim(),
         ...(images.length ? { attachments: images } : {}),
-        ...(l.provider !== 'claude' ? { provider: l.provider } : {}),
+        provider: l.provider,
         ...(explicit ? { projectId: explicit } : {}),
         ...(l.sub.send ? { subscriptionId: l.sub.send } : {}),
       },
@@ -152,14 +153,17 @@ function DraftChips({ draftId, d, l, folder }: { draftId: string; d: Draft; l: L
       <Chip label={t('newSession.provider.label')} value={PROVIDER_LABELS[l.provider]}>
         {close =>
           PROVIDERS.map(p => {
-            const why = providerUnavailable(l.runner, p);
+            const why = providerUnavailable(l.runner, p, sendsSubscription(l.subs, l.runner, p, p === d.provider ? (d.subPicked ?? null) : null));
             return (
               <Option
                 key={p}
                 on={p === l.provider}
                 disabled={!!why}
                 title={PROVIDER_LABELS[p]}
-                sub={why ?? providerSubline(l.runner, p)}
+                className="opt-provider"
+                icon={<ProviderIcon provider={p} size={16} decorative />}
+                why={why}
+                sub={providerSubline(l.runner, p)}
                 onPick={() => {
                   chooseInDraft(draftId, 'form', { provider: p, touched: { ...d.touched, provider: true } });
                   close();
@@ -234,6 +238,12 @@ function DraftChips({ draftId, d, l, folder }: { draftId: string; d: Draft; l: L
           </>
         )}
       </Chip>
+      {/* provider-registry «Провайдер без возможности»: no subscription choice for a provider without the capability, the reason instead */}
+      {!hasSubscriptions(l.provider) && (
+        <span className="chip-hint" role="note">
+          {t(loginKind(l.provider) === 'endpoint' ? 'newSession.subs.endpoint' : 'newSession.subs.none', { provider: PROVIDER_LABELS[l.provider] })}
+        </span>
+      )}
       {subField === 'outdated' && (
         <span className="pill hint" role="note">
           {outdatedText(l.runner?.name ?? t('subscriptions.field.machineFallback'))}
@@ -310,11 +320,41 @@ function Chip({ label, value, invalid, bypass, wide, children }: { label: string
   );
 }
 
-function Option({ on, disabled, title, sub, onPick }: { on: boolean; disabled?: boolean; title: string; sub?: string; onPick: () => void }) {
+function Option({
+  on,
+  disabled,
+  title,
+  sub,
+  why,
+  icon,
+  className,
+  onPick,
+}: {
+  on: boolean;
+  disabled?: boolean;
+  title: string;
+  sub?: string;
+  why?: string | null;
+  icon?: ReactNode;
+  className?: string;
+  onPick: () => void;
+}) {
   return (
-    <button type="button" role="menuitemradio" aria-checked={on} className={on ? 'on' : undefined} disabled={disabled} onClick={onPick}>
-      <span className="opt-t">{title}</span>
-      {sub && <span className="opt-s">{sub}</span>}
+    <button
+      type="button"
+      role="menuitemradio"
+      aria-checked={on}
+      className={[on ? 'on' : '', className ?? ''].filter(Boolean).join(' ') || undefined}
+      disabled={disabled}
+      aria-disabled={disabled || undefined}
+      title={why ?? undefined}
+      onClick={onPick}
+    >
+      <span className="opt-t">
+        {icon}
+        {title}
+      </span>
+      {(why ?? sub) && <span className={`opt-s${why ? ` why${icon ? ' with-icon' : ''}` : ''}`}>{why ?? sub}</span>}
     </button>
   );
 }

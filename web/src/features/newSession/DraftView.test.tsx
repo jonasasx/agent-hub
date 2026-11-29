@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { useStore } from '../../store';
 import type { UserProjectView } from '../../api/types';
 import type { ProjectItem } from '../projects/projects';
-import { RUNNERS, mockFetch, resetStore, runner, session } from '../../test/factories';
+import { RUNNERS, mockFetch, resetStore, runner, session, withRegistry } from '../../test/factories';
 import { allTabs, isDraftTab } from '../layout/layout';
 import { loadWorkspace, openDraft } from '../workspace/actions';
 import { writeWindow } from '../workspace/windowState';
@@ -67,7 +67,7 @@ describe('DraftView', () => {
 
   it('session-effort: the effort chip shows the levels of a model that has them, resets on a model without, and the launch sends the level', async () => {
     const calls = routes({ 'POST /api/sessions': () => ({ status: 201, body: session() }) });
-    show();
+    show([withRegistry(runner(), [['claude', { effort: true }]]), ...RUNNERS.slice(1)]);
     act(() =>
       useStore.setState({
         models: [
@@ -114,6 +114,29 @@ describe('DraftView', () => {
     await userEvent.keyboard('{Escape}');
     await userEvent.type(field(), 'привет{Enter}');
     expect(posted(calls)?.body).toMatchObject({ runnerId: 'c', permissionMode: 'acceptEdits' });
+  });
+
+  // provider-unification: the mode chip is the same for every provider — bypassPermissions is disabled under root with its reason, as in the head of the chat
+  it.each(['claude', 'codex', 'qwen'] as const)('a root machine, agent %s: bypassPermissions is disabled with the reason in the mode chip', async provider => {
+    routes();
+    const caps = provider === 'claude' ? { effort: true } : {};
+    show([
+      runner({ id: 'x1', name: 'X1' }),
+      withRegistry(runner({ id: 'c', name: 'Контейнер', os: 'Ubuntu 24.04', homeDir: '/root', defaultDir: null, runsAsRoot: true }), [
+        { id: provider, version: '1', login: 'ok', capabilities: caps, models: [{ value: 'm1', displayName: 'M1' }] },
+      ]),
+    ]);
+    await userEvent.click(chip(/^Машина:/));
+    await userEvent.click(screen.getByRole('menuitemradio', { name: /Контейнер/ }));
+    if (provider !== 'claude') {
+      await userEvent.click(chip(/^Агент:/));
+      await userEvent.click(screen.getByRole('menuitemradio', { name: new RegExp(provider === 'codex' ? 'Codex' : 'Qwen') }));
+    }
+    await userEvent.click(chip(/^Режим прав:/));
+    const item = screen.getByRole('menuitemradio', { name: 'bypassPermissions — недоступен под root' });
+    expect(item).toBeDisabled();
+    expect(item).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByText(/Агент на Контейнер работает под root — bypassPermissions недоступен/)).toBeInTheDocument();
   });
 
   it('Shift+Enter adds a line, Enter launches with the text and the chosen parameters; the tab becomes the session tab in place', async () => {

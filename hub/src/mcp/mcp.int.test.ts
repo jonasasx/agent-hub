@@ -85,7 +85,7 @@ describe('MCP management (integration)', () => {
     const r = await api('POST', '/api/sessions', { runnerId: runner, cwd: VAULT, model: 'haiku', prompt: 'hi' });
     expect(r.statusCode, r.body).toBe(201);
     const id = (r.json() as SessionView).id;
-    const sid = (await t.tdb.pool.query(`SELECT claude_session_id FROM sessions WHERE id = $1`, [id])).rows[0].claude_session_id as string;
+    const sid = (await t.tdb.pool.query(`SELECT provider_session_id FROM sessions WHERE id = $1`, [id])).rows[0].provider_session_id as string;
     agentSend(agents.get(runner)!, 'session.result', { sessionId: sid, subtype: 'success', isError: false, durationMs: 1, costUsd: 0 });
     await waitFor(async () => (await t.tdb.pool.query(`SELECT status FROM sessions WHERE id = $1`, [id])).rows[0].status === 'waiting');
     return { id, sid };

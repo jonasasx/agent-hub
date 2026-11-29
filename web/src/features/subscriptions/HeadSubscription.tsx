@@ -13,7 +13,7 @@ import { useT } from '../../i18n';
 import { isReadOnly, runnerIndex } from '../sessions/status';
 import { switchSubscription } from './actions';
 import { LimitChip } from '../limits/LimitChip';
-import { connectorsHint, machineLogin, activeSubs, headState, shortOptionLabel, subName } from './model';
+import { connectorsHint, connectorsHintFor, machineLogin, activeSubs, headState, shortOptionLabel, subName } from './model';
 
 export function HeadSubscription({ s, inline, onPicked }: { s: SessionView; inline?: boolean; onPicked?: () => void }) {
   const t = useT();
@@ -38,16 +38,14 @@ export function HeadSubscription({ s, inline, onPicked }: { s: SessionView; inli
       </label>
     );
   }
-  const provider = s.provider ?? 'claude';
+  const provider = s.provider;
   const active = activeSubs(subs, provider);
   // the process runs under a subscription retired since: a disabled option with its name, so the select shows it
   const retiredCurrent = st.value !== '' && !active.some(x => x.id === st.value) ? (subName(subs, st.value) ?? s.subscription?.name ?? st.value) : null;
   const disabled = isReadOnly(s, idx) || !runner?.online;
   const now = new Date();
   const why = isReadOnly(s, idx) ? t('subscriptions.head.readOnly') : !runner?.online ? t('subscriptions.head.offline', { runner: runner?.name ?? s.runnerId }) : null;
-  const title = [st.next ? t('subscriptions.head.titleNext') : t('subscriptions.head.titleProcess'), why, provider === 'claude' && subs?.connectorsHint ? connectorsHint() : null]
-    .filter(Boolean)
-    .join('. ');
+  const title = [st.next ? t('subscriptions.head.titleNext') : t('subscriptions.head.titleProcess'), why, connectorsHintFor(subs, provider) ? connectorsHint() : null].filter(Boolean).join('. ');
   const select = (
     <select
       className="mini"
@@ -92,7 +90,7 @@ export function HeadSubscription({ s, inline, onPicked }: { s: SessionView; inli
       {st.next ? t('subscriptions.head.labelNext') : t('subscriptions.field.label')}
       {select}
       {why && <span className="hint sub-why">{why}</span>}
-      {provider === 'claude' && subs?.connectorsHint && <span className="hint">{connectorsHint()}</span>}
+      {connectorsHintFor(subs, provider) && <span className="hint">{connectorsHint()}</span>}
     </label>
   );
 }

@@ -29,7 +29,7 @@ describe.skipIf(!RUN)(`search performance (${SESSIONS} sessions × ${PER} events
     userId = (await t.pool.query<{ id: string }>(`INSERT INTO users (email) VALUES ('perf@x.y') RETURNING id`)).rows[0]!.id;
     await t.pool.query(`INSERT INTO runners (id, user_id, name, home_dir) VALUES ('hp', $1, 'HP', 'C:\\Users\\alice')`, [userId]);
     await t.pool.query(
-      `INSERT INTO sessions (user_id, runner_id, claude_session_id, cwd, source, status, title, created_at, last_event_at)
+      `INSERT INTO sessions (user_id, runner_id, provider_session_id, cwd, source, status, title, created_at, last_event_at)
        SELECT $1, 'hp', gen_random_uuid(), 'C:\\Users\\alice\\vault\\area-' || (i % 40), CASE WHEN i % 10 = 0 THEN 'cron' ELSE 'terminal' END,
               'closed', 'Сессия ' || i || ' ' || ($2::text[])[1 + i % array_length($2::text[], 1)],
               now() - (i || ' minutes')::interval, now() - (i || ' minutes')::interval
@@ -37,8 +37,8 @@ describe.skipIf(!RUN)(`search performance (${SESSIONS} sessions × ${PER} events
       [userId, WORDS, SESSIONS],
     );
     await t.pool.query(
-      `INSERT INTO transcript_files (user_id, session_id, runner_id, claude_session_id, rel_path, rel_key, kind)
-       SELECT user_id, id, runner_id, claude_session_id, 'p/' || claude_session_id || '.jsonl', 'p/' || claude_session_id || '.jsonl', 'main' FROM sessions`,
+      `INSERT INTO transcript_files (user_id, session_id, runner_id, provider_session_id, rel_path, rel_key, kind)
+       SELECT user_id, id, runner_id, provider_session_id, 'p/' || provider_session_id || '.jsonl', 'p/' || provider_session_id || '.jsonl', 'main' FROM sessions`,
     );
     // Messages of 12..40 words; one session in 500 mentions a rare word.
     await t.pool.query(

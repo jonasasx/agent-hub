@@ -9,6 +9,7 @@ import { RUNNERS, mockFetch, resetStore, session } from '../../test/factories';
 import { emptyWorkspace, isDraftTab, leaves, split } from '../layout/layout';
 import { handleHotkey } from './hotkeys';
 import { openSession } from './actions';
+import { PROVIDERS, PROVIDER_LABELS } from '@agent-hub/shared';
 import { Workspace } from './Workspace';
 
 function setup(list: SessionView[], open: SessionView[] = list) {
@@ -96,6 +97,33 @@ describe('Tabs', () => {
     expect(plain!).not.toHaveClass('hub-child');
     expect(kid!).toHaveClass('hub-child');
     expect(kid!.getAttribute('title')).toContain('субагент сессии «Главная»');
+  });
+
+  it('provider-unification: the tab of a session of every provider carries a mark of the same kind', () => {
+    const list = PROVIDERS.map(provider => session({ title: `S-${provider}`, provider }));
+    setup(list);
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs).toHaveLength(PROVIDERS.length);
+    tabs.forEach((tab, i) => {
+      const badge = tab.querySelector('.provider-badge');
+      expect(badge).not.toBeNull();
+      expect(badge!.querySelector('svg.provider-icon')).toHaveClass(PROVIDERS[i]!);
+      expect(badge!.querySelector('svg')!.getAttribute('aria-label')).toBe(PROVIDER_LABELS[PROVIDERS[i]!]);
+      // the badge itself names the provider too (title), the colour is the text's: no fill of its own
+      expect(badge!.getAttribute('title')).toContain(PROVIDER_LABELS[PROVIDERS[i]!]);
+      expect(badge!.querySelector('svg')!.getAttribute('fill')).toBe('currentColor');
+    });
+    // the same markup for all providers: only the mark itself differs
+    const shape = (el: Element) =>
+      el.outerHTML
+        .replace(/<path[^>]*>/, '<path>')
+        .replace(/provider-icon \w+/, 'provider-icon X')
+        .replace(/aria-label="[^"]*"/, '')
+        .replace(/<title>[^<]*<\/title>/, '')
+        .replace(/transform="[^"]*"/, '')
+        .replace(/title="[^"]*"/, '');
+    const shapes = new Set(tabs.map(t => shape(t.querySelector('.provider-badge')!)));
+    expect(shapes.size).toBe(1);
   });
 
   it('Девятая вкладка (spec tab-strip): the ninth session opens, the eight tabs stay, no toast', () => {
@@ -188,14 +216,15 @@ describe('Panes', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('Закрытие панели: × of the right pane moves its tabs to the left one', async () => {
-    const list = [session({ title: 'A' }), session({ title: 'B' }), session({ title: 'C' })];
+    const list = [session({ title: 'A', provider: 'claude' }), session({ title: 'B', provider: 'claude' }), session({ title: 'C', provider: 'claude' })];
     setup(list);
     act(() => useStore.setState({ ws: split(useStore.getState().ws, list[2]!.id, 'p1', 'right').ws }));
     expect(document.querySelectorAll('section.leaf')).toHaveLength(2);
     const right = document.querySelectorAll('section.leaf')[1] as HTMLElement;
     await userEvent.click(within(right).getByRole('button', { name: 'Закрыть панель' }));
     expect(document.querySelectorAll('section.leaf')).toHaveLength(1);
-    expect(screen.getAllByRole('tab').map(t => t.textContent?.replace(/\d|×/g, ''))).toEqual(['A', 'B', 'C']);
+    // the mark of the provider is on every tab, Claude's included (spec provider-registry «Метка провайдера видна везде»)
+    expect(screen.getAllByRole('tab').map(t => t.textContent?.replace(/\d|×/g, ''))).toEqual(['ClaudeA', 'ClaudeB', 'ClaudeC']);
   });
 
   it('the focused pane is marked; a click in another pane focuses it', () => {

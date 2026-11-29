@@ -8,6 +8,8 @@ import { ApiError, api } from '../../api/client';
 import type { SessionView } from '../../api/types';
 import { useStore } from '../../store';
 import { t } from '../../i18n';
+import type { McpAction } from '../../api/types';
+import { loadMcp, mcpAction } from '../mcp/actions';
 
 const get = () => useStore.getState();
 
@@ -57,9 +59,32 @@ export function requestRestart(s: SessionView): void {
   else void restartSession(s.id);
 }
 
+/**
+ * A panel action of a provider that acts by restarting the session (provider-unification 7.3): the same dialog, asked before the
+ * request; a running turn only changes its wording (and the request interrupts).
+ */
+export function requestMcpRestart(s: SessionView, server: string, action: McpAction): void {
+  useStore.setState({ pendingRestart: { sessionId: s.id, mcp: { server, action, busy: restartNeedsConfirm(s) } } });
+}
+
+async function confirmMcpRestart(p: NonNullable<ReturnType<typeof get>['pendingRestart']>): Promise<void> {
+  const m = p.mcp!;
+  const r = await mcpAction(p.sessionId, m.server, m.action, { interrupt: m.busy });
+  const replaced = get().pendingRestart !== p && get().pendingRestart !== null;
+  // a 409 of a turn that started meanwhile replaced the request with a busy one: the dialog stays and asks again
+  if (get().pendingRestart === p) useStore.setState({ pendingRestart: null });
+  if (r.ok && !replaced) {
+    get().pushToast({ title: t(`mcp.restart.done.${m.action}`, { server: m.server }), text: '', color: 'var(--ok)' });
+    // the answer of the action carries the view as it was: the panel's «Статус на» comes from a fresh one
+    void loadMcp(p.sessionId, true);
+  }
+  if (!r.ok && r.message && r.code !== 'unauthorized') get().pushToast({ title: t('chat.restart.failed'), text: r.message, color: 'var(--bad)' });
+}
+
 export async function confirmRestart(): Promise<void> {
   const p = get().pendingRestart;
   if (!p) return;
+  if (p.mcp) return confirmMcpRestart(p);
   await restartSession(p.sessionId, { interrupt: true });
 }
 

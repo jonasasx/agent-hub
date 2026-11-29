@@ -1,8 +1,11 @@
 export default {
   'newSession.provider.label': 'Agent',
   'newSession.provider.missing': 'not on the machine — update the agent',
-  'newSession.provider.qwenDown': 'the model endpoint does not answer — check agent.env',
-  'newSession.provider.qwenSub': 'own model endpoint',
+  'newSession.provider.endpointDown': 'the model endpoint does not answer — check agent.env',
+  'newSession.provider.endpointSub': 'own model endpoint',
+  'newSession.provider.loginRequired': '{provider} is not signed in on the machine — add a subscription',
+  'newSession.subs.endpoint': '{provider}: sign-in is the endpoint of the machine, no subscription to choose',
+  'newSession.subs.none': '{provider} has no subscriptions',
   'newSession.title': 'New session',
   'newSession.firstMessage': 'First message',
   'newSession.project': 'Project',

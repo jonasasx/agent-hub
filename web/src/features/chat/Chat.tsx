@@ -15,14 +15,15 @@ import { ProjectActions } from '../projects/ProjectActions';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type KeyboardEvent, type RefObject } from 'react';
 import { useMenu } from '../ui/a11y';
 import { IDLE_TIMEOUT_CHOICES, PROVIDER_LABELS, UI_PERMISSION_MODES, bypassUnavailable, type EffortLevel, type SessionView, type UiPermissionMode } from '../../api/types';
-import { providerModels } from '../newSession/ProviderField';
+import { effortLevels, needsMachineLogin, providerModels } from '../providers/providers';
 import { projectKey, useStore } from '../../store';
 import { hubText, t as tr, useT } from '../../i18n';
 import { Glyph } from '../sessions/Glyph';
 import { childrenWorking, clockLabel, colorVar, displayStatus, externalText, isReadOnly, readOnlyText, runnerIndex, sleepNowState, sleepsInMin, SOURCE_LABEL, statusText } from '../sessions/status';
-import { cancelResume, confirmResume, decide, idleLabel, interrupt, loadOlder, retryLog, openSession, patchSession, sendMessage, sleepSession, wake } from '../workspace/actions';
+import { cancelResume, confirmResume, decide, idleLabel, interrupt, loadOlder, moveToBackground, retryLog, openSession, patchSession, sendMessage, sleepSession, wake } from '../workspace/actions';
 import { ChatItemView, ItemBoundary } from './ChatItems';
 import { AgentProvider } from './agentName';
+import { BackgroundContext, canMoveToBackground, hasRunningMovableCall } from './background';
 import { ProviderIcon } from './ProviderIcon';
 import { SessionTitle } from './SessionTitle';
 import { ProjectLine } from '../projects/ProjectButton';
@@ -36,7 +37,7 @@ import { ImageGroup } from '../images/ImagePreview';
 import { SubagentHead, SubagentScope, SubagentsButton, UserLabel, subagentColor, useSubagentParent } from '../subagents/SubagentViews';
 import { subTitle } from '../subagents/model';
 import { CommandBox } from '../machines/EnrollModal';
-import { claudeLoginCommand, needsClaudeLogin } from '../machines/machines';
+import { machineLoginCommand } from '../machines/machines';
 import { MicButton } from '../voice/MicButton';
 import { VoiceBar, VoiceNote, shownHere } from '../voice/VoiceBar';
 import { TalkBar, TalkButton, talkHere } from '../voice/TalkBar';
@@ -140,21 +141,25 @@ function Banner({ s }: { s: SessionView }) {
   return null;
 }
 
-/** «Нет входа в Claude» on the machine of the session (hello.claude / agent.status of agents 1.5). */
-export function ClaudeLoginBanner({ s }: { s: SessionView }) {
+/**
+ * «Нет входа» on the machine of the session (the record of its provider, `login` missing or rejected). Only a provider that signs in
+ * with the account of the machine needs it (`needsMachineLogin`). Change machine-login-subscriptions: none while the next process
+ * of the session runs under a subscription of the registry.
+ */
+export function MachineLoginBanner({ s }: { s: SessionView }) {
   const t = useT();
   const runner = useStore(st => st.runners.find(r => r.id === s.runnerId));
-  // a Codex or Qwen session does not need the machine's Claude login (provider-parity)
-  if ((s.provider ?? 'claude') !== 'claude' || !runner || !needsClaudeLogin(runner)) return null;
+  if (!runner || !needsMachineLogin(runner, s.provider)) return null;
+  if (s.subscriptionMode === 'subscription') return null;
   return (
     <div className="banner warn" role="status">
       <span className="g-perm" aria-hidden="true">
         !
       </span>
       <div className="b-text">
-        <b>{t('chat.login.title', { name: runner.name })}</b>
+        <b>{t('chat.login.title', { provider: PROVIDER_LABELS[s.provider], name: runner.name })}</b>
         <span className="b-long">{t('chat.login.long')}</span>
-        <CommandBox command={claudeLoginCommand(runner.os)} label={t('chat.login.commandLabel', { name: runner.name })} />
+        <CommandBox command={machineLoginCommand(runner.os)} label={t('chat.login.commandLabel', { provider: PROVIDER_LABELS[s.provider], name: runner.name })} />
       </div>
     </div>
   );
@@ -251,6 +256,45 @@ function SleepNowItem({ s, busy, onPick }: { s: SessionView; busy: boolean; onPi
 }
 
 /**
+ * «Не ждать все команды» in the «⋯» menu (change background-foreground-command): every foreground command goes on in the background. It is
+ * in the menu, not in the composer, so it never moves the other controls; shown for a session that can do it, enabled while the feed has a
+ * running command (the SDK answers `true` to «all» even with nothing on the foreground, so the answer cannot tell).
+ */
+function BackgroundAllItem({ s, onPick }: { s: SessionView; onPick: () => void }) {
+  const t = useT();
+  const movable = useStore(st =>
+    canMoveToBackground(
+      s,
+      st.runners.find(r => r.id === s.runnerId),
+    ),
+  );
+  const events = useStore(st => (movable ? st.logs[s.id]?.events : undefined));
+  const [busy, setBusy] = useState(false);
+  if (!movable) return null;
+  const running = !!events && hasRunningMovableCall(events);
+  return (
+    <>
+      <button
+        type="button"
+        role="menuitem"
+        className="btn menu-background"
+        data-testid="all-to-background"
+        disabled={!running || busy}
+        title={running ? t('chat.menu.allToBackgroundHint') : t('chat.menu.noRunningCommand')}
+        onClick={() => {
+          setBusy(true);
+          onPick();
+          void moveToBackground(s.id).finally(() => setBusy(false));
+        }}
+      >
+        {t('chat.menu.allToBackground')}
+      </button>
+      {!running && <span className="hint sub-why">{t('chat.menu.noRunningCommand')}</span>}
+    </>
+  );
+}
+
+/**
  * «⋯» of the session: «Перезапустить сессию» always (change session-restart, design D4); fork, MCP, mode and model in
  * `.menu-narrow` — only in a narrow pane (container query) and in the phone top bar, where the inline selects are
  * hidden (UI review H1, M10).
@@ -285,6 +329,7 @@ export function ModeModelMenu({ s }: { s: SessionView }) {
             {t('chat.restart.menu')}
           </button>
           {restartWhy && <span className="hint sub-why">{restartWhy}</span>}
+          <BackgroundAllItem s={s} onPick={() => setOpen(false)} />
           <div className="menu-narrow">
             <button
               type="button"
@@ -326,18 +371,19 @@ export function ModeModelMenu({ s }: { s: SessionView }) {
 
 function ModeModelSelects({ s, disabled, inline, onSubscriptionPicked }: { s: SessionView; disabled: boolean; inline?: boolean; onSubscriptionPicked?: () => void }) {
   const t = useT();
-  const provider = s.provider ?? 'claude';
-  const claudeModels = useStore(st => st.models);
+  const provider = s.provider;
+  const hubModels = useStore(st => st.models);
   const runner = useStore(st => st.runners.find(r => r.id === s.runnerId));
-  // agent-providers: a Codex session — the models its machine reported; its subscription is shown like Claude's (provider-parity)
-  const models = providerModels(runner, provider, claudeModels);
-  // runner-enrollment «Запуск под root»: the agent of this machine runs as root, Claude Code refuses bypassPermissions
-  const noBypass = provider === 'claude' && bypassUnavailable(runner);
+  // the models the machine reported for the provider of the session
+  const models = providerModels(runner, provider, hubModels);
+  // runner-enrollment «Запуск под root»: the agent of this machine runs as root, the hub refuses bypassPermissions for a session of any provider (assertModeAllowed)
+  const noBypass = bypassUnavailable(runner);
   const modelOptions = s.model && !models.some(m => m.value === s.model) ? [{ value: s.model, displayName: s.model }, ...models] : models;
   const mode = (
     <select
       className="mini"
       aria-label={t('chat.selects.mode')}
+      title={noBypass ? t('chat.selects.noRoot') : undefined}
       disabled={disabled}
       value={s.permissionMode}
       onChange={e => void patchSession(s.id, { permissionMode: e.target.value as UiPermissionMode })}
@@ -365,8 +411,8 @@ function ModeModelSelects({ s, disabled, inline, onSubscriptionPicked }: { s: Se
       ))}
     </select>
   );
-  // session-effort D7: only for Claude and a model whose entry names levels; the saved level is shown even if the list lacks it
-  const efforts = provider === 'claude' ? (models.find(m => m.value === s.model)?.efforts ?? []) : [];
+  // session-effort D7: the provider has `effort` on the machine and the model's entry names levels; the saved level is shown even if the list lacks it
+  const efforts: string[] = effortLevels(runner, provider, models, s.model ?? '');
   const effort =
     efforts.length > 0 ? (
       <select
@@ -399,6 +445,8 @@ function ModeModelSelects({ s, disabled, inline, onSubscriptionPicked }: { s: Se
       <label>
         {t('chat.selects.mode')}
         {mode}
+        {/* the reason is visible, not only in the native list: under the select where the head is a menu (phone, narrow pane) */}
+        {noBypass && <span className="hint mode-note">{t('chat.selects.noRoot')}</span>}
       </label>
       <label>
         {t('chat.selects.model')}
@@ -504,7 +552,7 @@ function Composer({ s, paneId }: { s: SessionView; paneId: string }) {
         : t('chat.composer.placeholderResume')
       : phone
         ? t('chat.composer.placeholderPhone')
-        : t('chat.composer.placeholder', { provider: PROVIDER_LABELS[s.provider ?? 'claude'] });
+        : t('chat.composer.placeholder', { provider: PROVIDER_LABELS[s.provider] });
   const area = useRef<HTMLTextAreaElement>(null);
   // dictation (voice-input): the button only when the hub has an ElevenLabs key; the bar instead of the field
   const voiceOn = useStore(x => x.auth.kind === 'signed_in' && !!x.auth.me.voiceInput);
@@ -724,8 +772,11 @@ function Messages({ s, viewOnly = false, scope }: { s: SessionView; viewOnly?: b
   const runnerName = idx[s.runnerId]?.name ?? s.runnerId;
   // images of a subagent's transcript are served by its session (the subagent id is not a session id)
   const imageSessionId = viewOnly && scope ? scope : s.id;
-  const provider = s.provider ?? 'claude';
+  const provider = s.provider;
   const agent = PROVIDER_LABELS[provider];
+  // «В фон» at running calls: only the live feed of a session, not a subagent's read-only transcript (design D6)
+  const canBackground = !viewOnly && canMoveToBackground(s, idx[s.runnerId]);
+  const background = useMemo(() => (canBackground ? { sessionId: s.id } : null), [canBackground, s.id]);
   const imageSource = useMemo(() => ({ sessionId: imageSessionId, runnerName, known }), [imageSessionId, runnerName, known]);
   // links to files open in the viewer beside the pane of this feed: relative ones from the folder of the session
   // (change chat-file-links)
@@ -839,65 +890,67 @@ function Messages({ s, viewOnly = false, scope }: { s: SessionView; viewOnly?: b
       <ImageSourceContext.Provider value={imageSource}>
         <FileLinkContext.Provider value={fileLinks}>
           <AgentProvider.Provider value={provider}>
-            <div
-              className="messages"
-              ref={box}
-              onScroll={e => {
-                const el = e.currentTarget;
-                if (ownTop.current !== null && Math.abs(el.scrollTop - ownTop.current) <= 1) {
+            <BackgroundContext.Provider value={background}>
+              <div
+                className="messages"
+                ref={box}
+                onScroll={e => {
+                  const el = e.currentTarget;
+                  if (ownTop.current !== null && Math.abs(el.scrollTop - ownTop.current) <= 1) {
+                    ownTop.current = null;
+                    return;
+                  }
                   ownTop.current = null;
-                  return;
-                }
-                ownTop.current = null;
-                stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-              }}
-            >
-              {log?.before && (
-                <button type="button" className="btn ghost load-older" disabled={log.loading} aria-busy={log.loading} onClick={older}>
-                  {log.loading && <span className="spinner" aria-hidden="true" />}
-                  {t('chat.feed.older')}
-                </button>
-              )}
-              {log?.error && (
-                <div className="sysnote err" role="alert">
-                  {log.error}
-                  <button type="button" className="btn note-retry" onClick={() => retryLog(s.id)}>
-                    {t('chat.feed.retry')}
+                  stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+                }}
+              >
+                {log?.before && (
+                  <button type="button" className="btn ghost load-older" disabled={log.loading} aria-busy={log.loading} onClick={older}>
+                    {log.loading && <span className="spinner" aria-hidden="true" />}
+                    {t('chat.feed.older')}
                   </button>
-                </div>
-              )}
-              {log?.loading && !log.events.length && <HistorySkeleton />}
-              {items.map((it, i) => (
-                <Fragment key={it.id}>
-                  {pendingView(pending.get(i))}
-                  <ItemBoundary id={it.id}>
-                    <ChatItemView item={it} readOnly={ro} onDecide={(rid, d, extra) => void decide(s.id, rid, d, extra)} onRetry={retry} onSwitch={viewOnly ? undefined : onSwitch} />
-                  </ItemBoundary>
-                </Fragment>
-              ))}
-              {showPartial && (
-                <div className="msg assistant partial">
-                  <span className="who">
-                    <ProviderIcon provider={provider} size={15} />
-                  </span>
-                  <div className="bubble md">
-                    <Markdown text={partial.text} />
+                )}
+                {log?.error && (
+                  <div className="sysnote err" role="alert">
+                    {log.error}
+                    <button type="button" className="btn note-retry" onClick={() => retryLog(s.id)}>
+                      {t('chat.feed.retry')}
+                    </button>
                   </div>
-                </div>
-              )}
-              {pendingView(pending.get(items.length))}
-              {st === 'working' && (
-                <div className="thinking" role="status">
-                  <span className="g-work" />
-                  <span className="t-label">{children ? childrenLabel(children) : turnLabel(items, !!showPartial, runnerName, agent)}</span>
-                  <span className="dots" aria-hidden="true">
-                    <i />
-                    <i />
-                    <i />
-                  </span>
-                </div>
-              )}
-            </div>
+                )}
+                {log?.loading && !log.events.length && <HistorySkeleton />}
+                {items.map((it, i) => (
+                  <Fragment key={it.id}>
+                    {pendingView(pending.get(i))}
+                    <ItemBoundary id={it.id}>
+                      <ChatItemView item={it} readOnly={ro} onDecide={(rid, d, extra) => void decide(s.id, rid, d, extra)} onRetry={retry} onSwitch={viewOnly ? undefined : onSwitch} />
+                    </ItemBoundary>
+                  </Fragment>
+                ))}
+                {showPartial && (
+                  <div className="msg assistant partial">
+                    <span className="who">
+                      <ProviderIcon provider={provider} size={15} />
+                    </span>
+                    <div className="bubble md">
+                      <Markdown text={partial.text} />
+                    </div>
+                  </div>
+                )}
+                {pendingView(pending.get(items.length))}
+                {st === 'working' && (
+                  <div className="thinking" role="status">
+                    <span className="g-work" />
+                    <span className="t-label">{children ? childrenLabel(children) : turnLabel(items, !!showPartial, runnerName, agent)}</span>
+                    <span className="dots" aria-hidden="true">
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                  </div>
+                )}
+              </div>
+            </BackgroundContext.Provider>
           </AgentProvider.Provider>
         </FileLinkContext.Provider>
       </ImageSourceContext.Provider>
@@ -960,8 +1013,8 @@ export function Chat({ session: s, paneId }: { session: SessionView; paneId: str
                 {hubText(s.project.title, s.project.i18n)}
               </button>
             )}
-            <span className="provider-badge" title={t('chat.head.providerBadge', { provider: PROVIDER_LABELS[s.provider ?? 'claude'] })}>
-              <ProviderIcon provider={s.provider ?? 'claude'} size={18} />
+            <span className="provider-badge" title={t('chat.head.providerBadge', { provider: PROVIDER_LABELS[s.provider] })}>
+              <ProviderIcon provider={s.provider} size={18} />
             </span>
             {/* a narrow pane: «⋯» stays in the title row instead of wrapping onto a row of its own under the chips */}
             {narrowHead && (
@@ -1043,14 +1096,14 @@ export function Chat({ session: s, paneId }: { session: SessionView; paneId: str
       </div>
       {phone ? (
         <>
-          <ClaudeLoginBanner s={s} />
+          <MachineLoginBanner s={s} />
           <ResumeWarning s={s} />
           <PhoneInfo s={s} />
         </>
       ) : (
         <>
           <Banner s={s} />
-          <ClaudeLoginBanner s={s} />
+          <MachineLoginBanner s={s} />
           <ResumeWarning s={s} />
           <ClassLine s={s} />
         </>

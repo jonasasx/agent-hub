@@ -1,8 +1,8 @@
 // Codex as a provider of sessions (change agent-providers, design D5–D9, D11): one `codex app-server` per live
 // session, the hub's commands mapped to the app-server protocol, the mirror transcript written for the hub.
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
@@ -12,9 +12,9 @@ import {
   PEERS_SERVER_NAME,
   PROJECT_TOOLS_PROTOCOL,
   protocolAtLeast,
-  RESULT_TEXT_MAX,
   SPAWN_PROTOCOL,
   type AgentMessage,
+  type EffortLevel,
   type Attachment,
   type HubMessage,
   type LimitsProbeResult,
@@ -24,33 +24,49 @@ import {
   type PayloadOf,
   type PermissionMode,
   type ProviderStatus,
+  type ReportedCapabilities,
   type TurnFailure,
-  MCP_REGISTRY_PROTOCOL,
 } from '@agent-hub/shared';
 import type { Logger } from '../../log.js';
-import { assertLocalPath, CmdError, HUB_SYSTEM_PROMPT_APPEND, PEERS_SYSTEM_PROMPT_APPEND, PROJECTS_SYSTEM_PROMPT_APPEND, SPAWN_SYSTEM_PROMPT_APPEND } from '../../sessions/manager.js';
+import { CmdError } from '../common/errors.js';
+import { assertLocalPath } from '../common/paths.js';
+import { buildTurnResult, imageHash, recordUserInput, stageImages, type Image } from '../common/input.js';
+import { readHeader, readLines } from '../common/mirror.js';
+import { normalizePermissionMode } from '../common/permissions.js';
+import { composeSystemAppend } from '../common/prompt.js';
 import { projectRootOf } from '../../sessions/mcp.js';
 import { redactText } from '../../sessions/mcpRedact.js';
 import type { PeersClient } from '../../peers/client.js';
 import { peersToolDefs, runPeerTool, type PeerToolDef } from '../../peers/tools.js';
-import type { SessionProvider } from '../types.js';
+import type {
+  DeviceLogin,
+  DeviceLoginCommand,
+  EffortCommand,
+  EffortControl,
+  McpPanel,
+  McpPanelCommand,
+  SessionProvider,
+  SubscriptionHomes,
+  SubscriptionHomesCommand,
+  UtilityCommand,
+  UtilityTurn,
+} from '../types.js';
 import type { CodexBin } from './bin.js';
-import type { CodexHomes } from './homes.js';
+import { oneOffCodexHome, removeTree, type CodexHomes, type OneOffHome } from './homes.js';
 import type { RegistrySnapshot } from '../../mcp/registryCache.js';
 import type { McpGateway } from '../../mcp/gateway.js';
 import type { McpDraftClient } from '../../mcp/draftClient.js';
-import { serversForProject } from '../../mcp/projectPolicy.js';
+import { codexRegistryServers, registryModeOn, sessionRegistryServers } from '../common/mcpServers.js';
 import { snapshotOfRateLimits } from './limits.js';
 import { codexMcpServers } from './mcpConfig.js';
-import { CODEX_MIRROR, CODEX_MIRROR_DIR, MirrorWriter, readHeader, readLines, unwrapShell, type CodexItem } from './mirror.js';
+import { CODEX_MIRROR_DIR, CodexMirrorWriter, unwrapShell, type CodexItem } from './mirror.js';
 import { initialize, RpcClient, spawnAppServer, type RpcTransport } from './rpc.js';
 import { renderMachineContext } from '../../machineContext.js';
 import { renderProjectCatalog } from '../../projectContext.js';
-import { CodexService, type CodexModel } from './service.js';
+import { CodexService, UtilityTimeout, type CodexModel } from './service.js';
 
 type StartPayload = PayloadOf<HubMessage, 'session.start'>;
 type ResumePayload = PayloadOf<HubMessage, 'session.resume'>;
-type Image = { mime: string; data: Buffer };
 
 /**
  * The workspace-write sandbox of Codex. On Windows the unelevated sandbox hangs every command when %TEMP% is a writable root
@@ -63,7 +79,7 @@ function workspaceWrite(cwd: string, platform: NodeJS.Platform): Record<string, 
 
 /** Design D6: the hub's permission mode → the approval policy and the sandbox of Codex. */
 export function policyOf(mode: PermissionMode, cwd: string, platform: NodeJS.Platform = process.platform): { approvalPolicy: string; sandbox: string; sandboxPolicy: Record<string, unknown> } {
-  switch (mode) {
+  switch (normalizePermissionMode(mode)) {
     case 'bypassPermissions':
       return { approvalPolicy: 'never', sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' } };
     case 'acceptEdits':
@@ -85,9 +101,10 @@ export function policyOf(mode: PermissionMode, cwd: string, platform: NodeJS.Pla
 
 /** provider-parity R5: how long a sign-in result waits for the hub (the hub forgets the sign-in after 20 minutes). */
 const LOGIN_OUTBOX_MS = 30 * 60_000;
+/** utility.generate: the hub waits 120 s. */
+const UTILITY_MAX_MS = 115_000;
 /** R6: temporary sign-in homes older than this are left by a crash. */
 const LOGIN_HOME_MAX_AGE_MS = 30 * 60_000;
-const PLAN_INSTRUCTIONS = 'Planning mode: change nothing (files, commands with side effects), only investigate and propose a plan.';
 
 /** A turn error → the failure the hub knows (design D5). */
 export function failureOf(error: { message?: unknown; codexErrorInfo?: unknown } | null | undefined): TurnFailure | undefined {
@@ -131,9 +148,9 @@ class CodexSession {
   /** item/started of file changes: the approval request carries only the item id. */
   readonly items = new Map<string, CodexItem>();
   rpc!: RpcClient;
-  mirror!: MirrorWriter;
+  mirror!: CodexMirrorWriter;
   /** The transcripts of Codex subagents by their thread: opened once (a resumed session continues them), then written in order. */
-  readonly children = new Map<string, Promise<MirrorWriter>>();
+  readonly children = new Map<string, Promise<CodexMirrorWriter>>();
   /** The model a subagent was started with (subAgentActivity `started`): its lines carry it. */
   readonly childModels = new Map<string, string>();
   /** The time of the subagent item being written. */
@@ -144,6 +161,8 @@ class CodexSession {
   subscriptionId: string | null = null;
   /** The collaboration mode the last turn ran in: Codex keeps it for the next turns until another one is set. */
   collaboration: 'default' | 'plan' = 'default';
+  /** session-effort: the level every turn/start carries; null — none chosen (the model's default). thread/start has no such field, so it travels with the turns. */
+  effort: EffortLevel | null = null;
 
   constructor(
     readonly id: string,
@@ -179,14 +198,20 @@ export interface CodexProviderDeps {
   mcpDraft?: Pick<McpDraftClient, 'request'>;
   machineId?: () => string | null;
   now?: () => number;
+  /** Tests: the time a utility turn may take. */
+  utilityTimeoutMs?: number;
   /** Tests: the sign-in TTL (R6). */
   loginTtlMs?: number;
+  /** Tests: the machine's own CODEX_HOME (else CODEX_HOME of the environment or ~/.codex). */
+  baseHome?: string;
+  /** Tests: how long a utility process gets to end by itself before it is killed. */
+  utilityCloseGraceMs?: number;
   /** Tests: fake app-servers. */
   transport?: () => RpcTransport;
-  serviceTransport?: () => RpcTransport;
+  serviceTransport?: (home?: string) => RpcTransport;
 }
 
-export class CodexProvider implements SessionProvider {
+export class CodexProvider implements SessionProvider, EffortControl, McpPanel, DeviceLogin, SubscriptionHomes, UtilityTurn {
   readonly id = 'codex' as const;
   private readonly sessions = new Map<string, CodexSession>();
   readonly service: CodexService;
@@ -247,6 +272,14 @@ export class CodexProvider implements SessionProvider {
     return this.service.status;
   }
 
+  /**
+   * effort: the levels come from `model/list` (CodexService), the chosen one goes in `turn/start.effort` and changes with `thread/settings/update`. MCP actions restart the session (S4): a live thread cannot switch a server
+   * off, so the hub restarts it with `mcpDisabled` and the thread gets the registry without those servers.
+   */
+  capabilities(): ReportedCapabilities {
+    return { effort: true, contextUsage: 'summary', mcpRegistry: true, mcpActions: 'restart', utilityTurn: true, limits: 'account-read', subscriptions: true, deviceLogin: true };
+  }
+
   has(sessionId: string): boolean {
     return this.sessions.has(sessionId);
   }
@@ -285,6 +318,8 @@ export class CodexProvider implements SessionProvider {
         this.sendState(s);
         return {};
       }
+      case 'session.set_effort':
+        return this.setEffort(m);
       case 'session.set_model': {
         this.live(m.payload.sessionId).model = m.payload.model;
         return {};
@@ -296,6 +331,28 @@ export class CodexProvider implements SessionProvider {
         return undefined;
       case 'session.fork':
         return this.fork(m.payload);
+      case 'mcp.status.get':
+      case 'mcp.registry.session-update':
+      case 'mcp.action':
+      case 'mcp.auth.start':
+      case 'mcp.auth.callback':
+      case 'mcp.auth.logout':
+        return this.mcpPanel(m);
+      case 'provider.login.start':
+      case 'provider.login.cancel':
+      case 'provider.logout':
+        return this.deviceLogin(m);
+      case 'limits.probe':
+        return this.probe(m.payload);
+      case 'provider.credentials.sync':
+        return this.syncCredentials(m);
+      default:
+        throw new CmdError('not_implemented', `${m.type} is not supported by Codex sessions`);
+    }
+  }
+
+  async mcpPanel(m: McpPanelCommand): Promise<unknown> {
+    switch (m.type) {
       case 'mcp.status.get':
         return { snapshot: await this.mcpSnapshot(this.live(m.payload.sessionId)) };
       case 'mcp.registry.session-update': {
@@ -314,21 +371,24 @@ export class CodexProvider implements SessionProvider {
       case 'mcp.auth.callback':
       case 'mcp.auth.logout':
         throw new CmdError('mcp_not_supported', 'The MCP panel of a Codex session shows statuses only');
+    }
+  }
+
+  async deviceLogin(m: DeviceLoginCommand): Promise<unknown> {
+    switch (m.type) {
       case 'provider.login.start':
         return m.payload.forSubscription ? this.service.loginStartForSubscription() : this.service.loginStart();
-      case 'limits.probe':
-        return this.probe(m.payload);
       case 'provider.login.cancel':
         await this.service.loginCancel(m.payload.loginId);
         return {};
       case 'provider.logout':
         await this.service.logout();
         return {};
-      case 'provider.credentials.sync':
-        return this.syncHomes(m.payload);
-      default:
-        throw new CmdError('not_implemented', `${m.type} is not supported by Codex sessions`);
     }
+  }
+
+  syncCredentials(m: SubscriptionHomesCommand): Promise<unknown> {
+    return this.syncHomes(m.payload);
   }
 
   private live(sessionId: string): CodexSession {
@@ -348,14 +408,7 @@ export class CodexProvider implements SessionProvider {
   }
 
   private developerInstructions(peersOn: boolean, mode: PermissionMode, spawnOn = false, catalog = '', projectsOn = false, machine = ''): string {
-    const parts = [HUB_SYSTEM_PROMPT_APPEND.replace('with the Read tool', 'by its path (image view)')];
-    if (machine) parts.push(machine);
-    if (peersOn) parts.push(PEERS_SYSTEM_PROMPT_APPEND);
-    if (spawnOn) parts.push(SPAWN_SYSTEM_PROMPT_APPEND);
-    if (projectsOn) parts.push(PROJECTS_SYSTEM_PROMPT_APPEND);
-    if (mode === 'plan') parts.push(PLAN_INSTRUCTIONS);
-    if (catalog) parts.push(catalog);
-    return parts.join('\n\n');
+    return composeSystemAppend({ peersOn, spawnOn, projectsOn, catalog, machine, imageHint: 'by its path (image view)', plan: mode === 'plan' });
   }
 
   private async start(p: StartPayload | ResumePayload, resume: boolean): Promise<{ models: CodexModel[] }> {
@@ -369,13 +422,12 @@ export class CodexProvider implements SessionProvider {
     }
     if (existing) await existing.done;
     const images = await this.d.images(p.attachments);
-    const header = resume ? await readHeader(this.d.projectsDir, p.sessionId) : null;
+    const header = resume ? await readHeader(this.d.projectsDir, p.sessionId, CODEX_MIRROR_DIR) : null;
     if (resume && !header) throw new CmdError('transcript_missing', 'The history of a Codex session exists only on the machine where it ran');
 
-    const registrySnapshot = this.d.registry?.();
-    const registryProtocol = protocolAtLeast(this.d.hubProtocol?.() ?? null, MCP_REGISTRY_PROTOCOL);
-    const registryMode = registryProtocol && registrySnapshot?.registryEnabled === true;
+    const registryMode = registryModeOn(this.d.registry?.(), this.d.hubProtocol?.() ?? null);
     const s = new CodexSession(p.sessionId, p.cwd, p.permissionMode, p.model ?? null);
+    s.effort = p.effort ?? null;
     const sub = p.subscription?.provider === 'codex' ? p.subscription : null;
     if (sub && !this.d.homes) throw new CmdError('not_implemented', 'Codex subscriptions are not supported by this agent');
     const home = sub ? await this.d.homes!.prepare(sub.id, sub.token, registryMode) : undefined;
@@ -386,7 +438,7 @@ export class CodexProvider implements SessionProvider {
       onNotification: (method, params) => this.onNotification(s, method, params),
       onRequest: (method, params, id) => this.onServerRequest(s, method, params, id),
     });
-    s.mirror = new MirrorWriter(
+    s.mirror = new CodexMirrorWriter(
       this.d.projectsDir,
       s.id,
       s.cwd,
@@ -416,14 +468,17 @@ export class CodexProvider implements SessionProvider {
           })
         : [];
       const mcpServers: Record<string, unknown> = {};
-      if (registryMode && this.d.gateway && registrySnapshot) {
-        for (const server of serversForProject(registrySnapshot, p.projectId)) {
-          const machineId = this.d.machineId?.();
-          if (!server.enabled || (!server.machineScope.allMachines && (!machineId || !server.machineScope.machineIds.includes(machineId))) || server.secrets.some(x => x.state === 'needs-secret'))
-            continue;
-          const bearer = this.d.gateway.authorize(server.id, s.id);
-          mcpServers[server.name] = { url: `${this.d.gateway.url}?server=${encodeURIComponent(server.id)}`, http_headers: { Authorization: `Bearer ${bearer}`, 'x-agent-session': s.id } };
-        }
+      if (registryMode && this.d.gateway) {
+        const registry = sessionRegistryServers({
+          registry: this.d.registry?.(),
+          hubProtocol: this.d.hubProtocol?.() ?? null,
+          gateway: this.d.gateway,
+          machineId: this.d.machineId?.(),
+          projectId: p.projectId,
+          sessionId: s.id,
+          disabled: p.mcpDisabled,
+        });
+        Object.assign(mcpServers, codexRegistryServers(registry.servers));
       } else {
         const legacy = codexMcpServers(s.cwd, { exclude: [PEERS_SERVER_NAME] });
         Object.assign(mcpServers, legacy.servers);
@@ -497,18 +552,8 @@ export class CodexProvider implements SessionProvider {
   }
 
   /** Images go to Codex as local files (UserInput localImage) in the OS temp folder, named by their sha256. */
-  private async imageFiles(images: Image[]): Promise<string[]> {
-    if (!images.length) return [];
-    const dir = join(tmpdir(), 'agent-hub-codex-images');
-    await mkdir(dir, { recursive: true });
-    return Promise.all(
-      images.map(async i => {
-        const ext = i.mime.split('/')[1] === 'jpeg' ? 'jpg' : (i.mime.split('/')[1] ?? 'png');
-        const file = join(dir, `${createHash('sha256').update(i.data).digest('hex')}.${ext}`);
-        await writeFile(file, i.data);
-        return file;
-      }),
-    );
+  private imageFiles(images: Image[]): Promise<string[]> {
+    return stageImages(images, join(tmpdir(), 'agent-hub-codex-images'), (i, ext) => `${imageHash(i)}.${ext}`);
   }
 
   /** A user message: a new turn, or more input of the running one (turn/steer). */
@@ -516,7 +561,7 @@ export class CodexProvider implements SessionProvider {
     const files = await this.imageFiles(images);
     const input = [...files.map(path => ({ type: 'localImage', path })), ...(text ? [{ type: 'text', text, text_elements: [] }] : [])];
     // the hub confirms delivery by this uuid in the transcript (design D4)
-    s.mirror.user(text, uuid, images, /^<peer-message\b/.test(text.trim()) ? 'peer' : 'human');
+    recordUserInput(s.mirror, text, uuid, images);
     if (s.state !== 'permission') {
       s.state = 'working';
       this.sendState(s);
@@ -534,7 +579,7 @@ export class CodexProvider implements SessionProvider {
     // Codex gives the model its question tool (request_user_input) only in the plan collaboration mode
     const collaboration = s.mode === 'plan' ? 'plan' : 'default';
     const collab =
-      s.model && collaboration !== s.collaboration ? { collaborationMode: { mode: collaboration, settings: { model: s.model, reasoning_effort: null, developer_instructions: null } } } : {};
+      s.model && collaboration !== s.collaboration ? { collaborationMode: { mode: collaboration, settings: { model: s.model, reasoning_effort: s.effort, developer_instructions: null } } } : {};
     const r = await s.rpc.request<{ turn: { id: string } }>(
       'turn/start',
       {
@@ -544,6 +589,7 @@ export class CodexProvider implements SessionProvider {
         approvalPolicy: pol.approvalPolicy,
         sandboxPolicy: pol.sandboxPolicy,
         ...(s.model ? { model: s.model } : {}),
+        ...(s.effort ? { effort: s.effort } : {}),
         ...collab,
       },
       120_000,
@@ -638,13 +684,12 @@ export class CodexProvider implements SessionProvider {
     noteChildModel(s, item);
     let w = s.children.get(threadId);
     if (!w) {
-      const writer = new MirrorWriter(
+      const writer = new CodexMirrorWriter(
         this.d.projectsDir,
         s.id,
         s.cwd,
         () => s.childClock,
         err => this.d.log.error('codex subagent mirror write failed', { sessionId: s.id, threadId, error: err.message }),
-        CODEX_MIRROR,
         threadId,
       );
       w = writer.open().then(() => writer);
@@ -684,19 +729,22 @@ export class CodexProvider implements SessionProvider {
     const errorText = failed ? (typeof error?.message === 'string' ? error.message : 'The Codex turn ended with an error') : undefined;
     if (failed && errorText) s.mirror.system('api_error', errorText, `error-${turn.id}`);
     // hub-subagents D2: the text of a successful turn, for the report to the parent session
-    const resultText = !failed && !interrupted && s.lastAgentText && this.spawnOn() ? s.lastAgentText.slice(0, RESULT_TEXT_MAX) : undefined;
+    const lastText = s.lastAgentText;
     s.lastAgentText = '';
-    this.d.send('session.result', {
-      sessionId: s.id,
-      subtype: failed ? 'error_during_execution' : interrupted ? 'interrupted' : 'success',
-      isError: failed,
-      durationMs: Math.max(0, turn.durationMs ?? this.clock() - s.turnStartedAt),
-      costUsd: 0,
-      ...(errorText ? { errorText: errorText.slice(0, 4000) } : {}),
-      ...(resultText ? { resultText } : {}),
-      usage: s.usage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 },
-      ...(failure ? { failure } : {}),
-    });
+    this.d.send(
+      'session.result',
+      buildTurnResult({
+        sessionId: s.id,
+        failed,
+        interrupted,
+        durationMs: turn.durationMs ?? this.clock() - s.turnStartedAt,
+        errorText,
+        lastText,
+        reportOn: this.spawnOn(),
+        usage: s.usage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 },
+        failure,
+      }),
+    );
     this.sendContext(s);
     if (s.turnId === turn.id) s.turnId = null;
     s.turnError = null;
@@ -728,6 +776,60 @@ export class CodexProvider implements SessionProvider {
     const credential = await this.d.homes.changed(subscriptionId);
     // known to the agent only once the hub got it; otherwise the next turn or probe sends it again
     if (credential && this.d.send('provider.credential.update', { subscriptionId, credential }) !== false) this.d.homes.confirm(subscriptionId, credential);
+  }
+
+  /**
+   * utility.generate (provider-unification D4): one turn on an ephemeral thread — no session of the hub, no mirror, no trace in the
+   * sessions folder. The model comes from the command, the sign-in from the subscription (its home) or the machine.
+   */
+  async utilityGenerate(m: UtilityCommand): Promise<{ text: string }> {
+    const p = m.payload;
+    const sub = p.subscription?.provider === 'codex' ? p.subscription : null;
+    if (sub && !this.d.homes) throw new CmdError('not_implemented', 'Codex subscriptions are not supported by this agent');
+    const cwd = await mkdtemp(join(tmpdir(), 'agent-hub-utility-'));
+    // H1: the turn never runs in a home that carries the user's MCP servers. A subscription gets its home without them; the machine's own sign-in
+    // is copied (auth.json only) into a home of this one turn. Without such a file (keyring) the machine's home is used as it is.
+    let oneOff: OneOffHome | null = null;
+    try {
+      let home: string | undefined;
+      if (sub) home = await this.d.homes!.prepare(sub.id, sub.token, true);
+      else {
+        oneOff = await oneOffCodexHome(this.d.baseHome ?? process.env.CODEX_HOME ?? join(homedir(), '.codex'), this.d.log);
+        home = oneOff?.home;
+      }
+      let r;
+      try {
+        r = await this.service.utilityTurn({
+          ...(home ? { home } : {}),
+          lockKey: sub ? sub.id : 'machine',
+          model: p.model,
+          prompt: p.prompt,
+          cwd,
+          timeoutMs: this.d.utilityTimeoutMs ?? UTILITY_MAX_MS,
+          ...(this.d.utilityCloseGraceMs !== undefined ? { closeGraceMs: this.d.utilityCloseGraceMs } : {}),
+        });
+      } catch (err) {
+        if (err instanceof UtilityTimeout) throw new CmdError('timeout', 'utility.generate took too long');
+        const message = redactText(err instanceof Error ? err.message : String(err)).slice(0, 2000);
+        if (/unauthori|\b401\b|not logged in|sign in|log in/i.test(message)) throw new CmdError('generation_failed', message, { kind: 'auth_rejected', message });
+        throw new CmdError('generation_failed', message);
+      } finally {
+        // L4: a token the CLI rotated reaches the hub after a failed or timed-out turn as well
+        if (sub) await this.syncCredential(sub.id);
+      }
+      if (r.status !== 'completed') {
+        const failure = failureOf(r.error);
+        const message = typeof r.error?.message === 'string' ? redactText(r.error.message).slice(0, 2000) : `the model did not answer (${r.status})`;
+        if (failure?.kind === 'auth_rejected' && !sub) this.service.markRejected();
+        throw new CmdError('generation_failed', failure?.message ?? message, failure);
+      }
+      if (!r.text.trim()) throw new CmdError('generation_failed', 'the model returned no text');
+      return { text: r.text };
+    } finally {
+      // the process has ended (utilityTurn waits for it): the copy of the token and the working folder go
+      await oneOff?.dispose();
+      await removeTree(cwd, this.d.log);
+    }
   }
 
   /** limits.probe under a Codex subscription: the rate limits of its sign-in, no turn is spent. */
@@ -947,13 +1049,13 @@ export class CodexProvider implements SessionProvider {
 
   private async fork(p: PayloadOf<HubMessage, 'session.fork'>): Promise<{ newSessionId: string }> {
     assertLocalPath(p.cwd);
-    const header = await readHeader(this.d.projectsDir, p.sourceSessionId);
+    const header = await readHeader(this.d.projectsDir, p.sourceSessionId, CODEX_MIRROR_DIR);
     if (!header) throw new CmdError('fork_failed', 'The history of a Codex session exists only on the machine where it ran');
     try {
       const threadId = await this.service.fork(header.threadId, p.cwd);
       const newSessionId = randomUUID();
-      const w = new MirrorWriter(this.d.projectsDir, newSessionId, p.cwd, () => this.clock());
-      w.copyFrom(await readLines(this.d.projectsDir, p.sourceSessionId), threadId);
+      const w = new CodexMirrorWriter(this.d.projectsDir, newSessionId, p.cwd, () => this.clock());
+      w.copyFrom(await readLines(this.d.projectsDir, p.sourceSessionId, CODEX_MIRROR_DIR), threadId);
       if (p.title) w.system('custom-title', p.title);
       await w.flush();
       this.d.log.info('codex session forked', { source: p.sourceSessionId, copy: newSessionId });
@@ -964,6 +1066,28 @@ export class CodexProvider implements SessionProvider {
   }
 
   // ---------- stop / exit ----------
+
+  /**
+   * session-effort D4: the level of the next turns changes without a turn (`thread/settings/update`); the session keeps it for turn/start.
+   * null — the model's default: Codex holds an earlier override until another one comes, so the default level the model reported is sent. Without a
+   * known default of a known model null is sent as it was (Codex reads it as «no override»). Without a known model there is nothing to go back to:
+   * with a level held the answer is an error (a null would pretend a reset that did not happen), without one nothing is sent.
+   */
+  async setEffort(m: EffortCommand): Promise<unknown> {
+    const s = this.live(m.payload.sessionId);
+    const effort = m.payload.effort;
+    let level: string | null = effort;
+    if (effort === null) {
+      if (!s.model) {
+        if (s.effort === null) return {};
+        throw new CmdError('effort_default_unknown', 'The model of the session is not known, so its default reasoning effort is not either; pick a level');
+      }
+      level = this.service.defaultEffort(s.model);
+    }
+    await s.rpc.request('thread/settings/update', { threadId: s.threadId, effort: level }, 30_000);
+    s.effort = effort;
+    return {};
+  }
 
   private async stop(sessionId: string, reason: 'sleep' | 'user', graceMs?: number): Promise<unknown> {
     const s = this.sessions.get(sessionId);

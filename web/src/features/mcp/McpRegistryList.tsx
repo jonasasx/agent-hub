@@ -14,7 +14,7 @@ interface MachineOption {
   online: boolean;
 }
 
-interface McpRegistryListProps {
+export interface McpRegistryListProps {
   registry: McpRegistryResponse;
   status: McpRegistryStatus;
   machines: MachineOption[];
@@ -34,60 +34,8 @@ interface McpRegistryListProps {
   focusServerId?: string;
 }
 
-export function McpRegistryList(props: McpRegistryListProps) {
-  const {
-    registry,
-    status,
-    machines,
-    projects,
-    onImported,
-    onAdd,
-    onContinueDraft,
-    onToggleServer,
-    onRenameServer,
-    onDeleteServer,
-    onUpdateServer,
-    onProjectOverrideChange,
-    onProjectOverrideClear,
-    onRefreshStatus,
-    onMachineOverride,
-    focusServerId,
-  } = props;
-  const t = useT();
-
-  return (
-    <>
-      <div className="mcp-registry-actions">
-        <button className="btn primary" onClick={onAdd}>
-          {t('mcp.list.add')}
-        </button>
-      </div>
-      <details className="mcp-import-section">
-        <summary>{t('mcp.list.importSummary')}</summary>
-        <ImportSection machines={machines} onImported={onImported} />
-      </details>
-      <ServerList
-        servers={registry.servers}
-        status={status}
-        machines={machines}
-        projects={projects}
-        onToggle={onToggleServer}
-        onRename={onRenameServer}
-        onDelete={onDeleteServer}
-        onUpdate={onUpdateServer}
-        onProjectOverrideChange={onProjectOverrideChange}
-        onProjectOverrideClear={onProjectOverrideClear}
-        onRefreshStatus={onRefreshStatus}
-        onMachineOverride={onMachineOverride}
-        focusServerId={focusServerId}
-      />
-      <DraftList drafts={registry.drafts} onContinue={onContinueDraft} />
-    </>
-  );
-}
-
 /** Import from a machine's Claude Code and Codex configs (requirement «Повторный импорт»): the same panel as the wizard step. */
-function ImportSection({ machines, onImported }: { machines: MachineOption[]; onImported: () => void }) {
+export function ImportSection({ machines, onImported }: { machines: MachineOption[]; onImported: () => void }) {
   const t = useT();
   const [machineId, setMachineId] = useState('');
   return (
@@ -109,56 +57,7 @@ function ImportSection({ machines, onImported }: { machines: MachineOption[]; on
   );
 }
 
-function ServerList({
-  servers,
-  status,
-  machines,
-  projects,
-  onToggle,
-  onRename,
-  onDelete,
-  onUpdate,
-  onProjectOverrideChange,
-  onProjectOverrideClear,
-  onRefreshStatus,
-  onMachineOverride,
-  focusServerId,
-}: {
-  servers: McpRegistryResponse['servers'];
-  status: McpRegistryStatus;
-  machines: MachineOption[];
-  projects: UserProjectView[];
-  onToggle: McpRegistryListProps['onToggleServer'];
-  onRename: McpRegistryListProps['onRenameServer'];
-  onDelete: McpRegistryListProps['onDeleteServer'];
-  onUpdate: McpRegistryListProps['onUpdateServer'];
-  onProjectOverrideChange: McpRegistryListProps['onProjectOverrideChange'];
-  onProjectOverrideClear: McpRegistryListProps['onProjectOverrideClear'];
-  onRefreshStatus: McpRegistryListProps['onRefreshStatus'];
-  onMachineOverride: McpRegistryListProps['onMachineOverride'];
-  focusServerId?: string;
-}) {
-  return servers.map(server => (
-    <ServerRow
-      key={server.id}
-      server={server}
-      status={status}
-      machines={machines}
-      projects={projects}
-      onToggle={onToggle}
-      onRename={onRename}
-      onDelete={onDelete}
-      onUpdate={onUpdate}
-      onProjectOverrideChange={onProjectOverrideChange}
-      onProjectOverrideClear={onProjectOverrideClear}
-      onRefreshStatus={onRefreshStatus}
-      onMachineOverride={onMachineOverride}
-      focused={server.id === focusServerId}
-    />
-  ));
-}
-
-function ServerRow({
+export function ServerRow({
   server,
   status,
   machines,
@@ -172,6 +71,7 @@ function ServerRow({
   onRefreshStatus,
   onMachineOverride,
   focused,
+  gatewayRows = true,
 }: {
   server: McpRegistryResponse['servers'][number];
   status: McpRegistryStatus;
@@ -186,6 +86,8 @@ function ServerRow({
   onRefreshStatus: McpRegistryListProps['onRefreshStatus'];
   onMachineOverride: McpRegistryListProps['onMachineOverride'];
   focused?: boolean;
+  /** mcp-ui-redesign: the page tells the failures per machine itself and passes false; the processes line stays. */
+  gatewayRows?: boolean;
 }) {
   const t = useT();
   const ref = useRef<HTMLElement>(null);
@@ -222,7 +124,7 @@ function ServerRow({
       {server.url && <code className="mcp-target">{server.url}</code>}
       <SecretList secrets={server.secrets} />
       {server.transport === 'http' && <RegistryOAuthControl server={server} status={status} onRefreshStatus={onRefreshStatus} />}
-      <GatewayList serverId={server.id} serverName={server.name} status={status} />
+      <GatewayList serverId={server.id} serverName={server.name} status={status} rows={gatewayRows} />
       <ServerMachineList server={server} machines={machines} onOverride={onMachineOverride} />
       <ServerConfigEditor server={server} machines={machines} onSave={onUpdate} />
       <ProjectOverrideControl serverId={server.id} projects={projects} onChange={onProjectOverrideChange} onClear={onProjectOverrideClear} />
@@ -667,7 +569,7 @@ function SecretList({ secrets }: { secrets: McpRegistryResponse['servers'][numbe
   ));
 }
 
-function GatewayList({ serverId, serverName, status }: { serverId: string; serverName: string; status: McpRegistryStatus }) {
+function GatewayList({ serverId, serverName, status, rows: showRows }: { serverId: string; serverName: string; status: McpRegistryStatus; rows: boolean }) {
   const tr = useT();
   const gateways = status.gateways.filter(gateway => gateway.serverId === serverId);
   const machineNameOf = (machineId: string) => status.agents.find(agent => agent.machineId === machineId)?.machineName ?? machineId;
@@ -677,7 +579,7 @@ function GatewayList({ serverId, serverName, status }: { serverId: string; serve
     if (!gateway.sessionId || gateway.status !== 'ready') continue;
     processes.set(gateway.machineId, [...(processes.get(gateway.machineId) ?? []), gateway.sessionId]);
   }
-  const rows = gateways.filter(gateway => !gateway.sessionId || gateway.status === 'failed' || gateway.status === 'needs-secret');
+  const rows = showRows ? gateways.filter(gateway => !gateway.sessionId || gateway.status === 'failed' || gateway.status === 'needs-secret') : [];
   return (
     <>
       {rows.map(gateway => {
@@ -704,7 +606,7 @@ function GatewayList({ serverId, serverName, status }: { serverId: string; serve
   );
 }
 
-function DraftList({ drafts, onContinue }: { drafts: McpRegistryResponse['drafts']; onContinue: (draft: McpRegistryDraftView) => void }) {
+export function DraftList({ drafts, onContinue }: { drafts: McpRegistryResponse['drafts']; onContinue: (draft: McpRegistryDraftView) => void }) {
   const t = useT();
   if (drafts.length === 0) return null;
   return (

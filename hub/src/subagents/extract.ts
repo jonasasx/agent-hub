@@ -102,6 +102,9 @@ const BG_STARTED = /^Command running in background with ID: ([\w-]+)/;
 /** «Command did not complete within its 600s timeout and was moved to the background (ID: <id>).» — a foreground command auto-backgrounded. */
 const BG_MOVED = /^Command did not complete within its \d+\w* timeout and was moved to the background \(ID: ([\w-]+)\)/;
 
+/** «Command was manually backgrounded by user with ID: <id>. Output is being written to: …» — a running command moved to the background by the user (Ctrl+B, «В фон» in the hub). */
+const BG_MANUAL = /^Command was manually backgrounded by user with ID: ([\w-]+)/;
+
 const NOTIFY = /<task-notification>([\s\S]*?)<\/task-notification>/g;
 const tag = (body: string, name: string) => new RegExp(`<${name}>([^<]*)</${name}>`).exec(body)?.[1]?.trim() ?? null;
 
@@ -277,9 +280,13 @@ export function scanLines(ctx: FileCtx, lines: Array<{ lineNo: number; obj: Reco
             facts.push({ t: 'bgstart', toolUseId: b.tool_use_id, taskId: bg[1]!, kind: 'bash', timeoutMs: null, persistent: false, ownerAgentId: parent, ts });
             continue;
           }
-          // a foreground command over its timeout went on in the background: a task like run_in_background (its own
+          // a foreground command over its timeout (or moved by the user, background-foreground-command D4) went on in the background: a task like run_in_background (its own
           // `timeout` was the foreground one, so the background limit is the default); the call's metadata if seen here
-          const moved = b.is_error ? null : (BG_MOVED.exec(text.trimStart())?.[1] ?? (r && typeof r.timedOutAfterMs === 'number' ? str(r.backgroundTaskId) : null));
+          const moved = b.is_error
+            ? null
+            : (BG_MOVED.exec(text.trimStart())?.[1] ??
+              BG_MANUAL.exec(text.trimStart())?.[1] ??
+              (r && (typeof r.timedOutAfterMs === 'number' || r.backgroundedByUser === true) ? str(r.backgroundTaskId) : null));
           if (moved) {
             const call = shellCalls.get(b.tool_use_id);
             if (call)

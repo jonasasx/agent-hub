@@ -95,7 +95,7 @@ describe('hub start (production order)', () => {
     try {
       const uid = (await t.pool.query<{ id: string }>(`INSERT INTO users (email) VALUES ('alice@example.com') RETURNING id`)).rows[0]!.id;
       await t.pool.query(`INSERT INTO runners (id, user_id, name, hostname) VALUES ('hp', $1, 'HP', 'HP-Elitebook')`, [uid]);
-      await t.pool.query(`INSERT INTO sessions (user_id, runner_id, claude_session_id, source, status) VALUES ($1, 'hp', gen_random_uuid(), 'terminal', 'closed')`, [uid]);
+      await t.pool.query(`INSERT INTO sessions (user_id, runner_id, provider_session_id, source, status) VALUES ($1, 'hp', gen_random_uuid(), 'terminal', 'closed')`, [uid]);
       const snapshot = async () => ({
         runners: (await t.pool.query(`SELECT id, user_id, name, hostname, state FROM runners ORDER BY id`)).rows,
         sessions: (await t.pool.query(`SELECT id, user_id, runner_id FROM sessions ORDER BY id`)).rows,

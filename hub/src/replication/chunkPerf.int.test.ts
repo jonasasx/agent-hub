@@ -5,7 +5,7 @@ import { appendFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { agentSend, autoReply, connectFakeAgent, startTestHub, waitFor, type FakeAgent, type TestHub } from '../test/harness.js';
-import { findByClaudeId, findSessionByClaudeId } from '../sessions/repo.js';
+import { findByProviderSessionId, findSessionByProviderSessionId } from '../sessions/repo.js';
 
 const RUN = process.env.AGENT_HUB_PERF === '1';
 const VAULT = 'C:\\Users\\alice\\vault';
@@ -29,7 +29,7 @@ describe.skipIf(!RUN)('chunk intake and partial lookup timing', () => {
       JSON.stringify({ type: 'user', uuid: randomUUID(), sessionId: sid, cwd: VAULT, entrypoint: 'cli', timestamp: new Date().toISOString(), message: { role: 'user', content: `строка ${n}` } });
     agentSend(agent, 'repl.chunk', { relPath: rel, kind: 'main', sessionId: sid, generation: 0, fromLine: 0, fromByte: 0, lines: [line(0)], endByte: 100 });
     await waitFor(() => got.some(m => m.type === 'repl.ack'), 20_000);
-    const id = (await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE claude_session_id = $1`, [sid])).rows[0]!.id;
+    const id = (await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE provider_session_id = $1`, [sid])).rows[0]!.id;
     await t.tdb.pool.query(
       `INSERT INTO subagent_runs (user_id, session_id, agent_id, tool_use_id, state, started_at, last_event_at)
        SELECT s.user_id, s.id, 'a' || g, 'toolu_' || g, CASE WHEN g % 3 = 0 THEN 'running' ELSE 'completed' END, now(), now()
@@ -76,8 +76,8 @@ describe.skipIf(!RUN)('chunk intake and partial lookup timing', () => {
       }
       return ts;
     };
-    const full = await lookup(() => findByClaudeId(t.tdb.db, 'hp', sid));
-    const light = await lookup(() => findSessionByClaudeId(t.tdb.db, 'hp', sid));
+    const full = await lookup(() => findByProviderSessionId(t.tdb.db, 'hp', sid));
+    const light = await lookup(() => findSessionByProviderSessionId(t.tdb.db, 'hp', sid));
     const stats = (a: number[]) => {
       const s = [...a].sort((x, y) => x - y);
       const p = (q: number) => s[Math.min(s.length - 1, Math.floor(q * s.length))]!.toFixed(2);

@@ -9,8 +9,8 @@ if (typeof zlib.zstdCompressSync !== 'function') throw new Error('Node.js with z
 const PAD = 9;
 const pad = (n: number) => String(n).padStart(PAD, '0');
 
-export function rawPrefix(runnerId: string, claudeSessionId: string, relPath: string, generation: number): string {
-  return `raw/${runnerId}/${claudeSessionId}/${relPath}/g${generation}/`;
+export function rawPrefix(runnerId: string, providerSessionId: string, relPath: string, generation: number): string {
+  return `raw/${runnerId}/${providerSessionId}/${relPath}/g${generation}/`;
 }
 
 /** The raw copy misses lines (a gap between segments): the file cannot be restored from it. */

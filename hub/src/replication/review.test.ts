@@ -49,7 +49,7 @@ describe('review M3a (integration)', () => {
       ...(generation ? { rewrite: true } : {}),
     });
   const sessionOf = async (claudeId: string) => {
-    const r = await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE claude_session_id = $1`, [claudeId]);
+    const r = await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE provider_session_id = $1`, [claudeId]);
     return r.rows[0] ? ((await api('GET', `/api/sessions/${r.rows[0].id}`)).json() as SessionView) : null;
   };
 
@@ -91,14 +91,14 @@ describe('review M3a (integration)', () => {
     expect(acks(rel)).toHaveLength(1); // no ack while S3 is down
     const pushed = () => ui.received.filter(m => m.type === 'session.events').flatMap(m => (m.events as Array<{ id: string }>).map(e => e.id));
     expect(pushed()).toHaveLength(3);
-    const cur = await t.tdb.pool.query(`SELECT acked_line::int AS l FROM transcript_files WHERE claude_session_id = $1`, [sid]);
+    const cur = await t.tdb.pool.query(`SELECT acked_line::int AS l FROM transcript_files WHERE provider_session_id = $1`, [sid]);
     expect(cur.rows[0].l).toBe(1);
 
     store.down = false;
     send(sid, lines, 1); // the agent re-sends after its ack timeout
     await waitFor(() => acks(rel).length === 2);
     expect(acks(rel)[1]!.payload).toMatchObject({ ackedLine: 4 });
-    expect((await t.tdb.pool.query(`SELECT count(*)::int AS n FROM events e JOIN sessions s ON s.id = e.session_id WHERE s.claude_session_id = $1`, [sid])).rows[0].n).toBe(4);
+    expect((await t.tdb.pool.query(`SELECT count(*)::int AS n FROM events e JOIN sessions s ON s.id = e.session_id WHERE s.provider_session_id = $1`, [sid])).rows[0].n).toBe(4);
     expect(pushed()).toHaveLength(3); // the same events are not pushed again
     expect(new Set(pushed()).size).toBe(3);
     const a = await assemble(store, rawPrefix('x1', sid, rel.toLowerCase(), 0));
@@ -160,7 +160,7 @@ describe('review M3a (integration)', () => {
     const rel = `${DIR}/${sid}.jsonl`;
     send(sid, [F.userText(o, 'файл')]);
     await waitFor(() => acks(rel).length === 1);
-    const row = (await t.tdb.pool.query(`SELECT * FROM sessions WHERE claude_session_id = $1`, [sid])).rows[0];
+    const row = (await t.tdb.pool.query(`SELECT * FROM sessions WHERE provider_session_id = $1`, [sid])).rows[0];
     const rep = t.hub.sessions.replication!;
     const file = (await rep.mainFile(row))!;
     const links = [];
@@ -260,7 +260,7 @@ describe('review M3a (integration)', () => {
     send(sid, [F.userText(o, 'из терминала'), F.bridge(o)]);
     await waitFor(() => acks(rel).length === 1);
     expect(await sessionOf(sid)).toMatchObject({ source: 'terminal', originSource: 'terminal', remoteControl: true });
-    await t.tdb.pool.query(`UPDATE sessions SET is_hub_managed = true WHERE claude_session_id = $1`, [sid]);
+    await t.tdb.pool.query(`UPDATE sessions SET is_hub_managed = true WHERE provider_session_id = $1`, [sid]);
     send(sid, [F.assistantText(o, 'ответ через хаб')], 2);
     await waitFor(() => acks(rel).length === 2);
     expect(await sessionOf(sid)).toMatchObject({ source: 'hub', originSource: 'terminal' });

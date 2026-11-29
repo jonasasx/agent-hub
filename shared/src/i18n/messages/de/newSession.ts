@@ -36,6 +36,9 @@ export default {
   'newSession.chips': 'Startparameter',
   'newSession.chip.machine': 'Maschine',
   'newSession.chip.noMachine': 'keine Maschine online',
-  'newSession.provider.qwenDown': 'der Modell-Endpunkt antwortet nicht – agent.env prüfen',
-  'newSession.provider.qwenSub': 'eigener Modell-Endpunkt',
+  'newSession.provider.endpointDown': 'der Modell-Endpunkt antwortet nicht – agent.env prüfen',
+  'newSession.provider.endpointSub': 'eigener Modell-Endpunkt',
+  'newSession.provider.loginRequired': '{provider} ist auf dem Rechner nicht angemeldet — fügen Sie ein Abonnement hinzu',
+  'newSession.subs.endpoint': '{provider}: Anmeldung ist der Endpunkt des Rechners, kein Abonnement wählbar',
+  'newSession.subs.none': '{provider} hat keine Abonnements',
 } satisfies Dict;

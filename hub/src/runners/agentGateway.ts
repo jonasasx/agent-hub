@@ -423,6 +423,8 @@ export class AgentGateway {
         ...(hello.root !== undefined ? { runs_as_root: hello.root } : {}),
         // agent-providers D3: an agent of 1.10 reports all its other providers (none — an empty list)
         ...(protocolAtLeast(hello.protocol, PROVIDERS_PROTOCOL) ? { providers: JSON.stringify(hello.providers ?? []) } : {}),
+        // provider-unification D3: the registry as reported; a hello without the field (an agent below 1.23) clears an old one
+        provider_registry: hello.providerRegistry ? JSON.stringify(hello.providerRegistry) : null,
       };
       // A pending runner becomes active with its first hello; a disabled one never gets here (token refused).
       const activate = { state: 'active' as const };
@@ -491,6 +493,8 @@ export class AgentGateway {
         ...(m.payload.claude ? { claude_login: m.payload.claude.login, claude_version: m.payload.claude.version } : {}),
         ...(m.payload.protectedDirs ? { protected_dirs_ok: m.payload.protectedDirs === 'n/a' ? null : m.payload.protectedDirs === 'ok' } : {}),
         ...(m.payload.providers ? { providers: JSON.stringify(m.payload.providers) } : {}),
+        // an agent.status without the field leaves the stored registry as it is
+        ...(m.payload.providerRegistry ? { provider_registry: JSON.stringify(m.payload.providerRegistry) } : {}),
       };
       if (Object.keys(set).length) await this.opts.db.updateTable('runners').set(set).where('id', '=', conn.runnerId).execute();
     } else {

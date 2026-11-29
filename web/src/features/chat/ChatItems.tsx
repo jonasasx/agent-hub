@@ -10,18 +10,19 @@ import { Component, useContext, memo, useEffect, useRef, useState, type ReactNod
 import { t, useT } from '../../i18n';
 import { ImageGroup, picOf } from '../images/ImagePreview';
 import { blobUrl, formatBytes } from '../images/format';
-import { PROVIDER_LABELS, type PermissionDecision, type PermissionView } from '../../api/types';
+import { type PermissionDecision, type PermissionView } from '../../api/types';
 import { patchDiff, type ChatItem, type DiffLine, type SideFile, type TextBlob, type Undelivered } from './transcript';
 import { Markdown } from './Markdown';
 import { PlanCard, QuestionCard, askKind } from './AskCards';
-import { AgentProvider } from './agentName';
+import { AgentProvider, useAgentLabel } from './agentName';
 import { ProviderIcon } from './ProviderIcon';
 import type { DecideExtra } from '../../api/client';
 import { BackgroundStatus, SubagentLink, UserLabel } from '../subagents/SubagentViews';
 import { isBackgroundCall } from '../subagents/background';
 import { isAgentCall } from '../subagents/model';
 import { SubscriptionNoteView } from '../subscriptions/SubscriptionNoteView';
-import { openSession } from '../workspace/actions';
+import { moveToBackground, openSession } from '../workspace/actions';
+import { BackgroundContext, isMovableCall } from './background';
 
 const MAX_SHOWN = 20_000;
 const cut = (s: string) => (s.length > MAX_SHOWN ? `${s.slice(0, MAX_SHOWN)}\n${t('chat.item.cutMore', { count: s.length - MAX_SHOWN })}` : s);
@@ -150,13 +151,45 @@ function ResultText({ text, blob, side }: { text: string; blob?: TextBlob; side?
   );
 }
 
+/**
+ * «Не ждать» in the row of a running call (change background-foreground-command, Requirement «Элементы интерфейса»): the command goes on
+ * in the background, the agent does not wait for it. It sits inside the summary row at its end and is not taller than the row, so the
+ * row keeps its height when the call ends and the button goes. Blocked until the hub answers.
+ */
+function BackgroundButton({ sessionId, toolUseId }: { sessionId: string; toolUseId: string }) {
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      type="button"
+      className="tool-bg"
+      data-testid="tool-background"
+      disabled={busy}
+      title={t('chat.item.toBackgroundHint')}
+      onClick={e => {
+        // the button is inside <summary>: a click must not open or close the call
+        e.preventDefault();
+        e.stopPropagation();
+        setBusy(true);
+        void moveToBackground(sessionId, toolUseId).finally(() => setBusy(false));
+      }}
+    >
+      {t('chat.item.toBackground')}
+    </button>
+  );
+}
+
 const ToolCall = memo(function ToolCall({ item }: { item: Extract<ChatItem, { kind: 'tool' }> }) {
   const t = useT();
+  const background = useContext(BackgroundContext);
   // change `subagents` S9: the chat of the subagent a call started, or of the addressee of SendMessage
   const to = item.name === 'SendMessage' && item.input && typeof item.input === 'object' ? (item.input as { to?: unknown }).to : undefined;
   return (
     <div className="tool-wrap">
-      <ToolDetails item={item} />
+      <ToolDetails
+        item={item}
+        action={background && item.toolUseId && !item.result && isMovableCall(item.name, item.input) ? <BackgroundButton sessionId={background.sessionId} toolUseId={item.toolUseId} /> : null}
+      />
       {isAgentCall(item.name) && <SubagentLink toolUseId={item.toolUseId} />}
       {typeof to === 'string' && <SubagentLink target={to} label={t('chat.item.chatWith', { name: to })} />}
       {item.toolUseId && isBackgroundCall(item.name, item.input) && <BackgroundStatus toolUseId={item.toolUseId} />}
@@ -166,7 +199,7 @@ const ToolCall = memo(function ToolCall({ item }: { item: Extract<ChatItem, { ki
   );
 });
 
-function ToolDetails({ item }: { item: Extract<ChatItem, { kind: 'tool' }> }) {
+function ToolDetails({ item, action = null }: { item: Extract<ChatItem, { kind: 'tool' }>; action?: ReactNode }) {
   const t = useT();
   return (
     <details className="tool">
@@ -178,6 +211,7 @@ function ToolDetails({ item }: { item: Extract<ChatItem, { kind: 'tool' }> }) {
         <span className="ttarget">{item.target}</span>
         {item.result?.isError && <span className="terr">{t('chat.item.error')}</span>}
         {!item.result && <span className="g-work" title={t('chat.item.running')} />}
+        {action}
       </summary>
       {item.diff ? (
         <pre>
@@ -250,8 +284,8 @@ export const ChatItemView = memo(function ChatItemView({
   // the label over the user's messages: none in a session, «Лид» in a subagent's feed (no empty element)
   const t = useT();
   const who = useContext(UserLabel);
+  const agent = useAgentLabel();
   const provider = useContext(AgentProvider);
-  const agent = PROVIDER_LABELS[provider];
   switch (item.kind) {
     case 'user':
       return (
@@ -265,9 +299,7 @@ export const ChatItemView = memo(function ChatItemView({
     case 'assistant':
       return (
         <div className="msg assistant">
-          <span className="who">
-            <ProviderIcon provider={provider} size={15} />
-          </span>
+          <span className="who">{provider && <ProviderIcon provider={provider} size={15} />}</span>
           <div className="bubble md">
             <Markdown text={item.text} />
           </div>

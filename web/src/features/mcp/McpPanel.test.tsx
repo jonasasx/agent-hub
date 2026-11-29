@@ -60,35 +60,17 @@ describe('the MCP panel', () => {
     expect(btn).toHaveAttribute('aria-expanded', 'true');
   });
 
-  it('keeps the registry and unsaved wizard open when Escape is pressed', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  it('mcp-ui-redesign: «Все серверы» closes the panel and opens the page «MCP» of the settings', async () => {
     const s = session({ mcpProblems: 0 });
-    mockFetch({
-      [`GET /api/sessions/${s.id}/mcp`]: mcpRoute(mcpView()),
-      'GET /api/mcp/registry': () => ({ status: 200, body: { revision: 0, servers: [], drafts: [] } }),
-      'GET /api/mcp/registry/status': () => ({ status: 200, body: {} }),
-      'GET /api/catalog/projects': () => ({ status: 200, body: [] }),
-    });
+    mockFetch({ [`GET /api/sessions/${s.id}/mcp`]: mcpRoute(mcpView()) });
     head(s);
     await userEvent.click(await screen.findByRole('button', { name: /^MCP/ }));
-    await userEvent.click(screen.getByRole('button', { name: 'Реестр' }));
-    const registry = await screen.findByRole('dialog', { name: 'Реестр MCP' });
-    const closeButton = within(registry).getByRole('button', { name: 'Закрыть' });
-    expect(closeButton).toHaveFocus();
-    await userEvent.tab();
-    const addButton = within(registry).getByRole('button', { name: 'Добавить сервер' });
-    expect(addButton).toHaveFocus();
-    await userEvent.click(addButton);
-    await userEvent.click(within(registry).getByRole('button', { name: 'Далее' }));
-    const nameInput = within(registry).getByLabelText('Имя');
-    await userEvent.type(nameInput, 'unsaved-server');
-    await userEvent.keyboard('{Escape}');
+    await userEvent.click(screen.getByRole('button', { name: 'Все серверы' }));
 
-    expect(nameInput).toHaveValue('unsaved-server');
-    expect(confirm).toHaveBeenCalled();
-    expect(screen.getByRole('dialog', { name: 'Реестр MCP' })).toBeInTheDocument();
     expect(screen.queryByRole('dialog', { name: 'MCP-серверы' })).not.toBeInTheDocument();
-    expect(document.querySelector('.scrim.sub-scrim:not(.mcp-registry-scrim)')).toHaveStyle({ display: 'none' });
+    expect(useStore.getState().settings).toBe('mcp');
+    expect(useStore.getState().settingsMcpServer).toBeNull();
+    expect(window.location.pathname).toBe('/settings/mcp');
   });
 
   it('Причина ошибки сервера реестра в панели сессии: the gateway reason leads, SDK text in «Подробности», «Настроить сервер» opens its card', async () => {
@@ -137,9 +119,10 @@ describe('the MCP panel', () => {
     expect(within(row('plain')).getByText('plain failure')).toBeInTheDocument();
     expect(within(row('plain')).queryByRole('button', { name: 'Настроить сервер' })).not.toBeInTheDocument();
     await userEvent.click(within(rdp).getByRole('button', { name: 'Настроить сервер' }));
-    const registry = await screen.findByRole('dialog', { name: 'Реестр MCP' });
-    await waitFor(() => expect(registry.querySelector('article.mcp-row.focused')).toHaveTextContent('rdp'));
-    expect(registry.querySelector('article.mcp-row.focused')).toHaveFocus();
+    expect(screen.queryByRole('dialog', { name: 'MCP-серверы' })).not.toBeInTheDocument();
+    expect(useStore.getState().settings).toBe('mcp');
+    expect(useStore.getState().settingsMcpServer).toBe(serverId);
+    expect(window.location.search).toBe(`?server=${serverId}`);
   });
 
   it('Отказ апстрима в панели сессии: 503 of a remote server leads, SDK text and the reconnect error only in «Подробности»', async () => {
@@ -247,42 +230,6 @@ describe('the MCP panel', () => {
     expect(scrimB.style.paddingRight).toBe(`${window.innerWidth - 990}px`);
     act(() => useStore.setState({ mcpPanel: a.id }));
     await waitFor(() => expect(screen.getByRole('dialog', { name: 'MCP-серверы' }).parentElement!.style.paddingRight).toBe(`${window.innerWidth - 440}px`));
-  });
-
-  it('pane-anchored-popovers: the registry opened from the panel of the left pane hangs under that pane’s button', async () => {
-    vi.stubGlobal('innerWidth', 1600);
-    const a = session({ mcpProblems: 0 });
-    const b = session({ mcpProblems: 0 });
-    mockFetch({
-      [`GET /api/sessions/${a.id}/mcp`]: mcpRoute(mcpView()),
-      [`GET /api/sessions/${b.id}/mcp`]: mcpRoute(mcpView()),
-      'GET /api/mcp/registry': () => ({ status: 200, body: { revision: 0, servers: [], drafts: [] } }),
-      'GET /api/mcp/registry/status': () => ({ status: 200, body: {} }),
-      'GET /api/catalog/projects': () => ({ status: 200, body: [] }),
-    });
-    render(
-      <>
-        <section data-testid="pa">
-          <McpButton s={a} />
-          <McpPanelHost s={a} />
-        </section>
-        <section data-testid="pb">
-          <McpButton s={b} />
-          <McpPanelHost s={b} />
-        </section>
-      </>,
-    );
-    const rect = (left: number, right: number) => ({ left, right, bottom: 40, top: 10, width: right - left, height: 30, x: left, y: 10, toJSON: () => ({}) }) as DOMRect;
-    const btnA = await within(screen.getByTestId('pa')).findByRole('button', { name: /^MCP/ });
-    const btnB = await within(screen.getByTestId('pb')).findByRole('button', { name: /^MCP/ });
-    vi.spyOn(btnA, 'getBoundingClientRect').mockReturnValue(rect(940, 1000));
-    vi.spyOn(btnB, 'getBoundingClientRect').mockReturnValue(rect(1440, 1500));
-    await userEvent.click(btnA);
-    await userEvent.click(screen.getByRole('button', { name: 'Реестр' }));
-    const scrim = (await screen.findByRole('dialog', { name: 'Реестр MCP' })).closest<HTMLElement>('.mcp-registry-scrim')!;
-    expect(scrim.style.paddingTop).toBe('46px');
-    expect(scrim.style.paddingRight).toBe('600px');
-    vi.unstubAllGlobals();
   });
 
   it('buttons by status: «Переподключить» not for disabled, needs-auth, pending (UI review M2/M3); «Войти» only for http in needs-auth', async () => {

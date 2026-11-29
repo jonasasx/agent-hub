@@ -18,6 +18,8 @@ type Status = 'working' | 'waiting' | 'permission' | 'sleeping' | 'closed';
 export interface MockSession {
   id: string;
   title: string;
+  /** Always set, as by the hub (provider-unification D8). */
+  provider: string;
   runnerId: string;
   cwd: string | null;
   status: Status;
@@ -102,10 +104,14 @@ export const RUNNERS = [
   },
 ];
 
+/** What a Claude record of a current agent reports (the descriptor of shared/providers.ts). */
+export const CLAUDE_CAPABILITIES = { effort: true, contextUsage: 'breakdown', contextCompact: true, mcpRegistry: true, mcpActions: 'live', limits: 'probe-turn', subscriptions: true };
+
 function session(n: number, over: Partial<MockSession>): MockSession {
   return {
     id: uuid(n),
     title: `Сессия ${n}`,
+    provider: 'claude',
     runnerId: 'x1',
     cwd: 'C:\\Users\\alice\\vault',
     status: 'closed',
@@ -338,6 +344,10 @@ export class MockHub {
     return requestId;
   }
   handoffFailures = 0;
+  /** provider-unification 6.6: the utility model — the stored choice, what the machines offer, and a reason the turn cannot run (null — it runs). */
+  utility: { provider: string | null; model: string | null } = { provider: null, model: null };
+  utilityOptions: Array<{ provider: string; label: string; models: Array<{ value: string; displayName: string }> }> = [];
+  utilityUnavailable: string | null = null;
   /**
    * change client-versions: what is «deployed» — `/version.json` answers `build`, the client module
    * `src/features/update/currentBuild.ts` is served with `clientBuild` (a reload picks it up, an open page keeps its
@@ -348,6 +358,12 @@ export class MockHub {
   /** `/version.json` answers 503 (the hub is down). */
   versionDown = false;
   versionRequests = 0;
+  /** The models of the machine-login provider that `GET /api/models` lists (a spec adds `efforts`). */
+  models: Json[] = [
+    { value: 'opus', displayName: 'Opus 5.5' },
+    { value: 'sonnet', displayName: 'Sonnet 5.5' },
+    { value: 'haiku', displayName: 'Haiku 5.5' },
+  ];
   /** Per-runner fields over RUNNERS (agent versions, `outdated`, `update`, name, online, protocolVersion — QA 8.1). */
   runnerPatch: Record<string, Json> = {};
 
@@ -369,7 +385,8 @@ export class MockHub {
 
   runnerList() {
     const list = !this.subReg ? RUNNERS : RUNNERS.map(r => ({ ...r, protocolVersion: r.id === 'hp' ? '1.3' : this.limReg ? '1.6' : '1.4' }));
-    return list.map(r => ({ ...r, ...this.runnerPatch[r.id] }));
+    // the hub always sends the registry of the machine's providers (provider-unification D3); a spec overrides it through runnerPatch
+    return list.map(r => ({ ...r, providerRegistry: [{ id: 'claude', version: r.claudeVersion, login: 'ok', capabilities: CLAUDE_CAPABILITIES }], ...this.runnerPatch[r.id] }));
   }
 
   /** A limit note of a session under its subscription (the hub's onResult, design P6). */
@@ -884,12 +901,26 @@ export class MockHub {
       if (!Number.isInteger(limit) || limit < 1 || limit > 50) return err(400, 'invalid_request', 'limit 1..50');
       return ok(this.search(url.searchParams.get('q') ?? '', limit, url.searchParams.get('cron') === '1'));
     }
-    if (path === '/api/models')
-      return ok([
-        { value: 'opus', displayName: 'Opus 5.5' },
-        { value: 'sonnet', displayName: 'Sonnet 5.5' },
-        { value: 'haiku', displayName: 'Haiku 5.5' },
-      ]);
+    if (path === '/api/models') return ok(this.models);
+    // provider-unification 6.6: the utility model
+    if (path === '/api/preferences/sessions' && method === 'GET') return ok({ idleTimeoutMin: null, hubIdleTimeoutMin: 30 });
+    if (path === '/api/preferences/utility' && method === 'GET') return ok({ ...this.utility, options: this.utilityOptions });
+    if (path === '/api/preferences/utility' && method === 'PUT') {
+      this.utility = { provider: String(body.provider), model: String(body.model) };
+      return ok({ ...this.utility, options: this.utilityOptions });
+    }
+    if ((m = /^\/api\/sessions\/([^/]+)\/title\/regenerate$/.exec(path)) && method === 'POST') {
+      const s = this.sessions.get(m[1]!);
+      if (!s) return err(404, 'not_found');
+      if (!this.utility.provider) return ok({ error: 'utility_not_configured', message: 'Служебная модель не выбрана', options: this.utilityOptions }, 409);
+      if (this.utilityUnavailable) {
+        const label = this.utilityOptions.find(o => o.provider === this.utility.provider)?.label ?? this.utility.provider;
+        return ok({ error: 'utility_unavailable', message: 'Служебная модель недоступна', reason: this.utilityUnavailable, provider: this.utility.provider, label, options: this.utilityOptions }, 409);
+      }
+      const next = { ...s, title: 'Название от служебной модели' };
+      this.upsert(next);
+      return ok(next);
+    }
     if (path === '/api/projects') return ok(PROJECT_DIR);
     if (path.startsWith('/api/subscriptions')) {
       if (!this.subReg) return err(404, 'not_found');
@@ -992,6 +1023,7 @@ export class MockHub {
       if (this.subReg && body.subscriptionId && !this.subReg.active().some(x => x.id === body.subscriptionId)) return err(422, 'subscription_unavailable', 'Подписка недоступна');
       const s = session(100 + ++this.seq, {
         title: String(body.prompt).slice(0, 40),
+        provider: String(body.provider ?? 'claude'),
         runnerId: String(body.runnerId),
         cwd: String(body.cwd),
         status: 'working',
@@ -1022,6 +1054,7 @@ export class MockHub {
         if (src.isCron || src.readOnlyReason) return err(409, 'copy_unavailable', 'Копия недоступна');
         const s = session(200 + ++this.seq, {
           title: src.title,
+          provider: src.provider,
           runnerId: src.runnerId,
           cwd: src.cwd,
           status: 'waiting',
@@ -1041,6 +1074,7 @@ export class MockHub {
       if (String(body.cwd).includes('nope')) return err(422, 'cwd_not_found', `Каталог не найден на ${RUNNERS.find(r => r.id === body.runnerId)?.name}`);
       const s = session(200 + ++this.seq, {
         title: `Handoff: ${src.title}`.slice(0, 60),
+        provider: String(body.provider ?? src.provider),
         runnerId: String(body.runnerId),
         cwd: String(body.cwd),
         status: 'working',

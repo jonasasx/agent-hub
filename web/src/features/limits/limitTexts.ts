@@ -3,8 +3,9 @@
  * from the hub. A window is looked up by its key; an unknown key shows its raw name and no description.
  * Every text is resolved when it is asked for, so a change of the interface language applies at once.
  */
-import type { LimitsReason } from '../../api/types';
+import type { LimitsReason, Provider } from '../../api/types';
 import { t } from '../../i18n';
+import { limitsMechanism } from '../providers/providers';
 
 export interface WindowText {
   /** For the row and the chip: «5 h», «7 d». */
@@ -31,7 +32,8 @@ export const overageDesc = (): string => t('limits.text.overage');
 
 export const exhaustionRules = (): string => t('limits.text.exhaustion');
 
-export const refreshHint = (): string => t('limits.text.refresh');
+/** What «Обновить» does for the subscription of a provider: by the way the provider's limits are measured (its descriptor), not by its name. */
+export const refreshHint = (provider: Provider): string => (limitsMechanism(provider) === 'account-read' ? t('limits.text.refreshAccount') : t('limits.text.refresh'));
 
 export const quietText = (): string => t('limits.text.quiet');
 

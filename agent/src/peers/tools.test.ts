@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PEERS_READ_TOOL_NAMES, PEERS_SERVER_NAME, wrapPeerMessage } from '@agent-hub/shared';
+import { PEERS_READ_TOOL_NAMES, PEERS_SERVER_NAME, PROVIDERS, wrapPeerMessage } from '@agent-hub/shared';
 import { PeersError } from './client.js';
 import { HUB_SYSTEM_PROMPT_APPEND, PEERS_SYSTEM_PROMPT_APPEND, PROJECTS_SYSTEM_PROMPT_APPEND, SPAWN_SYSTEM_PROMPT_APPEND, systemPromptAppend } from '../sessions/manager.js';
 import { createPeersServer, peersTools, peersToolDefs } from './tools.js';
@@ -24,6 +24,18 @@ function setup(answer: (p: unknown) => unknown = () => ({ ok: true }), o: { spaw
 
 const CYRILLIC = /[Ѐ-ӿ]/;
 
+describe('the session_spawn texts name every provider (provider-unification 2.1)', () => {
+  it.each(PROVIDERS)('the spawn prompt names %s', provider => {
+    expect(SPAWN_SYSTEM_PROMPT_APPEND).toContain(provider);
+  });
+
+  it.each(PROVIDERS)('the session_spawn description and provider argument name %s', provider => {
+    const spawn = peersToolDefs(SID, { request: async () => ({}) } as never, { spawn: true }).find(d => d.name === 'session_spawn')!;
+    expect(spawn.description).toContain(provider);
+    expect((spawn.shape.provider as unknown as { description: string }).description).toContain(provider);
+  });
+});
+
 describe('model-facing texts are English (i18n D7)', () => {
   it('the system prompt additions have no Cyrillic', () => {
     for (const text of [HUB_SYSTEM_PROMPT_APPEND, PEERS_SYSTEM_PROMPT_APPEND, SPAWN_SYSTEM_PROMPT_APPEND, PROJECTS_SYSTEM_PROMPT_APPEND]) expect(text).not.toMatch(CYRILLIC);
@@ -33,7 +45,7 @@ describe('model-facing texts are English (i18n D7)', () => {
     const client = { request: async () => ({}) };
     const defs = peersToolDefs(SID, client as never, { spawn: true, projects: true, mcpDraft: client as never, machineId: 'm1' });
     expect(defs.map(d => d.name)).toEqual(
-      expect.arrayContaining(['sessions_list', 'session_get', 'session_send', 'session_spawn', 'mcp_add', 'mcp_list', 'mcp_update', 'projects_list', 'project_create', 'project_update']),
+      expect.arrayContaining(['sessions_list', 'session_get', 'session_send', 'session_spawn', 'mcp_add', 'mcp_list', 'mcp_update', 'mcp_remove', 'projects_list', 'project_create', 'project_update']),
     );
     for (const d of defs) {
       expect(d.name).not.toMatch(CYRILLIC);

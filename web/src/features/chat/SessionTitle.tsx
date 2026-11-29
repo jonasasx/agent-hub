@@ -3,7 +3,7 @@
  * «✦» next to it asks the hub to name the session from its whole transcript.
  * Enter or leaving the field saves, Esc cancels; an empty or unchanged title changes nothing.
  */
-import { useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useT } from '../../i18n';
 import { useUnsavedInput } from '../update/unsaved';
 import { regenerateSessionTitle, renameSession } from '../workspace/actions';
@@ -15,6 +15,15 @@ export function SessionTitle({ sessionId, title }: { sessionId: string; title: s
   const [draft, setDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState<'save' | 'regenerate' | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const regen = useRef<HTMLButtonElement>(null);
+  // «✦» is disabled while the hub names the session (and a question of the utility model may have taken the focus): the focus returns to it
+  const wantFocus = useRef(false);
+  useEffect(() => {
+    if (busy === null && wantFocus.current) {
+      wantFocus.current = false;
+      regen.current?.focus();
+    }
+  }, [busy]);
   const editing = draft !== null;
   useUnsavedInput(editing);
 
@@ -37,6 +46,7 @@ export function SessionTitle({ sessionId, title }: { sessionId: string; title: s
     if (busy) return;
     setDraft(null);
     setBusy('regenerate');
+    wantFocus.current = document.activeElement === regen.current;
     await regenerateSessionTitle(sessionId);
     setBusy(null);
   };
@@ -75,6 +85,7 @@ export function SessionTitle({ sessionId, title }: { sessionId: string; title: s
       )}
       <button
         type="button"
+        ref={regen}
         className="title-regen"
         aria-label={t('chat.title.regenerate')}
         title={t('chat.title.regenerateHint')}

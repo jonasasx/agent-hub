@@ -8,7 +8,7 @@ import type { MeResponse, RunnerView, SidebarResponse } from '../../api/types';
 import { App } from '../../App';
 import { useStore } from '../../store';
 import { mcpImportPreview, mockFetch, resetStore, runner, session } from '../../test/factories';
-import { ClaudeLoginBanner } from '../chat/Chat';
+import { MachineLoginBanner } from '../chat/Chat';
 import { DraftView } from '../newSession/DraftView';
 import { openDraft } from '../workspace/actions';
 
@@ -171,7 +171,7 @@ describe('multi-user shell', () => {
     expect(window.location.pathname).toBe('/settings/subscriptions');
     expect(await screen.findByRole('heading', { level: 2, name: 'Подписки' })).toBeInTheDocument();
     const nav = screen.getByRole('navigation', { name: 'Разделы настроек' });
-    expect([...nav.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Машины', 'Подписки', 'Расход', 'Сессии', 'Уведомления', 'Язык', 'Безопасность']);
+    expect([...nav.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Машины', 'MCP', 'Подписки', 'Расход', 'Сессии', 'Уведомления', 'Язык', 'Безопасность']);
     await user.click(screen.getByRole('button', { name: 'Расход' }));
     expect(window.location.pathname).toBe('/settings/usage');
     expect(await screen.findByRole('heading', { level: 2, name: 'Расход' })).toBeInTheDocument();
@@ -236,17 +236,31 @@ describe('multi-user shell', () => {
 
   it('«Нет входа в Claude»: the plaque in the session header with the command', () => {
     useStore.setState({ runners: [runner({ id: 'vm', name: 'ВМ', os: 'Ubuntu 24.04', claudeLogin: 'rejected' })] });
-    render(<ClaudeLoginBanner s={session({ runnerId: 'vm' })} />);
+    render(<MachineLoginBanner s={session({ runnerId: 'vm' })} />);
     expect(screen.getByText('Нет входа в Claude на ВМ.')).toBeInTheDocument();
     expect(screen.getByText('~/.agent-hub/bin/agent-hub login')).toBeInTheDocument();
+  });
+
+  // change machine-login-subscriptions: «Сессия под подпиской на машине без входа», «Сессия под входом машины», «Реестр пуст»
+  it('no plaque while the next process of the session runs under a subscription', () => {
+    useStore.setState({ runners: [runner({ id: 'hp', name: 'HP', os: 'Windows 11', claudeLogin: 'missing' })] });
+    const { container } = render(<MachineLoginBanner s={session({ runnerId: 'hp', subscriptionMode: 'subscription' })} />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it.each(['machine_login', 'none', 'agent_outdated', undefined] as const)('the plaque stays for the subscription mode %s', mode => {
+    useStore.setState({ runners: [runner({ id: 'hp', name: 'HP', os: 'Windows 11', claudeLogin: 'missing' })] });
+    render(<MachineLoginBanner s={session({ runnerId: 'hp', ...(mode ? { subscriptionMode: mode } : {}) })} />);
+    expect(screen.getByText('Нет входа в Claude на HP.')).toBeInTheDocument();
+    expect(screen.getByText('agent-hub login')).toBeInTheDocument();
   });
 
   it('no plaque when the login is there or unknown', () => {
     useStore.setState({ runners: [runner({ id: 'vm', claudeLogin: 'ok' }), runner({ id: 'x1', claudeLogin: null })] });
     const { container } = render(
       <>
-        <ClaudeLoginBanner s={session({ runnerId: 'vm' })} />
-        <ClaudeLoginBanner s={session({ runnerId: 'x1' })} />
+        <MachineLoginBanner s={session({ runnerId: 'vm' })} />
+        <MachineLoginBanner s={session({ runnerId: 'x1' })} />
       </>,
     );
     expect(container).toBeEmptyDOMElement();

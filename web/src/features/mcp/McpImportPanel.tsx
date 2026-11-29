@@ -202,6 +202,7 @@ export function importSourceLabel(source: McpImportEntry['source']): string {
   if (source === 'user') return t('mcp.import.source.user');
   if (source === 'local') return t('mcp.import.source.local');
   if (source === 'project') return t('mcp.import.source.project');
+  // eslint-disable-next-line no-restricted-syntax -- 'codex' is the name of an MCP import source (the tool's config file), not a session provider
   if (source === 'codex') return t('mcp.import.source.codex');
   return t('mcp.import.source.plugin');
 }

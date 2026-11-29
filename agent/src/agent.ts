@@ -7,7 +7,7 @@ import type { HubMessage } from '@agent-hub/shared';
 import type { BackoffOptions } from './backoff.js';
 import { HubClient } from './hubClient.js';
 import type { Logger } from './log.js';
-import { isAuthError } from './claudeStatus.js';
+import { marksLoginRejected } from './claudeStatus.js';
 import { Caffeinator } from './macos.js';
 import { AGENT_VERSION, buildHello, type MachineStatus } from './machine.js';
 import { TurnTracker } from './turns.js';
@@ -19,6 +19,7 @@ import { httpBase, restoreFile } from './transcripts/restore.js';
 import { readImageFile } from './sessions/images.js';
 import { FsError, listFolder, readFileChunk, readFileForView } from './fs/browse.js';
 import { ClaudeProvider } from './providers/claude.js';
+import { ClaudeModels } from './sessions/claudeModels.js';
 import { ProviderRouter } from './providers/router.js';
 import { findCodexBin, type CodexBin } from './providers/codex/bin.js';
 import { CodexHomes } from './providers/codex/homes.js';
@@ -83,6 +84,11 @@ export interface AgentOptions {
   qwen?: QwenConfig | null;
   qwenSdk?: () => Promise<QwenSdk>;
   qwenFetch?: typeof fetch;
+  /**
+   * provider-unification 5.5: read the models of Claude with a service process at start (default yes). The agent tests turn it off
+   * through AGENT_CLAUDE_MODELS=off (agent/vitest.config.ts): their fake or real SDK would otherwise get one more process.
+   */
+  claudeModelsProbe?: boolean;
 }
 
 export interface Agent {
@@ -109,14 +115,17 @@ export function createAgent(o: AgentOptions): Agent {
   // `client` is created below; the callbacks run only after it exists.
   const send = (type: string, payload: unknown): boolean => {
     turns.observe(type, payload);
-    if ((type === 'session.result' || type === 'session.exited') && isAuthError((payload as { errorText?: string }).errorText)) {
+    // a rejected token of a subscription is not the machine login (change machine-login-subscriptions)
+    if (marksLoginRejected(type, payload as { sessionId?: string; errorText?: string }, id => sessions.subscriptionOf(id))) {
       // Requirement «Нет входа в Claude»: the machine shows the banner with `agent-hub login`.
       if (status.claude?.login !== 'rejected') {
         status.claude = { login: 'rejected', version: status.claude?.version ?? null };
         log.warn('Claude rejected the login; run ~/.agent-hub/bin/agent-hub login');
+        // the login changed: the models are read again, at once (provider-unification 5.5) — once per change, not per rejected result
+        void claudeProvider.refreshModels(true);
       }
       const ok = client.send(type, payload);
-      client.send('agent.status', { claude: status.claude });
+      client.send('agent.status', { claude: status.claude, providerRegistry: providers.registry(status.claude) });
       return ok;
     }
     return client.send(type, payload);
@@ -209,7 +218,7 @@ export function createAgent(o: AgentOptions): Agent {
         onSessionExited: id => replicator.release(id),
         onActivity: (id, at) => turns.touch(id, at),
         onStatus: () => {
-          if (hubProtocol) client.send('agent.status', { providers: providers.statuses() });
+          if (hubProtocol) client.send('agent.status', { providers: providers.statuses(), providerRegistry: providers.registry(status.claude) });
         },
         ...(o.stopGraceMs ? { stopGraceMs: o.stopGraceMs } : {}),
         ...(o.codexTransport ? { transport: o.codexTransport } : {}),
@@ -226,7 +235,7 @@ export function createAgent(o: AgentOptions): Agent {
         version: qwenVersions?.cli ?? qwenVersions?.sdk ?? null,
         sdkAvailable: o.qwenSdk ? true : !!qwenVersions,
         onStatus: () => {
-          if (hubProtocol) client.send('agent.status', { providers: providers.statuses() });
+          if (hubProtocol) client.send('agent.status', { providers: providers.statuses(), providerRegistry: providers.registry(status.claude) });
         },
         ...(o.qwenFetch ? { fetch: o.qwenFetch } : {}),
       })
@@ -243,6 +252,9 @@ export function createAgent(o: AgentOptions): Agent {
           images: a => sessions.images(a),
           hubProtocol: () => hubProtocol ?? (registry ? registry.protocol : null),
           peers,
+          registry: () => registry,
+          gateway,
+          mcpDraft,
           machineId: () => runnerId,
           onSessionStarted: (id, dir) => replicator.followIn(id, dir),
           onSessionExited: id => replicator.release(id),
@@ -251,7 +263,21 @@ export function createAgent(o: AgentOptions): Agent {
           ...(o.qwenSdk ? { loadSdk: o.qwenSdk } : {}),
         })
       : null;
-  const providers = new ProviderRouter(new ClaudeProvider(sessions), [...(codex ? [codex] : []), ...(qwen ? [qwen] : [])]);
+  // provider-unification 5.5: the models of Claude are read by a service process without a turn, before any session
+  let modelsPending = false;
+  const claudeModels = new ClaudeModels({
+    queryFn: o.queryFn ?? (p => query(p)),
+    log,
+    ...(o.extraOptions ? { extraOptions: o.extraOptions } : {}),
+    onChange: () => {
+      // a hello built before the list was read went without it: the hub gets the list with the next welcome
+      if (!hubProtocol) modelsPending = true;
+      else client.send('agent.status', { providers: providers.statuses(), providerRegistry: providers.registry(status.claude) });
+    },
+  });
+  const claudeProvider = new ClaudeProvider(sessions, (o.claudeModelsProbe ?? process.env.AGENT_CLAUDE_MODELS !== 'off') ? claudeModels : undefined);
+  // the commands of the machine (fs.stat, attachments, handoff, MCP probe) stay with the session manager, as before
+  const providers = new ProviderRouter([claudeProvider, ...(codex ? [codex] : []), ...(qwen ? [qwen] : [])], sessions);
   const client: HubClient = new HubClient({
     url: o.hubUrl,
     token: o.token,
@@ -259,7 +285,14 @@ export function createAgent(o: AgentOptions): Agent {
     // D4: the transcript list goes in repl.files after welcome, not in hello.
     hello: () => {
       const extra = providers.statuses();
-      return { ...buildHello({ vaultRoot: o.vaultRoot, status }), liveSessions: providers.liveSessions(), files: [], ...(extra.length ? { providers: extra } : {}) };
+      const registry = providers.registry(status.claude);
+      return {
+        ...buildHello({ vaultRoot: o.vaultRoot, status }),
+        liveSessions: providers.liveSessions(),
+        files: [],
+        ...(extra.length ? { providers: extra } : {}),
+        ...(registry.length ? { providerRegistry: registry } : {}),
+      };
     },
     ...(o.backoff ? { backoff: o.backoff } : {}),
   });
@@ -417,6 +450,11 @@ export function createAgent(o: AgentOptions): Agent {
       replicator.onWelcome(w.cursors, w.protocol);
       updater.reportPending();
       providers.onWelcome();
+      void claudeProvider.refreshModels();
+      if (modelsPending) {
+        modelsPending = false;
+        client.send('agent.status', { providers: providers.statuses(), providerRegistry: providers.registry(status.claude) });
+      }
       // agent-providers D10: the sign-in of the machine's other providers, then every 10 minutes
       if (codex) void codex.service.refresh().catch(() => undefined);
       if (qwenService) void qwenService.refresh(true).catch(() => undefined);
@@ -479,6 +517,7 @@ export function createAgent(o: AgentOptions): Agent {
       if (registry) gateway.setRegistry(registry);
       await gateway.start();
       void replicator.start().catch((err: unknown) => log.error('replication failed to start', { error: (err as Error).message }));
+      void claudeProvider.refreshModels();
       client.start();
     },
     async stop(graceMs?: number) {

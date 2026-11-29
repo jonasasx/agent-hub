@@ -6,13 +6,13 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
 import { sql, type Selectable, type Transaction } from 'kysely';
-import { platformOfHome, type AgentMessage, type HubEvent, type PayloadOf, type Provider, type RunnerPlatform } from '@agent-hub/shared';
+import { MACHINE_LOGIN_PROVIDER, PROVIDERS, platformOfHome, type AgentMessage, type HubEvent, type PayloadOf, type Provider, type RunnerPlatform } from '@agent-hub/shared';
 import type { Database, Db, TranscriptFilesTable } from '../db/db.js';
 import type { AgentGateway } from '../runners/agentGateway.js';
 import type { UiGateway } from '../ui/uiGateway.js';
 import { getRunner, type RunnerRow } from '../runners/repo.js';
 import type { ObjectStore } from '../storage/objectStore.js';
-import { findSessionByClaudeId, type SessionBase } from '../sessions/repo.js';
+import { findSessionByProviderSessionId, type SessionBase } from '../sessions/repo.js';
 import { extractPayloads, searchText } from './extract.js';
 import { scanLines } from '../subagents/extract.js';
 import { applyFacts, applyHeldMeta, applyMeta as applyAgentMeta, holdAgentMeta, lockRegistry, runOfFile, subagentViews } from '../subagents/repo.js';
@@ -44,11 +44,22 @@ function isQueuedCommand(obj: Record<string, unknown>): boolean {
   return obj.type === 'attachment' && (obj.attachment as { type?: unknown } | undefined)?.type === 'queued_command';
 }
 
-/** agent-providers D4: the provider of a transcript by its folder under ~/.claude/projects. */
+/**
+ * agent-providers D4: the provider of a transcript by its folder under ~/.claude/projects: the mirror of a provider is `agent-hub-<id>`
+ * (the agent writes it so). Any other folder is the transcript folder of Claude Code itself: the provider that signs in with the
+ * account of the machine. A transcript without a mark and without such a folder predates the providers, that is the only place where
+ * «no mark» reads as that provider (provider-unification D8).
+ */
 export function providerOfRelPath(relPath: string): Provider {
-  // qwen-provider D3: Qwen sessions are mirrored under agent-hub-qwen
-  if (/^agent-hub-qwen[/\\]/i.test(relPath)) return 'qwen';
-  return /^agent-hub-codex[/\\]/i.test(relPath) ? 'codex' : 'claude';
+  const folder = /^agent-hub-([^/\\]+)[/\\]/i.exec(relPath)?.[1]?.toLowerCase();
+  return PROVIDERS.find(id => id === folder) ?? MACHINE_LOGIN_PROVIDER;
+}
+
+/** The provider of a replicated transcript: the `agent_provider` line the mirror starts with names it; the folder is the fallback. */
+export function providerOfTranscript(relPath: string, objs: ReadonlyArray<Record<string, unknown>>): Provider {
+  const header = objs.find(o => o.type === 'system' && o.subtype === 'agent_provider');
+  const marked = PROVIDERS.find(id => id === header?.provider);
+  return marked ?? providerOfRelPath(relPath);
 }
 
 /** See SessionService: lines this long after the hub's last knowledge of its process count as an external write. */
@@ -247,7 +258,7 @@ export class Replication {
   // ---------- repl.meta ----------
 
   async onMeta(runnerId: string, p: PayloadOf<AgentMessage, 'repl.meta'>): Promise<void> {
-    const s = await findSessionByClaudeId(this.o.db, runnerId, p.sessionId);
+    const s = await findSessionByProviderSessionId(this.o.db, runnerId, p.sessionId);
     if (!s) {
       // Kept until the session row appears; bounded: 10 min, 2000 entries (a file of service lines only never makes one).
       const now = Date.now();
@@ -292,7 +303,7 @@ export class Replication {
    * known yet: dropped (the agent sends the file again after a reconnect).
    */
   async onAgentMeta(runnerId: string, p: PayloadOf<AgentMessage, 'repl.agent_meta'>): Promise<void> {
-    const s = await findSessionByClaudeId(this.o.db, runnerId, p.sessionId);
+    const s = await findSessionByProviderSessionId(this.o.db, runnerId, p.sessionId);
     // Not known yet (its first chunk is still in the backlog): kept and applied when the session row appears.
     if (!s) return void (await holdAgentMeta(this.o.db, runnerId, p.sessionId, p.agentId.replace(/^agent-/, ''), p.meta));
     const changed = await withDbRetry(() => this.o.db.transaction().execute(tx => applyAgentMeta(tx, { userId: s.user_id, sessionId: s.id }, p.agentId.replace(/^agent-/, ''), p.meta)));
@@ -343,7 +354,7 @@ export class Replication {
       }
     });
     const stored = parsed.filter(x => x.obj && isStoredLine(x.obj));
-    let session = await findSessionByClaudeId(this.o.db, runnerId, p.sessionId);
+    let session = await findSessionByProviderSessionId(this.o.db, runnerId, p.sessionId);
     if (!session && stored.length) session = await this.createSession(runner, p, parsed, o);
 
     // Keyed by rel_key: stable when the name on disk changes case (D4).
@@ -429,7 +440,7 @@ export class Replication {
               user_id: runner.user_id,
               session_id: sessionId,
               runner_id: runnerId,
-              claude_session_id: p.sessionId,
+              provider_session_id: p.sessionId,
               rel_path: p.relPath,
               rel_key: key,
               kind: p.kind,
@@ -581,7 +592,7 @@ export class Replication {
         .selectFrom('transcript_files')
         .selectAll()
         .where('runner_id', '=', runner.id)
-        .where('claude_session_id', '=', p.sessionId)
+        .where('provider_session_id', '=', p.sessionId)
         .where('kind', '=', 'main')
         .where('superseded_at', 'is', null)
         .executeTakeFirst();
@@ -646,9 +657,9 @@ export class Replication {
           .where('id', '=', other.id)
           .where('superseded_at', 'is', null)
           .execute();
-        this.o.log.warn({ runnerId: runner.id, claudeSessionId: p.sessionId, relPath: p.relPath }, 'live file differs from the Drive import: the import is superseded');
+        this.o.log.warn({ runnerId: runner.id, providerSessionId: p.sessionId, relPath: p.relPath }, 'live file differs from the Drive import: the import is superseded');
       } else if (other) {
-        this.o.log.warn({ runnerId: runner.id, claudeSessionId: p.sessionId, relPath: p.relPath, existing: other.rel_path }, 'a second main transcript key of the session');
+        this.o.log.warn({ runnerId: runner.id, providerSessionId: p.sessionId, relPath: p.relPath, existing: other.rel_path }, 'a second main transcript key of the session');
       }
       outcome = 'fresh';
       return tx
@@ -657,7 +668,7 @@ export class Replication {
           user_id: runner.user_id,
           session_id: other?.session_id ?? null,
           runner_id: runner.id,
-          claude_session_id: p.sessionId,
+          provider_session_id: p.sessionId,
           rel_path: p.relPath,
           rel_key: key,
           kind: 'main',
@@ -686,7 +697,7 @@ export class Replication {
     if (done === 'moved') await dropKeys(oldKeys);
     else if (done === 'resend') await dropKeys(copied);
     else if (done === 'fresh') await dropKeys(await this.o.store.list(rawPrefix(runner.id, p.sessionId, key, p.generation)));
-    if (done === 'moved' && row !== 'resend') this.o.log.info({ runnerId: runner.id, claudeSessionId: p.sessionId, lines: Number(row.acked_line) }, 'live copy continues the Drive import');
+    if (done === 'moved' && row !== 'resend') this.o.log.info({ runnerId: runner.id, providerSessionId: p.sessionId, lines: Number(row.acked_line) }, 'live copy continues the Drive import');
     return row;
   }
 
@@ -709,7 +720,7 @@ export class Replication {
       }
     } catch (err) {
       if (err instanceof RawGapError) {
-        this.o.log.warn({ runnerId: runner.id, claudeSessionId: p.sessionId, err: err.message }, 'Drive import raw copy has a gap: treated as another file');
+        this.o.log.warn({ runnerId: runner.id, providerSessionId: p.sessionId, err: err.message }, 'Drive import raw copy has a gap: treated as another file');
         return false;
       }
       throw err;
@@ -722,9 +733,9 @@ export class Replication {
   }
 
   /** Raw objects of a replaced generation are useless (design D4): removed best effort after a rewrite. */
-  private async dropGeneration(runnerId: string, claudeSessionId: string, key: string, generation: number): Promise<void> {
+  private async dropGeneration(runnerId: string, providerSessionId: string, key: string, generation: number): Promise<void> {
     try {
-      const prefix = rawPrefix(runnerId, claudeSessionId, key, generation);
+      const prefix = rawPrefix(runnerId, providerSessionId, key, generation);
       await this.o.store.delete(await this.o.store.list(prefix));
     } catch (err) {
       this.o.log.warn({ err: (err as Error).message, runnerId, generation }, 'old raw generation not removed');
@@ -778,37 +789,37 @@ export class Replication {
         id,
         user_id: runner.user_id,
         runner_id: runner.id,
-        claude_session_id: p.sessionId,
+        provider_session_id: p.sessionId,
         cwd,
         source: 'terminal',
         status: 'closed',
         title: '',
         title_source: 'none',
-        // agent-providers D4: the mirrors of Codex live in their own folder; a mirror seen first by replication (a
-        // fork's copy) is a Codex session
-        ...(providerOfRelPath(p.relPath) !== 'claude' ? { provider: providerOfRelPath(p.relPath) } : {}),
+        // agent-providers D4: the mirror of a provider names it (the header line, else its folder): a mirror seen first by
+        // replication (a fork's copy) is a session of that provider
+        provider: providerOfTranscript(p.relPath, objs),
         ...(o.driveImport ? { is_drive_import: true } : {}),
         ...(o.readOnly ? { read_only_reason: o.readOnly } : {}),
       })
-      .onConflict(oc => oc.columns(['runner_id', 'claude_session_id']).doNothing())
+      .onConflict(oc => oc.columns(['runner_id', 'provider_session_id']).doNothing())
       .execute();
     // Files of this session that came before it (service lines only) belong to it now.
     await this.o.db
       .updateTable('transcript_files')
-      .set({ session_id: sql`(SELECT id FROM sessions WHERE runner_id = ${runner.id} AND claude_session_id = ${p.sessionId})` })
+      .set({ session_id: sql`(SELECT id FROM sessions WHERE runner_id = ${runner.id} AND provider_session_id = ${p.sessionId})` })
       .where('runner_id', '=', runner.id)
-      .where('claude_session_id', '=', p.sessionId)
+      .where('provider_session_id', '=', p.sessionId)
       .where('session_id', 'is', null)
       .execute();
-    const s = (await findSessionByClaudeId(this.o.db, runner.id, p.sessionId))!;
+    const s = (await findSessionByProviderSessionId(this.o.db, runner.id, p.sessionId))!;
     const meta = this.pendingMeta.get(`${runner.id}:${p.sessionId}`);
     if (meta) {
       this.pendingMeta.delete(`${runner.id}:${p.sessionId}`);
       await this.applyMeta(s, meta.meta);
     }
     // meta.json of its subagents that came before the session (QA subagents)
-    await withDbRetry(() => this.o.db.transaction().execute(tx => applyHeldMeta(tx, { userId: s.user_id, sessionId: s.id, runnerId: runner.id, claudeSessionId: p.sessionId })));
-    return (await findSessionByClaudeId(this.o.db, runner.id, p.sessionId))!;
+    await withDbRetry(() => this.o.db.transaction().execute(tx => applyHeldMeta(tx, { userId: s.user_id, sessionId: s.id, runnerId: runner.id, providerSessionId: p.sessionId })));
+    return (await findSessionByProviderSessionId(this.o.db, runner.id, p.sessionId))!;
   }
 
   /**
@@ -834,7 +845,7 @@ export class Replication {
     inserted: HubEvent[],
     storedTs: number[] = [],
   ): Promise<void> {
-    const s = (await findSessionByClaudeId(this.o.db, s0.runner_id, s0.claude_session_id)) ?? s0;
+    const s = (await findSessionByProviderSessionId(this.o.db, s0.runner_id, s0.provider_session_id)) ?? s0;
     let cli = s.seen_cli;
     let sdk = s.seen_sdk_cli;
     let human = s.seen_human;
@@ -925,7 +936,7 @@ export class Replication {
       .selectFrom('transcript_files')
       .selectAll()
       .where('runner_id', '=', s.runner_id)
-      .where('claude_session_id', '=', s.claude_session_id)
+      .where('provider_session_id', '=', s.provider_session_id)
       .where('kind', '=', 'main')
       .where('superseded_at', 'is', null)
       .orderBy('updated_at', 'desc')
@@ -934,7 +945,7 @@ export class Replication {
 
   /** One-time link with the assembled raw file, for file.restore. */
   async prepareRestore(s: SessionBase, file: FileRow): Promise<{ url: string; sha256: string; lines: number }> {
-    const a = await assemble(this.o.store, rawPrefix(s.runner_id, s.claude_session_id, file.rel_key, file.generation));
+    const a = await assemble(this.o.store, rawPrefix(s.runner_id, s.provider_session_id, file.rel_key, file.generation));
     const token = randomBytes(24).toString('base64url');
     this.sweepRestores();
     // Each link holds the whole file in memory: at most RESTORE_LINKS at a time, the oldest goes first.
@@ -982,7 +993,7 @@ export class Replication {
     let n = 0;
     for (const f of idle) {
       try {
-        await mergeSegments(this.o.store, rawPrefix(f.runner_id, f.claude_session_id, f.rel_key, f.generation));
+        await mergeSegments(this.o.store, rawPrefix(f.runner_id, f.provider_session_id, f.rel_key, f.generation));
         await this.o.db.updateTable('transcript_files').set({ raw_segments: 0, raw_merged_at: this.now() }).where('id', '=', f.id).where('updated_at', '=', f.updated_at).execute();
         n++;
       } catch (err) {

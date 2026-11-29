@@ -29,6 +29,7 @@ export function session(over: Partial<SessionView> = {}): SessionView {
   return {
     id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
     title: 'Ревизия DNS',
+    provider: 'claude',
     runnerId: 'x1',
     cwd: null,
     status: 'working',

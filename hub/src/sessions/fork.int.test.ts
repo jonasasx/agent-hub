@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { HandoffDraftView, SessionView } from '@agent-hub/shared';
 import type { MemoryStore } from '../storage/objectStore.js';
-import { FIXTURE_VAULT, PUBLIC_URL, agentSend, autoReply, connectFakeAgent, connectUi, startTestHub, waitFor, type FakeAgent, type TestHub } from '../test/harness.js';
+import { FIXTURE_VAULT, PUBLIC_URL, agentSend, autoReply, connectFakeAgent, connectUi, setUtilityChoice, startTestHub, waitFor, type FakeAgent, type TestHub } from '../test/harness.js';
 import { reclassifyProjects } from '../projects/reclassify.js';
 import { seedFixtureVault } from '../test/legacyCatalog.js';
 import * as F from '../test/transcriptFixtures.js';
@@ -39,15 +39,16 @@ describe('fork (integration)', () => {
     // the first chunk of a session also writes S3 and the registry: 5 s is not enough in a loaded full run
     await waitFor(() => got.filter(m => m.type === 'repl.ack' && m.payload.relPath === rel).length > n, 20_000);
     await t.hub.projects.flush();
-    return (await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE claude_session_id = $1`, [sid])).rows[0]!.id;
+    return (await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE provider_session_id = $1`, [sid])).rows[0]!.id;
   }
 
   beforeAll(async () => {
-    t = await startTestHub({ env: { HANDOFF_MODEL: 'haiku' }, sessions: { idleCheckMs: 0 } });
+    t = await startTestHub({ sessions: { idleCheckMs: 0 } });
     const hpToken = await t.addRunner('hp', 'HP');
     const vmToken = await t.addRunner('vm', 'ВМ .3');
     await t.tdb.pool.query(`UPDATE runners SET is_utility = true WHERE id = 'vm'`);
     cookie = await t.login();
+    await setUtilityChoice(t);
     await seedFixtureVault(t.tdb.db, t.hub.projects.catalog, FIXTURE_VAULT);
     // catalog projects (the only classifier): 01-ledger by its folder under the default folder, 03-sms-bridge without one
     for (const [name, folder] of [
@@ -56,8 +57,8 @@ describe('fork (integration)', () => {
     ] as const) {
       await t.tdb.pool.query(`INSERT INTO catalog_projects(user_id,name,folder) SELECT user_id,$1,$2 FROM runners WHERE id='hp'`, [name, folder]);
     }
-    hp = connectFakeAgent(t.wsBase, hpToken);
-    vm = connectFakeAgent(t.wsBase, vmToken, { hostname: 'vault', os: 'Ubuntu 24.04', homeDir: '/home/ubuntu', vaultRoot: '/home/ubuntu/vault' });
+    hp = connectFakeAgent(t.wsBase, hpToken, { claude: { login: 'ok', version: '2.1.310' } });
+    vm = connectFakeAgent(t.wsBase, vmToken, { claude: { login: 'ok', version: '2.1.310' }, hostname: 'vault', os: 'Ubuntu 24.04', homeDir: '/home/ubuntu', vaultRoot: '/home/ubuntu/vault' });
     for (const [a, replies] of [
       [hp, hpReply],
       [vm, vmReply],
@@ -208,7 +209,7 @@ describe('fork (integration)', () => {
     expect(r.body).toBe('ПОЛНЫЙ ВЫВОД HP');
     // a sid of another user's session is never looked up
     const other = (await t.tdb.pool.query(`INSERT INTO users (email) VALUES ('stranger@example.com') RETURNING id`)).rows[0].id;
-    await t.tdb.pool.query(`UPDATE sessions SET user_id = $1 WHERE claude_session_id = $2`, [other, hpSid]);
+    await t.tdb.pool.query(`UPDATE sessions SET user_id = $1 WHERE provider_session_id = $2`, [other, hpSid]);
     expect((await api('GET', `/api/sessions/${vmId}/tool-results/b1.txt?sid=${hpSid}`)).statusCode).toBe(404);
   });
 
@@ -278,8 +279,9 @@ describe('fork (integration)', () => {
     expect((await api('GET', `/api/handoff-drafts/${d3.id}`)).json()).toMatchObject({
       status: 'error',
       text: null,
-      error: expect.stringMatching(/^Could not generate the prompt/),
-      errorI18n: { key: 'hub.handoff.failed' },
+      error: expect.stringMatching(/^The service model Claude is unavailable/),
+      errorI18n: { key: 'hub.utility.unavailableFailed' },
+      errorCode: 'utility_unavailable',
     });
     expect((await api('GET', `/api/handoff-drafts/${randomUUID()}`)).statusCode).toBe(404);
     // one draft in the works per session: a repeated request while it is generated gets the same draft

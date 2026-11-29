@@ -28,6 +28,8 @@ export function mcpErrorText(err: unknown): { message: string; code: string } {
     probe_busy: t('mcp.error.probeBusy'),
     concurrent_external: t('mcp.error.concurrentExternal'),
     revision_conflict: t('mcp.error.revisionConflict'),
+    mcp_not_supported: t('mcp.page.notSupported'),
+    mcp_actions_unsupported: t('mcp.error.actionsUnsupported'),
   };
   // agent_outdated: the spec's text plus the offer to update; else the hub's text wins
   if (err.code === 'agent_outdated') return { code: err.code, message: byCode.agent_outdated! };
@@ -81,8 +83,19 @@ async function run(sessionId: string, fn: () => Promise<McpSessionView>): Promis
 /** «Обновить»: a live process is asked for a snapshot (202); a sleeping one is not woken. */
 export const refreshMcp = (sessionId: string) => run(sessionId, () => api.mcpRefresh(sessionId));
 
-/** «Переподключить», «Включить», «Выключить» (202): the result comes as session.mcp; a sleeping session wakes up. */
-export const mcpAction = (sessionId: string, server: string, action: McpAction) => run(sessionId, () => api.mcpAction(sessionId, server, action));
+/**
+ * «Переподключить», «Включить», «Выключить» (202): the result comes as session.mcp; a sleeping session wakes up. A provider with
+ * `actionMode: 'restart'` restarts the whole session (the answer carries `restarted`).
+ */
+export async function mcpAction(sessionId: string, server: string, action: McpAction, opts: { interrupt?: boolean } = {}): Promise<McpResult> {
+  const r = await run(sessionId, () => api.mcpAction(sessionId, server, action, opts.interrupt));
+  // provider-unification 7.3: a provider that acts by restarting the session answers a running turn with 409: the same confirmation as «Перезапустить сессию»
+  if (!r.ok && r.code === 'turn_in_progress' && !opts.interrupt) {
+    set({ pendingRestart: { sessionId, mcp: { server, action, busy: true } } });
+    return { ok: true };
+  }
+  return r;
+}
 
 /** «Войти» (202): the attempt comes as WS mcp.auth with the link to the provider's page. */
 export function startMcpAuth(sessionId: string, server: string): Promise<McpResult> {

@@ -1,0 +1,5 @@
+ALTER TABLE pending_agent_meta RENAME COLUMN provider_session_id TO claude_session_id;
+ALTER INDEX transcript_files_provider_idx RENAME TO transcript_files_claude_idx;
+ALTER TABLE transcript_files RENAME COLUMN provider_session_id TO claude_session_id;
+ALTER TABLE sessions RENAME CONSTRAINT sessions_runner_id_provider_session_id_key TO sessions_runner_id_claude_session_id_key;
+ALTER TABLE sessions RENAME COLUMN provider_session_id TO claude_session_id;

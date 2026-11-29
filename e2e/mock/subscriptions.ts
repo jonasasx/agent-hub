@@ -16,6 +16,8 @@ export interface MockSub {
   limitResetsAt: string | null;
   limitKind: string | null;
   tokenRejected: boolean;
+  /** Whose subscription it is; the hub always sends it (provider-parity). */
+  provider: string;
 }
 
 export const subId = (n: number) => `00000000-0000-4000-a000-${String(n).padStart(12, '0')}`;
@@ -41,6 +43,7 @@ export class MockSubscriptions {
       limitResetsAt: null,
       limitKind: null,
       tokenRejected: false,
+      provider: 'claude',
       ...over,
     };
     this.list.push(s);
@@ -61,12 +64,23 @@ export class MockSubscriptions {
     return a.some(s => s.id === this.lastChoiceId) ? this.lastChoiceId : (a[0]?.id ?? null);
   }
 
+  /** The first active subscription of a provider (the last choice counts for the provider it belongs to). */
+  defaultOf(provider: string): string | null {
+    const a = this.active().filter(s => s.provider === provider);
+    return a.some(s => s.id === this.lastChoiceId) ? this.lastChoiceId : (a[0]?.id ?? null);
+  }
+
   response(): Json {
     return {
       enabled: this.enabled,
       subscriptions: [...this.active(), ...this.list.filter(s => s.retired)].map(s => this.view(s)),
       lastChoiceId: this.lastChoiceId,
       defaultId: this.defaultId(),
+      // the hub sends the same two values per provider and says per provider whether the connectors hint applies
+      byProvider: {
+        claude: { lastChoiceId: this.lastChoiceId, defaultId: this.defaultOf('claude'), connectorsHint: this.connectorsHint },
+        codex: { lastChoiceId: null, defaultId: this.defaultOf('codex'), connectorsHint: false },
+      },
       connectorsHint: this.connectorsHint,
     };
   }

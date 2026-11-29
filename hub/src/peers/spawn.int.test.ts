@@ -59,7 +59,7 @@ describe('hub subagents (integration)', () => {
   }
 
   const row = async (id: string) => (await t.tdb.pool.query(`SELECT * FROM sessions WHERE id = $1`, [id])).rows[0] as Record<string, unknown>;
-  const sidOf = async (id: string) => (await row(id)).claude_session_id as string;
+  const sidOf = async (id: string) => (await row(id)).provider_session_id as string;
   const result = (runner: string, sid: string, extra: Record<string, unknown> = {}) =>
     agents.get(runner)!.ws.send(JSON.stringify(envelope('session.result', { sessionId: sid, subtype: 'success', isError: false, durationMs: 1, costUsd: 0, ...extra })));
 
@@ -142,7 +142,7 @@ describe('hub subagents (integration)', () => {
     const s = await row(res.sessionId);
     expect(s).toMatchObject({ runner_id: 'x1', cwd: VAULT, provider: 'claude', model: 'haiku', permission_mode: 'acceptEdits', spawned_by: P.id, report_to_session_id: P.id });
     expect(s.report_since).not.toBeNull();
-    const start = await waitFor(() => got.find(c => c.type === 'session.start' && c.payload.sessionId === s.claude_session_id));
+    const start = await waitFor(() => got.find(c => c.type === 'session.start' && c.payload.sessionId === s.provider_session_id));
     const env = parsePeerMessage(start.payload.prompt as string);
     expect(env).toMatchObject({ envelope: { from: P.id, kind: 'spawn', parent: true }, text: 'Проверь README и перечисли разделы' });
     const j = (await t.tdb.pool.query(`SELECT kind, result, text FROM peer_messages WHERE from_session_id = $1 AND to_session_id = $2`, [P.id, res.sessionId])).rows;
@@ -159,7 +159,7 @@ describe('hub subagents (integration)', () => {
     expect(res).toMatchObject({ machine: 'VM', provider: 'codex', cwd: '/home/ubuntu/agent-hub', model: 'gpt-6.1-sol', title: 'Зависимости' });
     const s = await row(res.sessionId);
     expect(s).toMatchObject({ runner_id: 'vm', provider: 'codex', spawned_by: R.id, cwd: '/home/ubuntu/agent-hub' });
-    const start = await waitFor(() => got.find(c => c.runner === 'vm' && c.type === 'session.start' && c.payload.sessionId === s.claude_session_id));
+    const start = await waitFor(() => got.find(c => c.runner === 'vm' && c.type === 'session.start' && c.payload.sessionId === s.provider_session_id));
     expect(start.payload).toMatchObject({ provider: 'codex', cwd: '/home/ubuntu/agent-hub' });
   });
 
@@ -312,7 +312,7 @@ describe('hub subagents (integration)', () => {
     const q = (text: string, values: unknown[]) => t.tdb.pool.query(text, values);
     const file = (
       await q(
-        `INSERT INTO transcript_files (user_id, session_id, runner_id, claude_session_id, rel_key, rel_path, kind) SELECT user_id, id, runner_id, claude_session_id, 'p/d.jsonl', 'p/d.jsonl', 'main' FROM sessions WHERE id = $1 RETURNING id`,
+        `INSERT INTO transcript_files (user_id, session_id, runner_id, provider_session_id, rel_key, rel_path, kind) SELECT user_id, id, runner_id, provider_session_id, 'p/d.jsonl', 'p/d.jsonl', 'main' FROM sessions WHERE id = $1 RETURNING id`,
         [d.id],
       )
     ).rows[0].id;

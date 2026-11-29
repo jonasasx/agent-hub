@@ -3,7 +3,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { SessionView, SubscriptionUsageResponse, SubscriptionView, SubscriptionsResponse } from '@agent-hub/shared';
-import { PUBLIC_URL, agentSend, autoReply, connectFakeAgent, connectUi, startTestHub, waitFor, type FakeAgent, type TestHub } from '../test/harness.js';
+import { MACHINE_SUBSCRIPTION_PROVIDER } from '@agent-hub/shared';
+import { PUBLIC_URL, agentSend, autoReply, connectFakeAgent, connectUi, setUtilityChoice, startTestHub, waitFor, type FakeAgent, type TestHub } from '../test/harness.js';
 import * as F from '../test/transcriptFixtures.js';
 
 const VAULT = 'C:\\Users\\alice\\vault';
@@ -97,7 +98,11 @@ describe('subscriptions (integration)', () => {
   const waitStatus = (id: string, status: string) => waitFor(async () => (await getS(id)).status === status);
 
   function agent(runner: string, token: string, protocol: string) {
-    const a = connectFakeAgent(t.wsBase, token, { protocol, ...(runner === 'vm' ? { homeDir: '/home/ubuntu', os: 'Ubuntu', vaultRoot: '/home/ubuntu/vault' } : {}) });
+    const a = connectFakeAgent(t.wsBase, token, {
+      protocol,
+      claude: { login: 'ok', version: '2.1.310' },
+      ...(runner === 'vm' ? { homeDir: '/home/ubuntu', os: 'Ubuntu', vaultRoot: '/home/ubuntu/vault' } : {}),
+    });
     a.ws.on('message', d => {
       const m = JSON.parse(d.toString()) as Cmd;
       if (m.id) got.push({ ...m, runner });
@@ -127,6 +132,7 @@ describe('subscriptions (integration)', () => {
     const vmToken = await t.addRunner('vm', 'ВМ');
     await t.addRunner('x1', 'X1');
     cookie = await t.login();
+    await setUtilityChoice(t);
     userId = ((await api('GET', '/api/me')).json() as { user: { id: string } }).user.id;
     hp = agent('hp', hpToken, '1.4');
     vm = agent('vm', vmToken, '1.3');
@@ -192,22 +198,22 @@ describe('subscriptions (integration)', () => {
 
   it('4.4 the default subscription: no choice → the first active; the last choice retired → the first active; a retired name may be reused', async () => {
     const subs = t.hub.sessions.subscriptions!;
-    expect((await subs.defaultFor(userId))!.id).toBe(A.view.id);
+    expect((await subs.defaultFor(userId, MACHINE_SUBSCRIPTION_PROVIDER))!.id).toBe(A.view.id);
     const tmp = await add('Временная');
     await subs.setLastChoice(userId, tmp.view.id);
-    expect((await subs.defaultFor(userId))!.id).toBe(tmp.view.id);
+    expect((await subs.defaultFor(userId, MACHINE_SUBSCRIPTION_PROVIDER))!.id).toBe(tmp.view.id);
     expect((await api('PATCH', `/api/subscriptions/${tmp.view.id}`, { retired: true })).json()).toMatchObject({ retired: true });
-    expect((await subs.defaultFor(userId))!.id).toBe(A.view.id);
+    expect((await subs.defaultFor(userId, MACHINE_SUBSCRIPTION_PROVIDER))!.id).toBe(A.view.id);
     expect((await list()).defaultId).toBe(A.view.id);
     // a retired subscription keeps its name; a new active one may take it
     const again = await add('Временная');
     expect((await api('PATCH', `/api/subscriptions/${tmp.view.id}`, { retired: false })).statusCode).toBe(409);
     await api('PATCH', `/api/subscriptions/${again.view.id}`, { retired: true });
     // agent 1.3 → no subscription; agent 1.4 → the default one, decrypted
-    expect(await subs.credFor(userId, { protocol_version: '1.3' })).toBeNull();
-    expect(await subs.credFor(userId, { protocol_version: '1.4' })).toMatchObject({ id: A.view.id, name: 'Max личная', token: A.token });
-    expect(await subs.credFor(userId, { protocol_version: '1.4' }, null)).toBeNull();
-    await t.tdb.pool.query(`UPDATE users SET last_subscription_id = NULL WHERE id = $1`, [userId]);
+    expect(await subs.credFor(userId, { protocol_version: '1.3' }, undefined, MACHINE_SUBSCRIPTION_PROVIDER)).toBeNull();
+    expect(await subs.credFor(userId, { protocol_version: '1.4' }, undefined, MACHINE_SUBSCRIPTION_PROVIDER)).toMatchObject({ id: A.view.id, name: 'Max личная', token: A.token });
+    expect(await subs.credFor(userId, { protocol_version: '1.4' }, null, MACHINE_SUBSCRIPTION_PROVIDER)).toBeNull();
+    await t.tdb.pool.query(`DELETE FROM user_last_subscription WHERE user_id = $1`, [userId]);
   });
 
   it('5.2 start under the chosen subscription: the decrypted token in session.start, the last choice, the head of the tab', async () => {
@@ -396,7 +402,7 @@ describe('subscriptions (integration)', () => {
     expect((await getS(s.id)).subscription).toEqual({ id: B.view.id, name: 'Pro рабочая' });
     const off = (
       await t.tdb.pool.query(
-        `INSERT INTO sessions (user_id, runner_id, claude_session_id, cwd, source, status, is_hub_managed) VALUES ($1, 'x1', gen_random_uuid(), 'C:\\w', 'hub', 'sleeping', true) RETURNING id`,
+        `INSERT INTO sessions (user_id, runner_id, provider_session_id, cwd, source, status, is_hub_managed) VALUES ($1, 'x1', gen_random_uuid(), 'C:\\w', 'hub', 'sleeping', true) RETURNING id`,
         [userId],
       )
     ).rows[0].id as string;
@@ -410,7 +416,10 @@ describe('subscriptions (integration)', () => {
 
   it('5.4 three kinds of failure give their notes and marks; alternatives — active, without a limit and a rejected token', async () => {
     C = await add('Team');
-    await t.tdb.pool.query(`UPDATE users SET last_subscription_id = $1 WHERE id = $2`, [A.view.id, userId]);
+    await t.tdb.pool.query(
+      `INSERT INTO user_last_subscription (user_id, provider, subscription_id) VALUES ($2, 'claude', $1) ON CONFLICT (user_id, provider) DO UPDATE SET subscription_id = excluded.subscription_id`,
+      [A.view.id, userId],
+    );
     const resetsAt = Date.now() + 3 * 3600_000;
     // limit of A: C has a rejected token, so the only alternative is B
     await t.tdb.pool.query(`UPDATE subscriptions SET token_rejected_at = now() WHERE id = $1`, [C.view.id]);
@@ -455,7 +464,10 @@ describe('subscriptions (integration)', () => {
   it('5.5 auto switch on three subscriptions: A → B → C with the message repeated, no third switch, the last choice unchanged', async () => {
     for (const x of [A, B, C]) await api('PATCH', `/api/subscriptions/${x.view.id}`, { autoSwitch: true });
     await api('PUT', '/api/subscriptions/order', { ids: [A.view.id, B.view.id, C.view.id] });
-    await t.tdb.pool.query(`UPDATE users SET last_subscription_id = $1 WHERE id = $2`, [A.view.id, userId]);
+    await t.tdb.pool.query(
+      `INSERT INTO user_last_subscription (user_id, provider, subscription_id) VALUES ($2, 'claude', $1) ON CONFLICT (user_id, provider) DO UPDATE SET subscription_id = excluded.subscription_id`,
+      [A.view.id, userId],
+    );
     const prompt = `долгая задача ${randomUUID()}`;
     const s = await created({ prompt });
     const limit = (sub: string) => result(s.id, { isError: true, failure: { kind: 'subscription_limit', resetsAt: Date.now() + 3600_000 }, errorText: sub });
@@ -511,14 +523,14 @@ describe('subscriptions (integration)', () => {
     // a session the hub never got a message for (started outside the hub, resumed by «Продолжить»)
     const ext = (
       await t.tdb.pool.query(
-        `INSERT INTO sessions (user_id, runner_id, claude_session_id, cwd, source, status, is_hub_managed, subscription_id, process_alive) VALUES ($1, 'hp', gen_random_uuid(), $2, 'hub', 'waiting', true, $3, true) RETURNING id, claude_session_id`,
+        `INSERT INTO sessions (user_id, runner_id, provider_session_id, cwd, source, status, is_hub_managed, subscription_id, process_alive) VALUES ($1, 'hp', gen_random_uuid(), $2, 'hub', 'waiting', true, $3, true) RETURNING id, provider_session_id`,
         [userId, VAULT, A.view.id],
       )
-    ).rows[0] as { id: string; claude_session_id: string };
-    agentSend(hp, 'session.result', { sessionId: ext.claude_session_id, subtype: 'success', isError: true, durationMs: 1, costUsd: 0, failure: { kind: 'subscription_limit' } });
+    ).rows[0] as { id: string; provider_session_id: string };
+    agentSend(hp, 'session.result', { sessionId: ext.provider_session_id, subtype: 'success', isError: true, durationMs: 1, costUsd: 0, failure: { kind: 'subscription_limit' } });
     await waitFor(async () => (await notes(ext.id)).some(n => n.kind === 'subscription_limit'));
-    expect(cmds('session.resume', ext.claude_session_id)).toEqual([]);
-    expect(cmds('session.stop', ext.claude_session_id)).toEqual([]);
+    expect(cmds('session.resume', ext.provider_session_id)).toEqual([]);
+    expect(cmds('session.stop', ext.provider_session_id)).toEqual([]);
     for (const x of [A, B, C]) await api('PATCH', `/api/subscriptions/${x.view.id}`, { autoSwitch: false });
   });
 
@@ -552,7 +564,10 @@ describe('subscriptions (integration)', () => {
   });
 
   it('5.2 handoff.generate runs under the default subscription of a 1.4 agent', async () => {
-    await t.tdb.pool.query(`UPDATE users SET last_subscription_id = $1 WHERE id = $2`, [B.view.id, userId]);
+    await t.tdb.pool.query(
+      `INSERT INTO user_last_subscription (user_id, provider, subscription_id) VALUES ($2, 'claude', $1) ON CONFLICT (user_id, provider) DO UPDATE SET subscription_id = excluded.subscription_id`,
+      [B.view.id, userId],
+    );
     await t.tdb.pool.query(`UPDATE runners SET is_utility = (id = 'hp')`);
     const sid = randomUUID();
     const rel = `C--Users-alice-vault/${sid}.jsonl`;
@@ -569,7 +584,7 @@ describe('subscriptions (integration)', () => {
       endByte: 200,
     });
     await waitFor(() => acks.length > n, 20_000);
-    const src = (await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE claude_session_id = $1`, [sid])).rows[0]!.id;
+    const src = (await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE provider_session_id = $1`, [sid])).rows[0]!.id;
     const mark = got.length;
     expect((await api('POST', `/api/sessions/${src}/handoff-drafts`)).statusCode).toBe(202);
     await t.hub.handoff.flush();
@@ -594,7 +609,7 @@ describe('subscriptions (integration)', () => {
       endByte: 200,
     });
     await waitFor(() => acks.length > n, 20_000);
-    return (await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE claude_session_id = $1`, [sid])).rows[0]!.id;
+    return (await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE provider_session_id = $1`, [sid])).rows[0]!.id;
   };
   const draft = async (src: string, body?: Record<string, unknown>) => {
     const mark = got.length;
@@ -619,7 +634,10 @@ describe('subscriptions (integration)', () => {
   it('QA B1 handoff: a limited default is skipped for the first usable one; the form choice is used as is; a limit or a rejected token says why and marks the subscription', async () => {
     await t.tdb.pool.query(`UPDATE subscriptions SET token_rejected_at = NULL, limit_resets_at = NULL, limit_kind = NULL WHERE user_id = $1`, [userId]);
     await api('PUT', '/api/subscriptions/order', { ids: [A.view.id, B.view.id, C.view.id] });
-    await t.tdb.pool.query(`UPDATE users SET last_subscription_id = $1 WHERE id = $2`, [B.view.id, userId]);
+    await t.tdb.pool.query(
+      `INSERT INTO user_last_subscription (user_id, provider, subscription_id) VALUES ($2, 'claude', $1) ON CONFLICT (user_id, provider) DO UPDATE SET subscription_id = excluded.subscription_id`,
+      [B.view.id, userId],
+    );
     await t.tdb.pool.query(`UPDATE runners SET is_utility = (id = 'hp')`);
     const src = await handoffSource();
     // the default B has an active limit: the first usable one by position (A)
@@ -627,12 +645,11 @@ describe('subscriptions (integration)', () => {
     let d = await draft(src);
     expect(d.row).toMatchObject({ status: 'ready', text: 'черновик' });
     expect(d.gen).toEqual([A.view.id]);
-    // the form's choice: that one, even with a limit
+    // the subscription of the form belongs to the new session, not to the generation: the draft keeps to the rule of the utility provider
     d = await draft(src, { subscriptionId: B.view.id });
-    expect(d.gen).toEqual([B.view.id]);
-    // the form's «вход машины»: no subscription
+    expect(d.gen).toEqual([A.view.id]);
     d = await draft(src, { subscriptionId: null });
-    expect(d.gen).toEqual([undefined]);
+    expect(d.gen).toEqual([A.view.id]);
 
     // a limit the agent reports: the text with the reset, the mark on the subscription
     await t.tdb.pool.query(`UPDATE subscriptions SET limit_resets_at = NULL WHERE user_id = $1`, [userId]);
@@ -641,8 +658,8 @@ describe('subscriptions (integration)', () => {
     d = await draft(src);
     expect(d.gen).toEqual([B.view.id]);
     expect(d.row.status).toBe('error');
-    expect(d.row.error).toMatch(/^Could not generate the prompt: the limit of subscription Pro рабочая is reached until \d\d:\d\d: pick another subscription and retry$/);
-    expect(d.row.errorI18n).toMatchObject({ key: 'hub.handoff.limitSubUntil', params: { name: 'Pro рабочая' } });
+    expect(d.row.error).toBe('The service model Claude is unavailable: its subscription limit is reached');
+    expect(d.row.errorI18n).toMatchObject({ key: 'hub.utility.unavailableLimit', params: { provider: 'Claude' } });
     expect((await list()).subscriptions.find(x => x.id === B.view.id)).toMatchObject({ limitResetsAt: new Date(resetsAt).toISOString(), limitKind: 'five_hour' });
     // the next draft without a choice goes under A (B is limited now)
     d = await draft(src);
@@ -650,10 +667,12 @@ describe('subscriptions (integration)', () => {
 
     // a rejected token: the text and the mark
     handoffFails.push({ kind: 'auth_rejected', message: 'Failed to authenticate. API Error: 401' });
-    d = await draft(src, { subscriptionId: C.view.id });
-    expect(d.row.error).toBe('Could not generate the prompt: the token of subscription Team was rejected: replace the token');
-    expect(d.row.errorI18n).toEqual({ key: 'hub.handoff.tokenRejectedSub', params: { name: 'Team' } });
-    expect((await list()).subscriptions.find(x => x.id === C.view.id)!.tokenRejected).toBe(true);
+    // B still has the limit of the previous step: the first usable subscription is A
+    d = await draft(src);
+    expect(d.gen).toEqual([A.view.id]);
+    expect(d.row.error).toBe('The service model Claude is unavailable: its sign-in was rejected');
+    expect(d.row.errorI18n).toEqual({ key: 'hub.utility.unavailableLoginRejected', params: { provider: 'Claude' } });
+    expect((await list()).subscriptions.find(x => x.id === A.view.id)!.tokenRejected).toBe(true);
     await t.tdb.pool.query(`UPDATE subscriptions SET token_rejected_at = NULL, limit_resets_at = NULL, limit_kind = NULL WHERE user_id = $1`, [userId]);
   });
 
@@ -699,7 +718,10 @@ describe('subscriptions (integration)', () => {
 
   it('QA B2 a waiting process with a replaced token restarts with the new one before the next message; a success of an older process clears no mark', async () => {
     const E = (await list()).subscriptions.find(x => x.name === 'Мусорная')!;
-    await t.tdb.pool.query(`UPDATE users SET last_subscription_id = $1 WHERE id = $2`, [E.id, userId]);
+    await t.tdb.pool.query(
+      `INSERT INTO user_last_subscription (user_id, provider, subscription_id) VALUES ($2, 'claude', $1) ON CONFLICT (user_id, provider) DO UPDATE SET subscription_id = excluded.subscription_id`,
+      [E.id, userId],
+    );
     const s = await created({ subscriptionId: E.id });
     result(s.id);
     await waitStatus(s.id, 'waiting');
@@ -839,7 +861,7 @@ describe('subscriptions (integration)', () => {
     expect((lastCmd('session.resume', s.id)!.subscription as { id: string }).id).toBe(def);
     const off = (
       await t.tdb.pool.query(
-        `INSERT INTO sessions (user_id, runner_id, claude_session_id, cwd, source, status, is_hub_managed) VALUES ($1, 'x1', gen_random_uuid(), 'C:\\w', 'hub', 'sleeping', true) RETURNING id`,
+        `INSERT INTO sessions (user_id, runner_id, provider_session_id, cwd, source, status, is_hub_managed) VALUES ($1, 'x1', gen_random_uuid(), 'C:\\w', 'hub', 'sleeping', true) RETURNING id`,
         [userId],
       )
     ).rows[0].id as string;
@@ -883,7 +905,8 @@ describe('subscriptions without SUBSCRIPTION_TOKEN_KEY', () => {
       subscriptions: [],
       lastChoiceId: null,
       defaultId: null,
-      byProvider: { claude: { lastChoiceId: null, defaultId: null }, codex: { lastChoiceId: null, defaultId: null } },
+      // the hint is the provider's own: a subscription replaces the account of the machine, which only a machine-login provider has
+      byProvider: { claude: { lastChoiceId: null, defaultId: null, connectorsHint: true }, codex: { lastChoiceId: null, defaultId: null, connectorsHint: false } },
       connectorsHint: true,
     });
     const r = await api('POST', '/api/subscriptions', { name: 'X', token: tok('zzzz') });

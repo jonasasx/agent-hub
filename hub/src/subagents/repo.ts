@@ -551,11 +551,11 @@ const n = (v: string | null) => (v === null ? null : Number(v));
  * meta.json of a session the hub does not know yet waits in pending_agent_meta (QA subagents: the agent re-sends meta
  * only for 24 h, so a meta that came before the session's first chunk was lost for history).
  */
-export async function holdAgentMeta(db: Db, runnerId: string, claudeSessionId: string, agentId: string, meta: Record<string, unknown>): Promise<void> {
+export async function holdAgentMeta(db: Db, runnerId: string, providerSessionId: string, agentId: string, meta: Record<string, unknown>): Promise<void> {
   await db
     .insertInto('pending_agent_meta')
-    .values({ runner_id: runnerId, claude_session_id: claudeSessionId, agent_id: agentId, meta: JSON.stringify(meta) })
-    .onConflict(oc => oc.columns(['runner_id', 'claude_session_id', 'agent_id']).doUpdateSet({ meta: JSON.stringify(meta), received_at: sql`now()` }))
+    .values({ runner_id: runnerId, provider_session_id: providerSessionId, agent_id: agentId, meta: JSON.stringify(meta) })
+    .onConflict(oc => oc.columns(['runner_id', 'provider_session_id', 'agent_id']).doUpdateSet({ meta: JSON.stringify(meta), received_at: sql`now()` }))
     .execute();
 }
 
@@ -575,9 +575,9 @@ export async function expireHeldMeta(db: Db, now = new Date()): Promise<number> 
  * Applies the meta.json of a session that waited for it and the meta already stored on its rows (backfill: the rows'
  * type, description and parent are recomputed by the meta rule after a rescan). Returns the changed row ids.
  */
-export async function applyHeldMeta(tx: Tx, o: { userId: string; sessionId: string; runnerId: string; claudeSessionId: string }): Promise<Set<string>> {
+export async function applyHeldMeta(tx: Tx, o: { userId: string; sessionId: string; runnerId: string; providerSessionId: string }): Promise<Set<string>> {
   const changed = new Set<string>();
-  const held = await tx.deleteFrom('pending_agent_meta').where('runner_id', '=', o.runnerId).where('claude_session_id', '=', o.claudeSessionId).returning(['agent_id', 'meta']).execute();
+  const held = await tx.deleteFrom('pending_agent_meta').where('runner_id', '=', o.runnerId).where('provider_session_id', '=', o.providerSessionId).returning(['agent_id', 'meta']).execute();
   const stored = await tx.selectFrom('subagent_runs').select(['agent_id', 'meta']).where('session_id', '=', o.sessionId).where('agent_id', 'is not', null).where('meta', 'is not', null).execute();
   const seen = new Set<string>();
   for (const m of [...held, ...stored]) {

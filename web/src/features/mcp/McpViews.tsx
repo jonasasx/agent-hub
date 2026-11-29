@@ -23,8 +23,8 @@ import { clockLabel, runnerIndex } from '../sessions/status';
 import { useDialog, useNow } from '../ui/a11y';
 import { anchorBelow, shownRect, useScrimAnchor } from '../ui/anchor';
 import { openSettings } from '../settings/Settings';
+import { requestMcpRestart } from '../chat/restart';
 import { closeMcpPanel, loadMcp, logoutServer, mcpAction, openMcpPanel, refreshMcp, startMcpAuth, submitMcpCallback } from './actions';
-import { McpRegistry } from './McpRegistry';
 import { mcpGatewayMessage } from './mcpErrors';
 import { SessionLink } from '../chat/Markdown';
 import {
@@ -51,9 +51,8 @@ import {
   snapshotLine,
 } from './mcpModel';
 
-/** The widths of `.sub-list.mcp-panel` and `.sub-list.mcp-registry` in app.css, for keeping the popover in the window. */
+/** The width of `.sub-list.mcp-panel` in app.css, for keeping the popover in the window. */
 const PANEL_W = 420;
-const REGISTRY_W = 760;
 
 const PLUG = (
   <svg className="mcp-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
@@ -163,17 +162,13 @@ export function McpPanel({ s, onClose, paneMark }: { s: SessionView; onClose: ()
   const titleId = useId();
   const [err, setErr] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [registryOpen, setRegistryOpen] = useState(false);
-  const [focusServerId, setFocusServerId] = useState<string | undefined>(undefined);
+  // mcp-ui-redesign: the registry is the page «MCP» of «Настройки»; the panel closes and the page opens on the server
   const openRegistry = (serverId?: string) => {
-    setFocusServerId(serverId);
-    setRegistryOpen(true);
+    onClose();
+    openSettings('mcp', { server: serverId });
   };
   const anchor = useScrimAnchor(!phone, () => mcpPlace(paneMark, PANEL_W));
-  const registryAnchor = useScrimAnchor(!phone && registryOpen, () => mcpPlace(paneMark, REGISTRY_W));
-  useDialog(ref, () => {
-    if (!registryOpen) onClose();
-  });
+  useDialog(ref, onClose);
   useNow(60_000);
   useEffect(() => {
     void loadMcp(s.id);
@@ -197,7 +192,7 @@ export function McpPanel({ s, onClose, paneMark }: { s: SessionView; onClose: ()
   const canRefresh = !!view && view.live && !outdated && view.reason !== 'not_hub_managed';
   return createPortal(
     <>
-      <div className={`scrim${phone ? ' sheet-scrim' : ' sub-scrim'}`} style={{ ...anchor, ...(registryOpen ? { display: 'none' } : {}) }} onMouseDown={e => e.target === e.currentTarget && onClose()}>
+      <div className={`scrim${phone ? ' sheet-scrim' : ' sub-scrim'}`} style={anchor} onMouseDown={e => e.target === e.currentTarget && onClose()}>
         <div className={`sub-list mcp-panel${phone ? ' sheet' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} ref={ref}>
           <div className="sub-head mcp-head">
             <div className="mcp-head-t">
@@ -210,7 +205,7 @@ export function McpPanel({ s, onClose, paneMark }: { s: SessionView; onClose: ()
               </button>
             )}
             <button type="button" className="btn ghost" onClick={() => openRegistry()}>
-              {t('mcp.panel.registry')}
+              {t('mcp.page.allServers')}
             </button>
             <button type="button" className="icon-btn" aria-label={t('mcp.panel.close')} ref={closeRef} onClick={onClose}>
               ×
@@ -261,6 +256,11 @@ export function McpPanel({ s, onClose, paneMark }: { s: SessionView; onClose: ()
               {err}
             </p>
           )}
+          {view?.actionMode === 'restart' && view.available && (
+            <p className="mcp-note info" role="note">
+              {t('mcp.restart.hint')}
+            </p>
+          )}
           {view && (
             <ul className="mcp-rows" aria-label={t('mcp.panel.serversLabel')}>
               {problemsFirst(view.servers).map(srv => (
@@ -271,7 +271,6 @@ export function McpPanel({ s, onClose, paneMark }: { s: SessionView; onClose: ()
           )}
         </div>
       </div>
-      {registryOpen && <McpRegistry sessionId={s.id} focusServerId={focusServerId} anchor={registryAnchor} onClose={() => setRegistryOpen(false)} />}
     </>,
     document.body,
   );
@@ -344,8 +343,12 @@ function McpServerRow({
   const run = (b: RowButton) => {
     if (b === 'logout') return setConfirming(true);
     if (b === 'signin' || b === 'resignin') return void act(() => startMcpAuth(s.id, srv.name));
-    void act(() => mcpAction(s.id, srv.name, b === 'reconnect' ? 'reconnect' : acts.toggle));
+    const action = b === 'reconnect' ? 'reconnect' : acts.toggle;
+    // provider-unification 7.3: the provider cannot do it in a running process, the hub restarts the session: asked first
+    if (view.actionMode === 'restart') return requestMcpRestart(s, srv.name, action);
+    void act(() => mcpAction(s.id, srv.name, action));
   };
+  const restartTitle = view.actionMode === 'restart' ? t('mcp.row.restartTitle') : undefined;
   // UI review H2: while an action is on the way the previous error is history, not an alarm
   const lastError = !err && srv.lastError ? hubText(srv.lastError, srv.lastErrorI18n) : null;
   // Причина ошибки сервера реестра в панели сессии: the gateway's reason leads, Claude Code's text goes to «Подробности»
@@ -433,7 +436,7 @@ function McpServerRow({
         <div className="mcp-actions">
           {srv.gateway && <ConfigureButton serverId={srv.gateway.serverId} onConfigure={onConfigure} />}
           {layout.visible.map(b => (
-            <button key={b} type="button" className={classOf(b)} disabled={acts.locked} onClick={() => run(b)}>
+            <button key={b} type="button" className={classOf(b)} disabled={acts.locked} title={b === 'reconnect' || b === 'toggle' ? restartTitle : undefined} onClick={() => run(b)}>
               {label(b)}
             </button>
           ))}

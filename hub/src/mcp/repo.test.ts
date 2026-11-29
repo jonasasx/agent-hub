@@ -114,7 +114,7 @@ describe('MCP snapshots in Postgres', { timeout: 60_000 }, () => {
     t = await createTestDb();
     const uid = (await t.pool.query(`INSERT INTO users (email) VALUES ('r@x.y') RETURNING id`)).rows[0].id as string;
     await t.pool.query(`INSERT INTO runners (id, user_id, name) VALUES ('hp', $1, 'HP')`, [uid]);
-    sid = (await t.pool.query(`INSERT INTO sessions (user_id, runner_id, claude_session_id, source, status) VALUES ($1, 'hp', $2, 'hub', 'waiting') RETURNING id`, [uid, randomUUID()])).rows[0]
+    sid = (await t.pool.query(`INSERT INTO sessions (user_id, runner_id, provider_session_id, source, status) VALUES ($1, 'hp', $2, 'hub', 'waiting') RETURNING id`, [uid, randomUUID()])).rows[0]
       .id as string;
   });
   afterAll(async () => t.drop());

@@ -16,6 +16,8 @@ import { sql } from 'kysely';
 import type {
   AgentMessage,
   Attachment,
+  BackgroundSessionRequest,
+  BackgroundSessionResponse,
   EffortLevel,
   HubEvent,
   HubMessage,
@@ -32,11 +34,14 @@ import type {
   ProjectCatalogEntry,
 } from '@agent-hub/shared';
 import {
+  DEVICE_SUBSCRIPTION_PROVIDER,
   EFFORT_LEVELS,
-  EFFORT_PROTOCOL,
   IMAGES_PROTOCOL,
+  MACHINE_LOGIN_PROVIDER,
   PROJECT_CATALOG_PROTOCOL,
   MACHINE_NAME_PROTOCOL,
+  agentPredates,
+  agentSupports,
   protocolAtLeast,
   PROVIDER_LABELS,
   UI_PERMISSION_MODES,
@@ -44,7 +49,12 @@ import {
   pathFitsPlatform,
   platformOfHome,
   projectDir,
+  providerDescriptor,
+  providerLaunchBlock,
+  isSubscriptionProvider,
+  providerHas,
   providerLoginStartResultSchema,
+  usesMachineLogin,
   type CopyUnavailableReason,
   type DeviceLoginProvider,
   type Provider,
@@ -56,9 +66,11 @@ import type { HubBus } from '../bus.js';
 import { CommandError, type AgentConnection, type AgentGateway } from '../runners/agentGateway.js';
 import type { UiGateway } from '../ui/uiGateway.js';
 import { getRunner, type RunnerRow } from '../runners/repo.js';
+import { listDisabledServers } from '../mcp/repo.js';
+import { runnerCapabilities, runnerProvider, runnerProviders, type ProviderSource } from '../runners/providerRegistry.js';
 import {
   addNote,
-  findSessionByClaudeId,
+  findSessionByProviderSessionId,
   getSession,
   noteEvent,
   permissionEvent,
@@ -78,8 +90,9 @@ import { Replication, stripNul } from '../replication/ingest.js';
 import { RawGapError } from '../replication/raw.js';
 import { BlobLinks, ImageError, storeImage } from '../storage/images.js';
 import type { ObjectStore } from '../storage/objectStore.js';
+import { subscriptionAdapter, wireSubscription, type WireSubscription } from '../subscriptions/adapters.js';
 import type { SubscriptionCredFull, SubscriptionService } from '../subscriptions/service.js';
-import { supportsCodexSubscriptions, supportsSubscriptions, tokenNewer, type SubscriptionMeta } from '../subscriptions/repo.js';
+import { tokenNewer, type SubscriptionMeta } from '../subscriptions/repo.js';
 
 /**
  * An API error with the D10 status and code. A keyed message (change i18n D5) is translated by the error handler into
@@ -93,7 +106,7 @@ export class HttpError extends Error {
     readonly code: string,
     message: string | I18nText = code,
     /** More fields of the error body (copy_unavailable: `reason`). */
-    readonly details?: Record<string, string>,
+    readonly details?: Record<string, unknown>,
   ) {
     super(typeof message === 'string' ? message : render(message));
     if (typeof message !== 'string') this.i18n = message;
@@ -110,6 +123,17 @@ function modelOptionOf(m: { value?: unknown; displayName?: unknown; efforts?: un
   return { value: String(m.value), displayName: String(m.displayName ?? m.value), ...(efforts.length ? { efforts } : {}) };
 }
 
+/**
+ * provider-unification 5.5: the models in the record of `provider` in the registry of an agent of 1.23+ (the same for every provider);
+ * undefined — no registry (an agent below 1.23) or the record lists none: then the older sources apply.
+ */
+function registryModels(r: ProviderSource, provider: Provider): ModelOption[] | undefined {
+  if (!r.provider_registry) return undefined;
+  const models = runnerProvider(r, provider)?.models;
+  // `efforts` stays as reported, an empty list included: [] — the model has no levels, absent — the provider does not say
+  return models?.length ? models.map(m => ({ value: m.value, displayName: m.displayName || m.value, ...(m.efforts ? { efforts: m.efforts } : {}) })) : undefined;
+}
+
 export function assertModeAllowed(runner: Pick<RunnerRow, 'name' | 'runs_as_root'> | undefined, mode: string | undefined): void {
   if (mode === 'bypassPermissions' && runner?.runs_as_root === true) {
     throw new HttpError(422, 'bypass_root', { key: 'hub.sessions.bypassRoot', params: { name: runner.name } });
@@ -117,18 +141,20 @@ export function assertModeAllowed(runner: Pick<RunnerRow, 'name' | 'runs_as_root
 }
 
 /**
- * agent-providers D3: a session of another provider than Claude needs it on the machine, signed in. 422
- * provider_unavailable (no such provider: no CLI, or an agent before 1.10), 422 provider_login_required.
+ * provider-unification D1: a session of a provider with a sign-in of its own needs the provider on the machine, signed in. 422
+ * provider_unavailable (no such provider: no CLI, or an agent that does not know it), 422 provider_login_required. By the kind
+ * of sign-in: `machine-login` — the account of the machine, nothing to check; `endpoint` — the endpoint of the machine must answer;
+ * `device-code` — signed in, or the session runs under a subscription of the registry.
  */
-export function assertProviderReady(runner: Pick<RunnerRow, 'name' | 'providers'>, provider: Provider, underSubscription = false): void {
-  if (provider === 'claude') return;
-  const p = runner.providers?.find(x => x.id === provider);
+export function assertProviderReady(runner: Pick<RunnerRow, 'name'> & ProviderSource, provider: Provider, underSubscription = false): void {
   const label = PROVIDER_LABELS[provider];
-  if (!p) throw new HttpError(422, 'provider_unavailable', { key: 'hub.sessions.providerUnavailable', params: { label, name: runner.name } });
+  // the rule is shared with the web (shared/providers.ts): the form disables a provider by the same answer
+  const block = providerLaunchBlock(provider, runnerProvider(runner, provider), underSubscription);
+  if (block === 'unavailable') throw new HttpError(422, 'provider_unavailable', { key: 'hub.sessions.providerUnavailable', params: { label, name: runner.name } });
+  // qwen-provider D2: an endpoint has no sign-in, «not ok» means the endpoint of the machine does not answer or refuses the key
+  if (block === 'endpoint-down') throw new HttpError(422, 'provider_login_required', { key: 'hub.sessions.endpointDown', params: { label, name: runner.name } });
   // provider-parity: under a subscription of the registry the machine's own sign-in is not needed
-  // qwen-provider D2: Qwen has no sign-in, «not ok» means the endpoint of the machine does not answer or refuses the key
-  if (provider === 'qwen' && p.login !== 'ok') throw new HttpError(422, 'provider_login_required', { key: 'hub.sessions.qwenEndpointDown', params: { label, name: runner.name } });
-  if (!underSubscription && p.login !== 'ok') throw new HttpError(422, 'provider_login_required', { key: 'hub.sessions.providerNoSubscription', params: { label } });
+  if (block === 'login-required') throw new HttpError(422, 'provider_login_required', { key: 'hub.sessions.providerNoSubscription', params: { label } });
 }
 
 /** provider-parity R6: a Codex sign-in for a subscription is forgotten after this time (the agent cancels it after the same). */
@@ -243,7 +269,7 @@ function busyForSwitch(s: Pick<SessionRow, 'status' | 'children_working'>): bool
 /** A message the agent acknowledged (queued to Claude Code) that the transcript has not shown yet. */
 interface UnconfirmedMessage {
   runnerId: string;
-  claudeSessionId: string;
+  providerSessionId: string;
   text: string;
   images: number;
   /** The images of the message, for «Повторить» on the note (D10, M3c). */
@@ -262,8 +288,8 @@ export function transcriptPath(homeDir: string | null, relPath: string): string 
 }
 
 /** Queue key of a session: the agent knows sessions by runner + Claude session id. */
-function sessionKey(runnerId: string, claudeSessionId: string): string {
-  return `${runnerId}:${claudeSessionId}`;
+function sessionKey(runnerId: string, providerSessionId: string): string {
+  return `${runnerId}:${providerSessionId}`;
 }
 
 /** The message in a delivery note: up to 200 characters, plus the number of images. */
@@ -457,16 +483,21 @@ export class SessionService {
   }
 
   /** The subscription of a launch on `runner` (P6): null — the machine login. `id` undefined — the default one. */
-  private async credFor(userId: string, runner: RunnerRow | undefined, id?: string | null, provider: Provider = 'claude'): Promise<SubscriptionCredFull | null> {
-    // qwen-provider D6: Qwen has no subscriptions, the endpoint of the machine is its only credential
-    if (!this.o.subscriptions || !runner || provider === 'qwen') return null;
+  private async credFor(userId: string, runner: RunnerRow | undefined, id: string | null | undefined, provider: Provider): Promise<SubscriptionCredFull | null> {
+    // qwen-provider D6: a provider without the capability has no subscriptions, the endpoint of the machine is its only credential
+    if (!this.o.subscriptions || !runner || !isSubscriptionProvider(provider)) return null;
     return this.o.subscriptions.credFor(userId, runner, id, provider);
   }
 
-  /** The subscription of a command to an agent: Claude exactly as before 1.11, Codex with its provider. */
-  private credPayload(cred: SubscriptionCredFull | null): { subscription: { id: string; token: string; provider?: 'codex' } } | Record<string, never> {
+  /** The subscription of a command to an agent: of the machine-login provider exactly as before 1.11, of the others with their provider. */
+  private credPayload(cred: SubscriptionCredFull | null): { subscription: WireSubscription } | Record<string, never> {
     if (!cred) return {};
-    return { subscription: { id: cred.id, token: cred.token, ...(cred.provider === 'codex' ? { provider: 'codex' as const } : {}) } };
+    return { subscription: wireSubscription(cred) };
+  }
+
+  /** `provider` of a start/resume/fork command: not sent for the machine-login provider, the command stays exactly as before 1.10. */
+  private providerField(provider: Provider): { provider?: Provider } {
+    return usesMachineLogin(provider) ? {} : { provider };
   }
 
   private rememberMessage(sessionId: string, text: string, attachments: Array<{ sha256: string }> | undefined): void {
@@ -476,57 +507,90 @@ export class SessionService {
   }
 
   /**
-   * Models for the dropdown: from the agents' supportedModels(), default list until a session ran. agent-providers:
-   * another provider: the lists of its sessions and of the machines' reports (runners.providers[].models). Only the
-   * user's own machines count (provider-parity R8).
+   * Models for the dropdown of any provider (provider-unification D1): the lists of its sessions in memory, the models its records
+   * on the machines of the user report (`runnerProviders`). Only the user's own machines count (provider-parity R8).
    */
-  async listModels(userId: string, provider: Provider = 'claude'): Promise<ModelOption[]> {
-    const rows = await this.o.db.selectFrom('runners').select(['id', 'providers', 'claude_models']).where('user_id', '=', userId).execute();
+  async listModels(userId: string, provider: Provider): Promise<ModelOption[]> {
+    const rows = await this.o.db
+      .selectFrom('runners')
+      .select(['id', 'providers', 'provider_registry', 'claude_login', 'claude_version', 'protocol_version', 'claude_models'])
+      .where('user_id', '=', userId)
+      .execute();
     const seen = new Map<string, ModelOption>();
     for (const r of rows) {
-      // hub-model-list: the list of this run first, the one stored by the last session start after a hub restart
-      const reported = this.models.get(r.id)?.get(provider) ?? (provider === 'claude' ? (r.claude_models ?? []) : []);
+      // provider-unification 5.5: the record of the provider in the registry of an agent of 1.23+ is the source of its models; else
+      // (hub-model-list) the list of this run first, the one stored by the last session start after a hub restart
+      const reported = registryModels(r, provider) ?? this.models.get(r.id)?.get(provider) ?? (usesMachineLogin(provider) ? (r.claude_models ?? []) : []);
       for (const m of reported) if (!seen.has(m.value)) seen.set(m.value, m);
     }
-    if (provider === 'claude') return seen.size > 0 ? [...seen.values()] : DEFAULT_MODELS;
-    for (const r of rows) for (const p of r.providers ?? []) if (p.id === provider) for (const m of p.models ?? []) if (!seen.has(m.value)) seen.set(m.value, m);
-    return [...seen.values()];
+    for (const r of rows) for (const m of runnerProvider(r, provider)?.models ?? []) if (!seen.has(m.value)) seen.set(m.value, m);
+    return seen.size > 0 ? [...seen.values()] : this.fallbackModels(provider);
   }
 
   /**
-   * session-effort D5: the levels the machine's Claude list names for a model. undefined — the machine has no list or the
-   * model is not in it: then any known level goes. An empty array — the model has no levels.
+   * Agents without a registry (below 1.23) tell the models of the machine-login provider only after its first session started
+   * (claude_models): until then the hub's list. The only list of this kind; other providers have none, their machines report them.
    */
-  private async modelEfforts(runnerId: string, model: string | null): Promise<EffortLevel[] | undefined> {
-    if (!model) return undefined;
-    const row = await this.o.db.selectFrom('runners').select(['claude_models', 'protocol_version']).where('id', '=', runnerId).executeTakeFirst();
-    // an agent below 1.22 reports no levels: its list says nothing about them, the level is kept as pending
-    if (!protocolAtLeast(row?.protocol_version, EFFORT_PROTOCOL)) return undefined;
-    const list: ModelOption[] | null | undefined = this.models.get(runnerId)?.get('claude') ?? row?.claude_models;
-    const found = list?.find(m => m.value === model);
-    return found ? (found.efforts ?? []) : undefined;
-  }
-
-  /** session-effort D5: 400 effort_invalid unless the provider is Claude and the model of the session supports the level. */
-  private async assertEffort(runnerId: string, provider: Provider, model: string | null, effort: EffortLevel): Promise<void> {
-    const allowed = provider === 'claude' ? await this.modelEfforts(runnerId, model) : [];
-    if (allowed && !allowed.includes(effort)) throw new HttpError(400, 'effort_invalid', { key: 'hub.sessions.effortInvalid', params: { effort } });
+  private fallbackModels(provider: Provider): ModelOption[] {
+    return usesMachineLogin(provider) ? DEFAULT_MODELS : [];
   }
 
   /**
-   * The default model of a provider on a machine (agent-providers): Claude: the hub's list; others: the machine's first.
+   * session-effort D5: the levels the machine lists for a model of the provider. null — the provider has no effort on the machine;
+   * undefined — it cannot be told (an agent that predates the capability, no list, the model is not in it): then any known level
+   * goes. An empty array — the model has no levels.
+   */
+  private async effortLevels(runnerId: string, provider: Provider, model: string | null): Promise<EffortLevel[] | null | undefined> {
+    const row = await this.o.db
+      .selectFrom('runners')
+      .select(['providers', 'provider_registry', 'claude_login', 'claude_version', 'protocol_version', 'claude_models'])
+      .where('id', '=', runnerId)
+      .executeTakeFirst();
+    if (!row) return undefined;
+    // an agent below 1.22 reports no levels: its list says nothing about them, the level is kept as pending
+    if (!runnerCapabilities(row, provider).effort) return agentPredates(provider, 'effort', row.protocol_version) ? undefined : null;
+    if (!model) return undefined;
+    const reported = registryModels(row, provider);
+    const list: ModelOption[] | null | undefined = reported ?? this.models.get(runnerId)?.get(provider) ?? (usesMachineLogin(provider) ? row.claude_models : undefined);
+    const found = list?.find(m => m.value === model);
+    if (!found) return undefined;
+    // the registry record says «no levels» with [] and «not known» by leaving `efforts` out; a session's list leaves it out for «none»
+    return reported ? found.efforts : (found.efforts ?? []);
+  }
+
+  /** session-effort D5: 400 effort_invalid unless the provider has effort on the machine and the model of the session supports the level. */
+  private async assertEffort(runnerId: string, provider: Provider, model: string | null, effort: EffortLevel): Promise<void> {
+    const allowed = await this.effortLevels(runnerId, provider, model);
+    if (allowed === null || (allowed && !allowed.includes(effort))) throw new HttpError(400, 'effort_invalid', { key: 'hub.sessions.effortInvalid', params: { effort } });
+  }
+
+  /**
+   * The default model of a provider on a machine (agent-providers): the machine-login provider: the hub's list; others: the machine's first.
    * A machine without its own sign-in reports no models (its sessions run on a subscription of the hub): the first of a
    * signed-in machine's report, not of the lists the sessions left in memory — those depend on which session ran last
    * and may name a model the ChatGPT account rejects (hub-subagents E2E: gpt-6.1-sol).
    */
   async defaultModel(userId: string, runnerId: string, provider: Provider): Promise<string> {
-    if (provider === 'claude') return DEFAULT_MODELS[0]!.value;
     const runner = await this.ownedRunner(userId, runnerId);
-    const own = runner.providers?.find(p => p.id === provider)?.models?.[0]?.value;
-    // qwen-provider D2: the models are those of the endpoint of this very machine, other machines' lists do not apply
-    if (provider === 'qwen' && !own) throw new HttpError(422, 'provider_login_required', { key: 'hub.sessions.qwenEndpointDown', params: { label: PROVIDER_LABELS[provider], name: runner.name } });
-    const rows = own ? [] : await this.o.db.selectFrom('runners').select('providers').where('user_id', '=', userId).orderBy('created_at').execute();
-    const reported = rows.flatMap(r => r.providers ?? []).find(p => p.id === provider && p.login === 'ok' && p.models?.length)?.models?.[0]?.value;
+    if (usesMachineLogin(provider)) {
+      // the hub's own default, unless the machine's list does not have it (an alias the CLI of the machine does not offer)
+      const hubDefault = this.fallbackModels(provider)[0]!.value;
+      const own = registryModels(runner, provider);
+      return own?.length && !own.some(m => m.value === hubDefault) ? own[0]!.value : hubDefault;
+    }
+    const own = runnerProvider(runner, provider)?.models?.[0]?.value;
+    // qwen-provider D2: the models of an endpoint are those of this very machine, other machines' lists do not apply
+    if (providerDescriptor(provider).login === 'endpoint' && !own)
+      throw new HttpError(422, 'provider_login_required', { key: 'hub.sessions.endpointDown', params: { label: PROVIDER_LABELS[provider], name: runner.name } });
+    const rows = own
+      ? []
+      : await this.o.db
+          .selectFrom('runners')
+          .select(['providers', 'provider_registry', 'claude_login', 'claude_version', 'protocol_version'])
+          .where('user_id', '=', userId)
+          .orderBy('created_at')
+          .execute();
+    const reported = rows.flatMap(r => runnerProviders(r)).find(p => p.id === provider && p.login === 'ok' && p.models?.length)?.models?.[0]?.value;
     const first = own ?? reported ?? (await this.listModels(userId, provider))[0]?.value;
     if (!first) throw new HttpError(422, 'provider_login_required', { key: 'hub.sessions.noModels', params: { label: PROVIDER_LABELS[provider] } });
     return first;
@@ -559,17 +623,18 @@ export class SessionService {
     const subs = this.o.subscriptions;
     if (!subs?.enabled) throw new HttpError(503, 'subscriptions_disabled', { key: 'hub.sessions.tokenStorageOff' });
     const { runner, conn } = await this.onlineRunner(userId, b.runnerId);
-    if (!supportsCodexSubscriptions(runner.protocol_version) || !runner.providers?.some(p => p.id === 'codex')) {
+    const provider = DEVICE_SUBSCRIPTION_PROVIDER;
+    if (!agentSupports(provider, 'subscriptions', runner.protocol_version) || !runnerProvider(runner, provider)) {
       throw new HttpError(409, 'agent_outdated', { key: 'hub.sessions.agentNoCodexSub', params: { name: runner.name } });
     }
     if (b.subscriptionId) {
       const s = await subs.ownMeta(userId, b.subscriptionId);
-      if (s.provider !== 'codex') throw new HttpError(422, 'subscription_unavailable', { key: 'hub.sessions.notCodexSub' });
+      if (s.provider !== provider) throw new HttpError(422, 'subscription_unavailable', { key: 'hub.sessions.notCodexSub' });
     } else {
-      await subs.assertNameFree(userId, 'codex', (b.name ?? 'Codex').trim());
+      await subs.assertNameFree(userId, provider, (b.name ?? PROVIDER_LABELS[provider]).trim());
     }
     try {
-      const r = await conn.request('provider.login.start', { provider: 'codex', forSubscription: true }, 90_000);
+      const r = await conn.request('provider.login.start', { provider, forSubscription: true }, 90_000);
       const parsed = providerLoginStartResultSchema.safeParse(r);
       if (!parsed.success) throw new HttpError(502, 'agent_bad_reply', { key: 'hub.sessions.agentNoLoginCode' });
       // provider-parity R5, R6: the pending sign-in survives a hub restart and expires; expired ones go on every start
@@ -623,7 +688,7 @@ export class SessionService {
         await subs.replaceToken(pending.user_id, pending.subscription_id, p.credential);
         return { ok: true, subscriptionId: pending.subscription_id };
       }
-      const v = await subs.createCodex(pending.user_id, pending.name ?? 'Codex', p.credential);
+      const v = await subs.createFromLogin(pending.user_id, pending.name ?? PROVIDER_LABELS[DEVICE_SUBSCRIPTION_PROVIDER], p.credential);
       return { ok: true, subscriptionId: v.id };
     } catch (err) {
       this.o.log.warn({ err: (err as Error).message }, 'codex subscription sign-in could not be stored');
@@ -654,7 +719,7 @@ export class SessionService {
   /** Runs `fn` in the session's queue with the session re-read inside it. */
   private async withSession<T>(userId: string, id: string, fn: (s: SessionRow) => Promise<T>): Promise<T> {
     const first = await this.get(userId, id);
-    return this.queue.run(sessionKey(first.runner_id, first.claude_session_id), async () => fn(await this.get(userId, id)));
+    return this.queue.run(sessionKey(first.runner_id, first.provider_session_id), async () => fn(await this.get(userId, id)));
   }
 
   async get(userId: string, id: string): Promise<SessionRow> {
@@ -712,7 +777,8 @@ export class SessionService {
     fork?: { source: SessionRow },
     spawn?: { parentId: string; task: string; title?: string | undefined },
   ): Promise<SessionView> {
-    const provider: Provider = b.provider ?? 'claude';
+    // a request without a provider is one of a client that predates the field: the machine-login provider, the only place of this reading
+    const provider: Provider = b.provider ?? MACHINE_LOGIN_PROVIDER;
     // hub-subagents D9: a spawned session belongs to the project of its parent, as a fork does
     const parent = spawn ? await getSession(this.o.db, spawn.parentId) : undefined;
     const { runner, conn } = await this.onlineRunner(userId, b.runnerId);
@@ -737,7 +803,7 @@ export class SessionService {
       id,
       user_id: userId,
       runner_id: runner.id,
-      claude_session_id: id,
+      provider_session_id: id,
       cwd,
       provider,
       source: 'hub',
@@ -782,19 +848,29 @@ export class SessionService {
       ...machineNameFor(runner),
       permissionMode: b.permissionMode,
       model: b.model,
-      ...(b.effort && protocolAtLeast(runner.protocol_version, EFFORT_PROTOCOL) ? { effort: b.effort } : {}),
+      ...(b.effort && runnerCapabilities(runner, provider).effort ? { effort: b.effort } : {}),
       prompt: b.prompt,
       promptUuid: randomUUID(),
       ...(attachments.length ? { attachments } : {}),
       ...this.credPayload(cred),
       // a Claude command stays exactly as before 1.10
-      ...(provider !== 'claude' ? { provider } : {}),
+      ...this.providerField(provider),
     });
     if (attachments.length) await this.markUsed(userId, attachments);
     return view;
   }
 
   // ---------- fork (D14, M4b) ----------
+
+  /**
+   * provider-unification 7.3: the MCP servers the hub keeps switched off, for an agent whose provider can switch servers only by a restart
+   * (`mcpActions: 'restart'`). A `live` provider and an empty set send no field.
+   */
+  private async mcpDisabledFor(runner: RunnerRow | null | undefined, provider: Provider, sessionId: string): Promise<{ mcpDisabled?: string[] }> {
+    if (!runner || runnerCapabilities(runner, provider).mcpActions !== 'restart') return {};
+    const names = await listDisabledServers(this.o.db, sessionId);
+    return names.length ? { mcpDisabled: names } : {};
+  }
 
   /** catalog-db-session-context D2: the user's catalogue for an agent ≥1.15, the session's catalogue project marked; undefined for older agents. */
   private async projectCatalogFor(userId: string, runner: RunnerRow | null | undefined, sessionId: string): Promise<ProjectCatalogEntry[] | undefined> {
@@ -862,8 +938,8 @@ export class SessionService {
         await this.upsert(s.id);
         throw new HttpError(409, 'copy_unavailable', { key: 'hub.sessions.copyNoCwd' }, { reason: 'cwd_missing' });
       }
-      // agent-providers D3: a Codex mirror does not restore the Codex thread; the agent checks the mirror itself
-      if (s.provider === 'claude') await this.restoreIfMissing(conn, s, runner);
+      // agent-providers D3: a mirror of another provider does not restore its thread; the agent checks the mirror itself
+      if (usesMachineLogin(s.provider)) await this.restoreIfMissing(conn, s, runner);
       const title = await this.copyTitle(userId, s.title || 'Session');
       try {
         return await this.forkCopyAs(userId, s, runner, conn, cwd, title);
@@ -877,8 +953,7 @@ export class SessionService {
   private async forkCopyAs(userId: string, s: SessionRow, runner: RunnerRow, conn: AgentConnection, cwd: string, title: string): Promise<SessionView> {
     let newSid: string;
     try {
-      const r = (await conn.request('session.fork', { sourceSessionId: s.claude_session_id, cwd, title, ...(s.provider !== 'claude' ? { provider: s.provider } : {}) }, 60_000)) as
-        { newSessionId?: unknown } | undefined;
+      const r = (await conn.request('session.fork', { sourceSessionId: s.provider_session_id, cwd, title, ...this.providerField(s.provider) }, 60_000)) as { newSessionId?: unknown } | undefined;
       if (typeof r?.newSessionId !== 'string' || !/^[0-9a-f-]{36}$/i.test(r.newSessionId)) throw new HttpError(502, 'agent_bad_reply', { key: 'hub.sessions.agentNoCopyId' });
       newSid = r.newSessionId.toLowerCase();
     } catch (err) {
@@ -906,8 +981,8 @@ export class SessionService {
     // The replication of the new .jsonl may have made the row already (an unknown session of the machine).
     const row = await this.o.db
       .insertInto('sessions')
-      .values({ id: newSid, user_id: userId, runner_id: s.runner_id, claude_session_id: newSid, created_at: now, ...values })
-      .onConflict(oc => oc.columns(['runner_id', 'claude_session_id']).doUpdateSet(values))
+      .values({ id: newSid, user_id: userId, runner_id: s.runner_id, provider_session_id: newSid, created_at: now, ...values })
+      .onConflict(oc => oc.columns(['runner_id', 'provider_session_id']).doUpdateSet(values))
       .returning('id')
       .executeTakeFirstOrThrow();
     await this.inheritProject(userId, row.id, s);
@@ -960,7 +1035,8 @@ export class SessionService {
   ): Promise<SessionView> {
     const s = await this.get(userId, id);
     const own = (UI_PERMISSION_MODES as readonly string[]).includes(s.permission_mode) ? (s.permission_mode as UiPermissionMode) : 'default';
-    const provider: Provider = b.provider ?? 'claude';
+    // a request without a provider is one of a client that predates the field: the machine-login provider, the only place of this reading
+    const provider: Provider = b.provider ?? MACHINE_LOGIN_PROVIDER;
     // a session started outside the hub has no model: the hub's default list (Opus first); another provider than the
     // source's: the first model the machine reported for it
     const model = b.model ?? (provider === s.provider ? s.model : null) ?? (await this.defaultModel(userId, b.runnerId, provider));
@@ -968,7 +1044,8 @@ export class SessionService {
     // explicit choice in the form stays and gets 422 bypass_root)
     const inherited = b.permissionMode === undefined ? inheritMode(own, await this.ownedRunner(userId, b.runnerId)) : { mode: b.permissionMode, downgraded: false };
     // session-effort: the level goes with the model it was chosen for, if the new machine's list still has it
-    const inheritsEffort = s.effort && provider === 'claude' && model === s.model && (await this.modelEfforts(b.runnerId, model))?.includes(s.effort as EffortLevel) !== false;
+    const levels = s.effort && model === s.model ? await this.effortLevels(b.runnerId, provider, model) : null;
+    const inheritsEffort = s.effort && levels !== null && levels?.includes(s.effort as EffortLevel) !== false;
     const view = await this.create(
       userId,
       {
@@ -1033,10 +1110,10 @@ export class SessionService {
     if (hasReport) await setReport(report);
     if (s.process_alive && isLiveStatus(s.status)) {
       try {
-        await conn.request('session.send', { sessionId: s.claude_session_id, text: b.text, promptUuid: b.clientUuid, ...(attachments.length ? { attachments } : {}) }, 120_000);
+        await conn.request('session.send', { sessionId: s.provider_session_id, text: b.text, promptUuid: b.clientUuid, ...(attachments.length ? { attachments } : {}) }, 120_000);
         this.rememberMessage(s.id, b.text, b.attachments);
         this.markDelivered(b.clientUuid);
-        this.trackUnconfirmed(s.id, conn.runnerId, s.claude_session_id, b.clientUuid, b.text, attachments);
+        this.trackUnconfirmed(s.id, conn.runnerId, s.provider_session_id, b.clientUuid, b.text, attachments);
         if (attachments.length) await this.markUsed(userId, attachments);
         await this.o.db
           .updateTable('sessions')
@@ -1054,7 +1131,7 @@ export class SessionService {
     }
     // Marked before the launch: a launch that fails at once unmarks the uuid in its handler, not the other way round.
     this.markDelivered(b.clientUuid);
-    this.trackUnconfirmed(s.id, conn.runnerId, s.claude_session_id, b.clientUuid, b.text, attachments);
+    this.trackUnconfirmed(s.id, conn.runnerId, s.provider_session_id, b.clientUuid, b.text, attachments);
     try {
       await this.resume(conn, s, { prompt: b.text, promptUuid: b.clientUuid, force: b.force === true, attachments });
     } catch (err) {
@@ -1105,7 +1182,7 @@ export class SessionService {
     const { conn } = await this.onlineRunner(userId, s.runner_id);
     try {
       this.interrupted.add(s.id);
-      await conn.request('session.interrupt', { sessionId: s.claude_session_id });
+      await conn.request('session.interrupt', { sessionId: s.provider_session_id });
     } catch (err) {
       this.interrupted.delete(s.id);
       throw this.agentError(err);
@@ -1114,6 +1191,28 @@ export class SessionService {
     await this.o.db.updateTable('sessions').set({ status: 'waiting', last_turn_end_at: this.now() }).where('id', '=', s.id).execute();
     await this.emitEvents(s, [await addNote(this.o.db, s.id, 'interrupt', { key: 'hub.sessions.noteInterrupted' })]);
     return this.upsert(s.id);
+  }
+
+  /**
+   * POST /api/sessions/:id/background. Requirement (background-foreground-command): Перевод идущей команды в фон.
+   * The agent answers whether anything was moved; the turn goes on, so no status change and no note here.
+   */
+  async moveToBackground(userId: string, id: string, b: BackgroundSessionRequest): Promise<BackgroundSessionResponse> {
+    return this.withSession(userId, id, async s => {
+      if (!s.process_alive || !isLiveStatus(s.status) || !midTurn(s.status)) throw new HttpError(409, 'not_running', { key: 'hub.sessions.notRunning' });
+      const { runner, conn } = await this.onlineRunner(userId, s.runner_id);
+      // the ability is the provider's on this machine (design D2): the registry record of the agent, or its protocol version for an old one
+      if (!runnerCapabilities(runner, s.provider).backgroundCommand) throw new HttpError(409, 'not_supported', { key: 'hub.sessions.backgroundNotSupported' });
+      try {
+        const r = (await conn.request('session.background', { sessionId: s.provider_session_id, ...(b.toolUseId ? { toolUseId: b.toolUseId } : {}) })) as { backgrounded?: unknown } | null;
+        return { backgrounded: r?.backgrounded === true };
+      } catch (err) {
+        if (err instanceof CommandError && err.code === 'background_disabled') throw new HttpError(409, 'background_disabled', { key: 'hub.sessions.backgroundDisabled' });
+        // the process went away between the hub's check and the agent's: the same answer as for an idle session
+        if (err instanceof CommandError && err.code === 'not_running') throw new HttpError(409, 'not_running', { key: 'hub.sessions.notRunning' });
+        throw this.agentError(err, runner);
+      }
+    });
   }
 
   /** PATCH /api/sessions/:id. Requirement: Смена режима прав и модели на ходу; Засыпание по простою */
@@ -1138,15 +1237,15 @@ export class SessionService {
           // the user's choice wins: until the agent confirms it, a mode in session.state is not taken (review M4b)
           this.modeByUser.set(s.id, b.permissionMode);
           try {
-            await conn.request('session.set_mode', { sessionId: s.claude_session_id, mode: b.permissionMode });
+            await conn.request('session.set_mode', { sessionId: s.provider_session_id, mode: b.permissionMode });
           } finally {
             this.modeByUser.delete(s.id);
           }
         }
-        if (live && b.model !== undefined && b.model !== s.model) await conn.request('session.set_model', { sessionId: s.claude_session_id, model: b.model });
+        if (live && b.model !== undefined && b.model !== s.model) await conn.request('session.set_model', { sessionId: s.provider_session_id, model: b.model });
         if (live && effortChanged) {
           // session-effort D3: an agent below 1.22 gets nothing, the level is kept for the next start
-          if (protocolAtLeast(runner.protocol_version, EFFORT_PROTOCOL)) await conn.request('session.set_effort', { sessionId: s.claude_session_id, effort: effort ?? null });
+          if (runnerCapabilities(runner, s.provider).effort) await conn.request('session.set_effort', { sessionId: s.provider_session_id, effort: effort ?? null });
           else effortPending = true;
         }
       } catch (err) {
@@ -1189,8 +1288,8 @@ export class SessionService {
       return b.effort;
     }
     if (b.model === undefined || b.model === s.model || !s.effort) return undefined;
-    const allowed = await this.modelEfforts(s.runner_id, model);
-    return allowed && !allowed.includes(s.effort as EffortLevel) ? null : undefined;
+    const allowed = await this.effortLevels(s.runner_id, s.provider, model);
+    return allowed === null || (allowed && !allowed.includes(s.effort as EffortLevel)) ? null : undefined;
   }
 
   /** POST /api/sessions/:id/permissions/:requestId. Requirement: Карточка разрешения */
@@ -1267,7 +1366,7 @@ export class SessionService {
       case 'session.state':
         return this.onState(runnerId, m.payload);
       case 'session.partial': {
-        const s = await findSessionByClaudeId(this.o.db, runnerId, m.payload.sessionId);
+        const s = await findSessionByProviderSessionId(this.o.db, runnerId, m.payload.sessionId);
         if (!s) return;
         this.o.ui.sendToSubscribers(s.user_id, s.id, { type: 'session.partial', sessionId: s.id, messageId: m.payload.messageId, blockIndex: m.payload.blockIndex, textDelta: m.payload.textDelta });
         this.turnListener?.({ kind: 'partial', sessionId: s.id, messageId: m.payload.messageId, blockIndex: m.payload.blockIndex, textDelta: m.payload.textDelta });
@@ -1277,7 +1376,7 @@ export class SessionService {
         return this.onResult(runnerId, m.payload);
       case 'session.context': {
         // session-context-usage D3: the last snapshot, the ring of every open window through session.upsert
-        const s = await findSessionByClaudeId(this.o.db, runnerId, m.payload.sessionId);
+        const s = await findSessionByProviderSessionId(this.o.db, runnerId, m.payload.sessionId);
         if (s && (await storeSessionContext(this.o.db, s.id, m.payload))) await this.upsert(s.id);
         return;
       }
@@ -1314,7 +1413,7 @@ export class SessionService {
         // provider-parity D4: Codex rotated its tokens; only a subscription of the machine's owner is touched
         const runner = await getRunner(this.o.db, runnerId);
         const subs = this.o.subscriptions;
-        if (runner && subs && (await subs.byId(m.payload.subscriptionId))?.user_id === runner.user_id) await subs.refreshCodex(m.payload.subscriptionId, m.payload.credential);
+        if (runner && subs && (await subs.byId(m.payload.subscriptionId))?.user_id === runner.user_id) await subs.refreshFromAgent(m.payload.subscriptionId, m.payload.credential);
         return;
       }
       default:
@@ -1323,7 +1422,7 @@ export class SessionService {
   }
 
   private async onState(runnerId: string, p: PayloadOf<AgentMessage, 'session.state'>): Promise<void> {
-    const s = await findSessionByClaudeId(this.o.db, runnerId, p.sessionId);
+    const s = await findSessionByProviderSessionId(this.o.db, runnerId, p.sessionId);
     if (!s) return;
     if (p.state !== 'permission') await this.closeOpenPermissions(s, 'Request cancelled');
     // M4b: the mode the process actually runs in — taken only when it cannot undo the user's choice: the mode being
@@ -1347,7 +1446,7 @@ export class SessionService {
   }
 
   private async onResult(runnerId: string, p: PayloadOf<AgentMessage, 'session.result'>): Promise<void> {
-    const s = await findSessionByClaudeId(this.o.db, runnerId, p.sessionId);
+    const s = await findSessionByProviderSessionId(this.o.db, runnerId, p.sessionId);
     if (!s) return;
     const unread = !this.o.ui.isActiveVisible(s.user_id, s.id);
     await this.o.db
@@ -1416,8 +1515,8 @@ export class SessionService {
     const subs = this.o.subscriptions;
     const sub = s.subscription_id && subs ? await subs.byId(s.subscription_id) : undefined;
     const why = f.message ? `: ${f.message}` : '';
-    if (s.provider !== 'claude' && !sub) {
-      // agent-providers D10: the machine's sign-in of the provider (ChatGPT for Codex)
+    if (!usesMachineLogin(s.provider) && !sub) {
+      // agent-providers D10: the machine's sign-in of the provider (ChatGPT for a device-code provider)
       const label = PROVIDER_LABELS[s.provider];
       const text: I18nText =
         f.kind === 'subscription_limit'
@@ -1430,8 +1529,8 @@ export class SessionService {
       await this.emitEvents(s, [await addNote(this.o.db, s.id, 'error', text)]);
       return false;
     }
-    // qwen-provider D6: Qwen has no subscriptions, nothing below applies to it
-    if (s.provider === 'qwen') return false;
+    // qwen-provider D6: a provider without subscriptions has nothing of what follows
+    if (!providerHas(s.provider, 'subscriptions')) return false;
     if (!subs || !sub) {
       // the machine login (or no registry): the reason in plain text, no switch offered from here
       const text: I18nText =
@@ -1453,7 +1552,7 @@ export class SessionService {
       this.triedInTurn.set(s.id, tried);
       // P7: the next one by the registry order — the note comes only when there is none (or no message to repeat)
       if (sub.auto_switch && this.lastMessage.has(s.id)) {
-        const next = await subs.nextForAutoSwitch(s.user_id, sub.id, tried, s.provider);
+        const next = await subs.nextForAutoSwitch(s.user_id, sub.id, tried, sub.provider);
         if (next) {
           this.scheduleAutoSwitch(s, sub, next);
           return true;
@@ -1470,9 +1569,11 @@ export class SessionService {
       // QA B2: the mark only when the process got the current token; a process launched with a replaced token says so
       if (await subs.markRejected(sub.id, s.user_id, s.subscription_token_at)) {
         const alternatives = await this.alternativesAfter(s, sub.id);
-        const i18n: I18nText = { key: s.provider === 'codex' ? 'hub.sessions.subAuthCodex' : 'hub.sessions.subAuthClaude', params: { name: sub.name } };
+        // the hint follows the kind of the credential, not the name: a token to issue again (machine login) or a sign-in to repeat (device code)
+        const adapter = subscriptionAdapter(s.provider);
+        const i18n: I18nText = { key: adapter.authRejectedKey, params: { name: sub.name } };
         await this.emitEvents(s, [await addNote(this.o.db, s.id, 'subscription_auth', jsonNote(i18n, { subscription: { kind: 'auth', subscriptionId: sub.id, alternatives } }))]);
-        this.o.push?.rememberFailure(s.id, { kind: 'auth', name: sub.name, codex: s.provider === 'codex' });
+        this.o.push?.rememberFailure(s.id, { kind: 'auth', name: sub.name, key: adapter.pushAuthKey });
         // the end of the turn is seen (and pushed with the reason) before the session is put to sleep
         await this.upsert(s.id);
       } else {
@@ -1506,7 +1607,7 @@ export class SessionService {
 
   /** The alternatives of a failure note: without the subscriptions that already failed in this turn (auto switch). */
   private async alternativesAfter(s: SessionBase, failedId: string): Promise<string[]> {
-    if (s.provider === 'qwen') return [];
+    if (!isSubscriptionProvider(s.provider)) return [];
     const tried = this.triedInTurn.get(s.id);
     return (await this.o.subscriptions!.alternatives(s.user_id, failedId, s.provider)).filter(a => !tried?.has(a.id)).map(a => a.id);
   }
@@ -1514,7 +1615,7 @@ export class SessionService {
   /** P7: the auto switch runs after the current step (onResult) in the session's queue. */
   private scheduleAutoSwitch(s: SessionBase, from: SubscriptionMeta, to: SubscriptionMeta): void {
     void this.queue
-      .run(sessionKey(s.runner_id, s.claude_session_id), async () => {
+      .run(sessionKey(s.runner_id, s.provider_session_id), async () => {
         const cur = await getSession(this.o.db, s.id);
         if (!cur || cur.subscription_id !== from.id) return;
         if (!this.o.agents.get(cur.runner_id)) return this.autoSwitchFailed(cur, from, 'the machine is offline');
@@ -1525,7 +1626,7 @@ export class SessionService {
         }
         // step 2 behind the messages of the stopped process (fire and forget: never awaited inside the queue)
         void this.queue
-          .run(sessionKey(cur.runner_id, cur.claude_session_id), () => this.switchStep2(cur.user_id, cur.id, to, { repeatLast: true, auto: true, from }))
+          .run(sessionKey(cur.runner_id, cur.provider_session_id), () => this.switchStep2(cur.user_id, cur.id, to, { repeatLast: true, auto: true, from }))
           .catch((err: unknown) => this.autoSwitchFailed(cur, from, (err as Error).message));
       })
       .catch((err: unknown) => this.o.log.error({ err, sessionId: s.id }, 'auto switch failed'));
@@ -1549,9 +1650,9 @@ export class SessionService {
     const plan = await this.withSession(userId, id, async s => {
       this.assertWritable(s);
       const { runner } = await this.onlineRunner(userId, s.runner_id);
-      // qwen-provider D6: no subscription to switch to
-      if (s.provider === 'qwen') throw new HttpError(422, 'subscription_unavailable', { key: 'hub.sessions.subUnavailable' });
-      if (!(s.provider === 'codex' ? supportsCodexSubscriptions(runner.protocol_version) : supportsSubscriptions(runner.protocol_version))) {
+      // qwen-provider D6: a provider without the capability has no subscription to switch to
+      if (!isSubscriptionProvider(s.provider)) throw new HttpError(422, 'subscription_unavailable', { key: 'hub.sessions.subUnavailable' });
+      if (!agentSupports(s.provider, 'subscriptions', runner.protocol_version)) {
         throw new HttpError(409, 'agent_outdated', { key: 'hub.sessions.agentOutdatedSub', params: { name: runner.name } });
       }
       const to = await subs.requireActive(userId, b.subscriptionId, s.provider);
@@ -1569,7 +1670,7 @@ export class SessionService {
     });
     if (!plan) return this.upsert(id);
     // step 2 in the session's queue behind the session.result / session.exited of the stopped process
-    await this.queue.run(sessionKey(plan.s.runner_id, plan.s.claude_session_id), () => this.switchStep2(userId, id, plan.to, { repeatLast: b.repeatLast === true, auto: false, from: plan.from }));
+    await this.queue.run(sessionKey(plan.s.runner_id, plan.s.provider_session_id), () => this.switchStep2(userId, id, plan.to, { repeatLast: b.repeatLast === true, auto: false, from: plan.from }));
     return this.upsert(id);
   }
 
@@ -1578,7 +1679,7 @@ export class SessionService {
    * subscription, permission mode, project and folder (the path of a subscription switch). A busy session → 409
    * turn_in_progress unless `interrupt`. Requirement: Перезапуск сессии из меню.
    */
-  async restart(userId: string, id: string, b: { interrupt?: boolean | undefined }): Promise<SessionView> {
+  async restart(userId: string, id: string, b: { interrupt?: boolean | undefined }, o: { afterStop?: (s: SessionRow) => Promise<void> } = {}): Promise<SessionView> {
     const plan = await this.withSession(userId, id, async s => {
       this.assertWritable(s);
       const { conn, runner } = await this.onlineRunner(userId, s.runner_id);
@@ -1586,12 +1687,14 @@ export class SessionService {
       if (live && busyForSwitch(s) && !b.interrupt) throw new HttpError(409, 'turn_in_progress', { key: 'hub.sessions.restartTurnInProgress' });
       // checked before anything stops: an unreadable token or a gone folder leaves the process as it was
       const cred = await this.restartCred(userId, runner, s);
-      if (s.provider !== 'claude') assertProviderReady(runner, s.provider, !!cred);
+      assertProviderReady(runner, s.provider, !!cred);
       await this.assertResumable(conn, s);
       await this.stopLive(s, userId, b.interrupt === true, 'The session is being restarted');
+      // provider-unification 7.3: the change of the MCP set of a panel action is written here — after every refusal above, before the resume reads it
+      await o.afterStop?.(s);
       return { s, cred };
     });
-    await this.queue.run(sessionKey(plan.s.runner_id, plan.s.claude_session_id), async () => {
+    await this.queue.run(sessionKey(plan.s.runner_id, plan.s.provider_session_id), async () => {
       const s = await this.get(userId, id);
       // a message from another tab already resumed it between the stop and this step: no second process
       if (s.process_alive && isLiveStatus(s.status)) return;
@@ -1625,7 +1728,7 @@ export class SessionService {
     if (midTurn(s.status) && interrupt) await this.doInterrupt(s, userId);
     const { conn } = await this.onlineRunner(userId, s.runner_id);
     try {
-      await conn.request('session.stop', { sessionId: s.claude_session_id, reason: 'user' }, this.o.switchStopTimeoutMs ?? 30_000);
+      await conn.request('session.stop', { sessionId: s.provider_session_id, reason: 'user' }, this.o.switchStopTimeoutMs ?? 30_000);
     } catch (err) {
       throw this.agentError(err);
     }
@@ -1654,7 +1757,7 @@ export class SessionService {
     await this.prefetch(conn, runner, attachments);
     const promptUuid = randomUUID();
     this.markDelivered(promptUuid);
-    this.trackUnconfirmed(s.id, conn.runnerId, s.claude_session_id, promptUuid, last.text, attachments);
+    this.trackUnconfirmed(s.id, conn.runnerId, s.provider_session_id, promptUuid, last.text, attachments);
     try {
       await this.resume(conn, s, { prompt: last.text, promptUuid, force: true, attachments, subscription: cred });
     } catch (err) {
@@ -1667,7 +1770,7 @@ export class SessionService {
   }
 
   private async onExited(runnerId: string, p: PayloadOf<AgentMessage, 'session.exited'>): Promise<void> {
-    const s = await findSessionByClaudeId(this.o.db, runnerId, p.sessionId);
+    const s = await findSessionByProviderSessionId(this.o.db, runnerId, p.sessionId);
     if (!s) return;
     await this.closeOpenPermissions(s, 'The process ended');
     if (p.reason === 'crashed') {
@@ -1703,7 +1806,7 @@ export class SessionService {
   }
 
   private async onPermissionRequest(runnerId: string, p: PayloadOf<AgentMessage, 'permission.request'>): Promise<void> {
-    const s = await findSessionByClaudeId(this.o.db, runnerId, p.sessionId);
+    const s = await findSessionByProviderSessionId(this.o.db, runnerId, p.sessionId);
     if (!s) return;
     const row = await this.o.db
       .insertInto('permission_requests')
@@ -1747,9 +1850,9 @@ export class SessionService {
       .where(eb => eb.or([eb('s.process_alive', '=', true), eb('s.status', 'in', ['working', 'waiting', 'permission'])]))
       .execute();
     for (const row of rows) {
-      await this.queue.run(sessionKey(runnerId, row.claude_session_id), async () => {
+      await this.queue.run(sessionKey(runnerId, row.provider_session_id), async () => {
         const s = await getSession(this.o.db, row.id);
-        if (s) await this.reconcileOne(s, byId.get(s.claude_session_id), helloAt);
+        if (s) await this.reconcileOne(s, byId.get(s.provider_session_id), helloAt);
       });
     }
   }
@@ -1781,14 +1884,14 @@ export class SessionService {
 
   // ---------- delivery confirmation (D10) ----------
 
-  private trackUnconfirmed(sessionId: string, runnerId: string, claudeSessionId: string, clientUuid: string, text: string, attachments: Attachment[]): void {
+  private trackUnconfirmed(sessionId: string, runnerId: string, providerSessionId: string, clientUuid: string, text: string, attachments: Attachment[]): void {
     const images = attachments.length;
     const refs = attachments.map(a => ({ sha256: a.sha256, mime: a.mime, size: a.size }));
     let m = this.unconfirmed.get(sessionId);
     if (!m) this.unconfirmed.set(sessionId, (m = new Map()));
-    m.set(clientUuid, { runnerId, claudeSessionId, text, images, attachments: refs, at: Date.now() });
+    m.set(clientUuid, { runnerId, providerSessionId, text, images, attachments: refs, at: Date.now() });
     // The final check: a message that never reached the transcript is reported even if no process loss was seen.
-    this.later(this.o.deliveryWindowMs ?? 10 * 60_000, runnerId, claudeSessionId, () => this.checkDelivery(sessionId, true));
+    this.later(this.o.deliveryWindowMs ?? 10 * 60_000, runnerId, providerSessionId, () => this.checkDelivery(sessionId, true));
   }
 
   private forgetUnconfirmed(sessionId: string, clientUuid: string): void {
@@ -1801,13 +1904,13 @@ export class SessionService {
   private scheduleDeliveryCheck(sessionId: string): void {
     const first = this.unconfirmed.get(sessionId)?.values().next().value;
     if (!first) return;
-    this.later(this.o.deliveryGraceMs ?? 15_000, first.runnerId, first.claudeSessionId, () => this.checkDelivery(sessionId, false));
+    this.later(this.o.deliveryGraceMs ?? 15_000, first.runnerId, first.providerSessionId, () => this.checkDelivery(sessionId, false));
   }
 
-  private later(ms: number, runnerId: string, claudeSessionId: string, fn: () => Promise<void>): void {
+  private later(ms: number, runnerId: string, providerSessionId: string, fn: () => Promise<void>): void {
     const t = setTimeout(() => {
       this.deliveryTimers.delete(t);
-      void this.queue.run(sessionKey(runnerId, claudeSessionId), fn).catch((err: unknown) => this.o.log.error({ err }, 'delivery check failed'));
+      void this.queue.run(sessionKey(runnerId, providerSessionId), fn).catch((err: unknown) => this.o.log.error({ err }, 'delivery check failed'));
     }, ms);
     t.unref();
     this.deliveryTimers.add(t);
@@ -1876,7 +1979,7 @@ export class SessionService {
       const waiting = [...m.entries()].filter(([, msg]) => msg.runnerId === runnerId && !msg.pendingNoted);
       if (!waiting.length) continue;
       const first = waiting[0]![1];
-      await this.queue.run(sessionKey(runnerId, first.claudeSessionId), async () => {
+      await this.queue.run(sessionKey(runnerId, first.providerSessionId), async () => {
         const s = await getSession(this.o.db, sessionId);
         if (!s) return;
         const left = await this.seenInTranscript(
@@ -1960,7 +2063,7 @@ export class SessionService {
     let n = 0;
     for (const r of rows.filter(due)) {
       // Re-checked inside the session's queue: a message or resume that came first wins over the sleep.
-      const slept = await this.queue.run(sessionKey(r.runner_id, r.claude_session_id), async () => {
+      const slept = await this.queue.run(sessionKey(r.runner_id, r.provider_session_id), async () => {
         const s = await getSession(this.o.db, r.id);
         if (!s || !due(s)) return false;
         await this.sleep(s);
@@ -1980,7 +2083,7 @@ export class SessionService {
       await this.emitEvents(s, [await addNote(this.o.db, s.id, 'sleep', { key: 'hub.sessions.noteSleptPermission' })]);
     }
     try {
-      await conn?.request('session.stop', { sessionId: s.claude_session_id, reason: 'sleep' }, 30_000);
+      await conn?.request('session.stop', { sessionId: s.provider_session_id, reason: 'sleep' }, 30_000);
     } catch (err) {
       this.o.log.warn({ err: (err as Error).message, sessionId: s.id }, 'session.stop for sleep failed; marking asleep');
     }
@@ -2131,12 +2234,12 @@ export class SessionService {
       throw new HttpError(409, 'concurrent_external', { key: 'hub.sessions.concurrentExternal', params: { name: runner?.name ?? s.runner_id } });
     }
     const { cwd, runner } = await this.assertResumable(conn, s);
-    // agent-providers D3: a Codex session resumes from the Codex thread on its machine; the mirror is not restored
-    if (s.provider === 'claude') await this.restoreIfMissing(conn, s, runner);
+    // agent-providers D3: a session with a mirror resumes from the thread of its provider on the machine; the mirror is not restored
+    if (usesMachineLogin(s.provider)) await this.restoreIfMissing(conn, s, runner);
     // claude-subscriptions P6: resume without a form — the default subscription (the last choice does not change);
     // a switch passes its own. Checked before the row changes: token_unreadable leaves the session as it was.
     const cred = o.subscription !== undefined ? o.subscription : await this.credFor(s.user_id, runner, undefined, s.provider);
-    if (s.provider !== 'claude' && runner) assertProviderReady(runner, s.provider, !!cred);
+    if (runner) assertProviderReady(runner, s.provider, !!cred);
     const now = this.now();
     await this.o.db
       .updateTable('sessions')
@@ -2164,19 +2267,20 @@ export class SessionService {
       s.id,
       'session.resume',
       {
-        sessionId: s.claude_session_id,
+        sessionId: s.provider_session_id,
         cwd,
         ...(project?.project_id && protocolAtLeast(runner?.protocol_version, '1.13') ? { projectId: project.project_id } : {}),
         ...(projectCatalog ? { projectCatalog } : {}),
         ...machineNameFor(runner),
+        ...(await this.mcpDisabledFor(runner, s.provider, s.id)),
         permissionMode: s.permission_mode as UiPermissionMode,
         // A session started outside the hub has no model here: the user's default on that machine applies.
         ...(s.model ? { model: s.model } : {}),
-        ...(s.effort && s.provider === 'claude' && protocolAtLeast(runner?.protocol_version, EFFORT_PROTOCOL) ? { effort: s.effort as EffortLevel } : {}),
+        ...(s.effort && runner && runnerCapabilities(runner, s.provider).effort ? { effort: s.effort as EffortLevel } : {}),
         ...(o.prompt || o.attachments?.length ? { prompt: o.prompt ?? '', promptUuid: o.promptUuid ?? randomUUID() } : {}),
         ...(o.attachments?.length ? { attachments: o.attachments } : {}),
         ...this.credPayload(cred),
-        ...(s.provider !== 'claude' ? { provider: s.provider } : {}),
+        ...this.providerField(s.provider),
       },
       o.onLaunch,
     );
@@ -2329,10 +2433,10 @@ export class SessionService {
     const folder = sid.toLowerCase();
     // The session's own machine first (itself, a full copy of a session of this machine); a `sid` of another
     // machine (a handoff session or a fork of a fork whose history has a path of the source, D14 «Handoff» p. 5)
-    // — the runner of the user's session with that claude_session_id. Another user's session is never looked up.
+    // — the runner of the user's session with that provider_session_id. Another user's session is never looked up.
     const runners = [s.runner_id];
-    if (folder !== s.claude_session_id.toLowerCase()) {
-      const owners = await this.o.db.selectFrom('sessions').select('runner_id').where('user_id', '=', userId).where('claude_session_id', '=', folder).execute();
+    if (folder !== s.provider_session_id.toLowerCase()) {
+      const owners = await this.o.db.selectFrom('sessions').select('runner_id').where('user_id', '=', userId).where('provider_session_id', '=', folder).execute();
       for (const o of owners) if (!runners.includes(o.runner_id)) runners.push(o.runner_id);
     }
     for (const r of runners) {
@@ -2375,7 +2479,7 @@ export class SessionService {
       throw new HttpError(503, 'restore_unavailable', { key: 'hub.sessions.restoreUnavailable' });
     }
     try {
-      await conn.request('file.restore', { sessionId: s.claude_session_id, cwd: s.cwd, url: r.url, sha256: r.sha256 }, 120_000);
+      await conn.request('file.restore', { sessionId: s.provider_session_id, cwd: s.cwd, url: r.url, sha256: r.sha256 }, 120_000);
     } catch (err) {
       throw this.agentError(err, runner);
     }
@@ -2391,15 +2495,17 @@ export class SessionService {
       result => {
         onLaunch?.();
         const models = (result as { models?: Array<{ value?: unknown; displayName?: unknown; efforts?: unknown }> } | undefined)?.models;
+        // the hub leaves `provider` out of a command of the machine-login provider (providerField)
+        const launched = (payload as { provider?: Provider }).provider ?? MACHINE_LOGIN_PROVIDER;
         if (Array.isArray(models) && models.length) {
           const byProvider = this.models.get(conn.runnerId) ?? new Map<Provider, ModelOption[]>();
           byProvider.set(
-            (payload as { provider?: Provider }).provider ?? 'claude',
+            launched,
             models.filter(m => typeof m.value === 'string').map(m => modelOptionOf(m)),
           );
           this.models.set(conn.runnerId, byProvider);
-          const claude = byProvider.get('claude');
-          if (claude?.length && ((payload as { provider?: Provider }).provider ?? 'claude') === 'claude') {
+          const claude = byProvider.get(launched);
+          if (claude?.length && usesMachineLogin(launched)) {
             this.o.db
               .updateTable('runners')
               .set({ claude_models: JSON.stringify(claude) })

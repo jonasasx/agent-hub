@@ -24,6 +24,7 @@ import { toggleTheme } from '../theme/theme';
 import { buildCommands, filterCommands, isCommandQuery, type Command, type CommandKind } from './commands';
 import { hitsOf, snippetParts, type SearchHit } from './snippet';
 import { hubText, useT } from '../../i18n';
+import { ProviderMark } from '../chat/ProviderIcon';
 
 export const SEARCH_LIMIT = 12;
 const DEBOUNCE_MS = 150;
@@ -225,6 +226,7 @@ export function QuickSearch({ onClose }: { onClose: () => void }) {
                     </span>
                     <Fragment hit={h} />
                   </span>
+                  <ProviderMark provider={s.provider} />
                   <span className="rn">{idx[s.runnerId]?.name ?? s.runnerId}</span>
                   <span className="meta">{agoLabel(s.lastEventAt ?? s.createdAt, now)}</span>
                 </button>

@@ -36,6 +36,9 @@ export default {
   'newSession.chips': '启动参数',
   'newSession.chip.machine': '机器',
   'newSession.chip.noMachine': '没有在线的机器',
-  'newSession.provider.qwenDown': '模型端点无响应，请检查 agent.env',
-  'newSession.provider.qwenSub': '自有模型端点',
+  'newSession.provider.endpointDown': '模型端点无响应，请检查 agent.env',
+  'newSession.provider.endpointSub': '自有模型端点',
+  'newSession.provider.loginRequired': '机器上尚未登录 {provider} — 请添加订阅',
+  'newSession.subs.endpoint': '{provider}：登录即机器的端点，没有可选的订阅',
+  'newSession.subs.none': '{provider} 没有订阅',
 } satisfies Dict;

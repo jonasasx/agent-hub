@@ -19,6 +19,7 @@ import type {
   SessionContextPayload,
   SessionContextView,
 } from '@agent-hub/shared';
+import { parseUtilityReasonCode } from '@agent-hub/shared';
 import { supportsSubscriptions } from '../subscriptions/repo.js';
 import { render } from '../i18n.js';
 import { tx } from '../texts.js';
@@ -57,7 +58,7 @@ export type SessionRow = Selectable<SessionsTable> & {
   catalog_project_name?: string | null;
   catalog_project_source?: 'explicit' | 'auto' | 'manual' | null;
   catalog_project_reason?: string | null;
-  project_suggestion?: ProjectSuggestionView | null;
+  project_suggestion?: (ProjectSuggestionView & { reasonCode?: string }) | null;
   /** change session-sleep-controls D2: the owner's default idle timeout (user_preferences); NULL — the hub's. */
   user_idle_timeout_min?: number | null;
 };
@@ -155,7 +156,7 @@ export function toSessionView(r: SessionRow, hubDefaults: TimeoutDefaults, proje
       ? { id: catalogProject.id, title: catalogProject.name, colorKey: r.catalog_project_color ?? 'none', path: '', ...(r.catalog_project_archived ? { archived: true } : {}) }
       : projectRef(projects, r.hidden_project ? null : r.project_id),
     ...(catalogProject ? { catalogProject, catalogProjectSource: r.catalog_project_source, catalogProjectReason: r.catalog_project_reason } : {}),
-    ...(r.project_suggestion ? { projectSuggestion: r.project_suggestion } : {}),
+    ...(r.project_suggestion ? { projectSuggestion: suggestionView(r.project_suggestion) } : {}),
     projectSource: r.project_source,
     projectEvidence: evidenceOf(r.project_source, r.project_evidence),
     ...(evidenceI18nOf(r.project_source, r.project_evidence) ? { projectEvidenceI18n: evidenceI18nOf(r.project_source, r.project_evidence)! } : {}),
@@ -255,6 +256,7 @@ export function selectSessions(db: Db) {
       sql<ProjectSuggestionView | null>`(SELECT json_build_object(
           'inputHash', ps.input_hash,
           'newProjectName', ps.new_project_name,
+          'reasonCode', ps.reason_code,
           'options', COALESCE((SELECT json_agg(json_build_object('projectId', p.id, 'name', p.name, 'colorKey', p.color_key) ORDER BY o.n)
             FROM unnest(ps.options) WITH ORDINALITY o(id, n) JOIN catalog_projects p ON p.id = o.id AND p.user_id = ps.user_id AND NOT p.archived), '[]'::json))
         FROM project_suggestions ps
@@ -272,6 +274,13 @@ export function selectSessions(db: Db) {
       ),
       sql<number | null>`(SELECT up.idle_timeout_min FROM user_preferences up WHERE up.user_id = s.user_id)`.as('user_idle_timeout_min'),
     ]);
+}
+
+/** The suggestion of a row for the session view: a `utility_*` reason code becomes `utility`, the code itself stays inside the hub. */
+function suggestionView(row: ProjectSuggestionView & { reasonCode?: string }): ProjectSuggestionView {
+  const { reasonCode, ...rest } = row;
+  const utility = parseUtilityReasonCode(reasonCode);
+  return utility ? { ...rest, utility } : rest;
 }
 
 export async function getSession(db: Db, id: string, userId?: string): Promise<SessionRow | undefined> {
@@ -315,12 +324,12 @@ export async function getSessionContext(db: Db, sessionId: string): Promise<Sess
  * The hot path of the agent's stream (session.partial, chunks, states): one indexed row by (runner, Claude session),
  * none of the ~10 subqueries of SessionView. The full row (selectSessions) is read only to build a SessionView.
  */
-export async function findSessionByClaudeId(db: Db, runnerId: string, claudeSessionId: string): Promise<SessionBase | undefined> {
-  return db.selectFrom('sessions').selectAll().where('runner_id', '=', runnerId).where('claude_session_id', '=', claudeSessionId).executeTakeFirst();
+export async function findSessionByProviderSessionId(db: Db, runnerId: string, providerSessionId: string): Promise<SessionBase | undefined> {
+  return db.selectFrom('sessions').selectAll().where('runner_id', '=', runnerId).where('provider_session_id', '=', providerSessionId).executeTakeFirst();
 }
 
-export async function findByClaudeId(db: Db, runnerId: string, claudeSessionId: string): Promise<SessionRow | undefined> {
-  return selectSessions(db).where('s.runner_id', '=', runnerId).where('s.claude_session_id', '=', claudeSessionId).executeTakeFirst();
+export async function findByProviderSessionId(db: Db, runnerId: string, providerSessionId: string): Promise<SessionRow | undefined> {
+  return selectSessions(db).where('s.runner_id', '=', runnerId).where('s.provider_session_id', '=', providerSessionId).executeTakeFirst();
 }
 
 /**
@@ -332,14 +341,14 @@ export async function resolveSessionRefs(db: Db, userId: string, ids: string[]):
   const rows = await db
     .selectFrom('sessions as s')
     .leftJoin('runners as r', 'r.id', 's.runner_id')
-    .select(['s.id', 's.claude_session_id', 's.title', 's.last_event_at', 'r.name as runner_name'])
+    .select(['s.id', 's.provider_session_id', 's.title', 's.last_event_at', 'r.name as runner_name'])
     .where('s.user_id', '=', userId)
-    .where(eb => eb.or([eb('s.id', 'in', wanted), eb('s.claude_session_id', 'in', wanted)]))
+    .where(eb => eb.or([eb('s.id', 'in', wanted), eb('s.provider_session_id', 'in', wanted)]))
     .execute();
   const out: SessionRefView[] = [];
   for (const ref of wanted) {
     const own = rows.find(r => r.id === ref);
-    const byClaude = rows.filter(r => r.claude_session_id === ref).sort((a, b) => (b.last_event_at?.getTime() ?? 0) - (a.last_event_at?.getTime() ?? 0));
+    const byClaude = rows.filter(r => r.provider_session_id === ref).sort((a, b) => (b.last_event_at?.getTime() ?? 0) - (a.last_event_at?.getTime() ?? 0));
     const hit = own ?? byClaude[0];
     if (hit) out.push({ ref, id: hit.id, title: hit.title, runnerName: hit.runner_name ?? null });
   }

@@ -113,6 +113,12 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
       '057_mcp_gateway_limits',
       '058_claude_models',
       '059_session_effort',
+      '060_provider_session_id',
+      '061_provider_registry',
+      '062_utility_model',
+      '063_user_last_subscription',
+      '064_provider_without_check',
+      '065_session_mcp_disabled',
     ]);
     const second = await migrate(t.pool);
     expect(second).toEqual([]);
@@ -157,6 +163,7 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
       'schema_migrations',
       'security_events',
       'session_context',
+      'session_mcp_disabled',
       'session_notes',
       'session_projects',
       'session_turns',
@@ -169,6 +176,7 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
       'transcript_files',
       'ui_layouts',
       'uploads',
+      'user_last_subscription',
       'user_preferences',
       'users',
     ]);
@@ -189,8 +197,9 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
         [uid],
       );
       await q(`INSERT INTO project_bindings(user_id,project_id,runner_id,path) VALUES ($1,$2,'e-runner','/home/e/project')`, [uid, pid]);
-      const sid = (await q(`INSERT INTO sessions(user_id,runner_id,claude_session_id,source,status) VALUES ($1,'e-runner','00000000-0000-4000-8000-000000000040','hub','working') RETURNING id`, [uid]))
-        .rows[0].id;
+      const sid = (
+        await q(`INSERT INTO sessions(user_id,runner_id,provider_session_id,source,status) VALUES ($1,'e-runner','00000000-0000-4000-8000-000000000040','hub','working') RETURNING id`, [uid])
+      ).rows[0].id;
       await q(`INSERT INTO session_projects(user_id,session_id,project_id) VALUES ($1,$2,$3)`, [uid, sid, pid]);
       const snapshot = async () =>
         (await q(`SELECT (SELECT count(*) FROM sessions) sessions, (SELECT count(*) FROM session_projects) links, (SELECT count(*) FROM project_bindings) bindings`)).rows[0];
@@ -306,6 +315,8 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
       const q = (text: string, values: unknown[] = []) => fixture.pool.query(text, values);
       const down = await readFile(`${MIGRATIONS_DIR}/056_qwen_provider.down.sql`, 'utf8');
       const up = await readFile(`${MIGRATIONS_DIR}/056_qwen_provider.up.sql`, 'utf8');
+      // 064 dropped the CHECKs 056 widened: put back first, as a real rollback would
+      await q(await readFile(`${MIGRATIONS_DIR}/064_provider_without_check.down.sql`, 'utf8'));
       const uid = (await q(`INSERT INTO users(email) VALUES ('m056@test.local') RETURNING id`)).rows[0].id;
       await q(`INSERT INTO user_preferences(user_id, last_provider) VALUES ($1, 'qwen')`, [uid]);
       await q(down);
@@ -325,11 +336,11 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
       const q = (text: string, values: unknown[] = []) => fixture.pool.query(text, values);
       const uid = (await q(`INSERT INTO users(email) VALUES ('m053@test.local') RETURNING id`)).rows[0].id;
       await q(`INSERT INTO runners(id,user_id,name,home_dir) VALUES ('m053',$1,'M','/home/m')`, [uid]);
-      const sid = (await q(`INSERT INTO sessions(user_id,runner_id,claude_session_id,source,status) VALUES ($1,'m053','00000000-0000-4000-8000-000000000053','hub','closed') RETURNING id`, [uid]))
+      const sid = (await q(`INSERT INTO sessions(user_id,runner_id,provider_session_id,source,status) VALUES ($1,'m053','00000000-0000-4000-8000-000000000053','hub','closed') RETURNING id`, [uid]))
         .rows[0].id;
       const fid = (
         await q(
-          `INSERT INTO transcript_files(user_id,session_id,runner_id,claude_session_id,rel_path,rel_key,kind,generation) VALUES ($2,$1,'m053','00000000-0000-4000-8000-000000000053','a.jsonl','a.jsonl','main',0) RETURNING id`,
+          `INSERT INTO transcript_files(user_id,session_id,runner_id,provider_session_id,rel_path,rel_key,kind,generation) VALUES ($2,$1,'m053','00000000-0000-4000-8000-000000000053','a.jsonl','a.jsonl','main',0) RETURNING id`,
           [sid, uid],
         )
       ).rows[0].id;
@@ -504,23 +515,31 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
         '057_mcp_gateway_limits',
         '058_claude_models',
         '059_session_effort',
+        '060_provider_session_id',
+        '061_provider_registry',
+        '062_utility_model',
+        '063_user_last_subscription',
+        '064_provider_without_check',
+        '065_session_mcp_disabled',
       ]);
       expect((await q(`SELECT count(*)::int AS n FROM events`)).rows[0].n).toBe(3);
-      expect((await q(`SELECT rel_key, runner_id, claude_session_id, acked_line::int AS l FROM transcript_files`)).rows[0]).toEqual({
+      expect((await q(`SELECT rel_key, runner_id, provider_session_id, acked_line::int AS l FROM transcript_files`)).rows[0]).toEqual({
         rel_key: `c--users-alice-vault/${sid}.jsonl`,
         runner_id: 'hp',
-        claude_session_id: sid,
+        provider_session_id: sid,
         l: 0, // 007: an M2 cursor without raw segments starts again from 0 so the raw copy in S3 becomes complete
       });
       expect((await q(`SELECT source, remote_control, origin_source FROM sessions`)).rows[0]).toEqual({ source: 'terminal', remote_control: true, origin_source: 'terminal' });
       expect((await q(`SELECT count(*)::int AS n FROM events WHERE tsv @@ websearch_to_tsquery('russian', 'перезапустил')`)).rows[0].n).toBe(1);
       expect((await q(`SELECT count(*)::int AS n FROM events WHERE tsv @@ websearch_to_tsquery('english', 'deployment')`)).rows[0].n).toBe(1);
       // Down and up again (009 depends on the tables of 006: it goes down first).
+      await q(await readFile(`${MIGRATIONS_DIR}/060_provider_session_id.down.sql`, 'utf8')); // 006 down knows the old column name
       await q(await readFile(`${MIGRATIONS_DIR}/009_blob_owners.down.sql`, 'utf8'));
       await q(await readFile(`${MIGRATIONS_DIR}/006_replication.down.sql`, 'utf8'));
       expect((await q(`SELECT source FROM sessions`)).rows[0]).toEqual({ source: 'remote_control' });
       await q(await readFile(`${MIGRATIONS_DIR}/006_replication.up.sql`, 'utf8'));
       await q(await readFile(`${MIGRATIONS_DIR}/009_blob_owners.up.sql`, 'utf8'));
+      await q(await readFile(`${MIGRATIONS_DIR}/060_provider_session_id.up.sql`, 'utf8'));
       expect((await q(`SELECT count(*)::int AS n FROM events`)).rows[0].n).toBe(3);
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -589,6 +608,12 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
         '057_mcp_gateway_limits',
         '058_claude_models',
         '059_session_effort',
+        '060_provider_session_id',
+        '061_provider_registry',
+        '062_utility_model',
+        '063_user_last_subscription',
+        '064_provider_without_check',
+        '065_session_mcp_disabled',
       ]);
       expect((await q(`SELECT git_remote FROM sessions ORDER BY git_remote`)).rows.map(r => r.git_remote)).toEqual([
         'git@git.example.com:a/b.git',
@@ -632,6 +657,295 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
       await t6.drop();
+    }
+  });
+
+  it('060_provider_session_id: renames the column in sessions, transcript_files and pending_agent_meta without losing rows; down restores it', async () => {
+    const t10 = await createTestDb({ migrated: false });
+    const dir = fileURLToPath(new URL(`../../../node_modules/.cache/agent-hub-m060-migrations-${process.pid}/`, import.meta.url));
+    try {
+      await mkdir(dir, { recursive: true });
+      for (const f of await readdir(MIGRATIONS_DIR)) if (!f.startsWith('060_')) await copyFile(`${MIGRATIONS_DIR}/${f}`, `${dir}/${f}`);
+      await migrate(t10.pool, { dir });
+      const q = (text: string, values: unknown[] = []) => t10.pool.query(text, values);
+      const columnsOf = async () =>
+        (await q(`SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public' AND column_name IN ('claude_session_id', 'provider_session_id') ORDER BY table_name`))
+          .rows;
+      const pid = '00000000-0000-4000-8000-000000000060';
+      const uid = (await q(`INSERT INTO users(email) VALUES ('m060@test.local') RETURNING id`)).rows[0].id;
+      await q(`INSERT INTO runners(id,user_id,name,home_dir) VALUES ('m060',$1,'M','/home/m')`, [uid]);
+      const sid = (await q(`INSERT INTO sessions(user_id,runner_id,claude_session_id,source,status) VALUES ($1,'m060',$2,'hub','closed') RETURNING id`, [uid, pid])).rows[0].id;
+      await q(`INSERT INTO transcript_files(user_id,session_id,runner_id,claude_session_id,rel_path,rel_key,kind,generation) VALUES ($1,$2,'m060',$3,'a.jsonl','a.jsonl','main',0)`, [uid, sid, pid]);
+      await q(`INSERT INTO pending_agent_meta(runner_id,claude_session_id,agent_id,meta) VALUES ('m060',$1,'a1','{}')`, [pid]);
+      expect(await columnsOf()).toEqual([
+        { table_name: 'pending_agent_meta', column_name: 'claude_session_id' },
+        { table_name: 'sessions', column_name: 'claude_session_id' },
+        { table_name: 'transcript_files', column_name: 'claude_session_id' },
+      ]);
+      const up060 = await readFile(`${MIGRATIONS_DIR}/060_provider_session_id.up.sql`, 'utf8');
+      // a lock held by another transaction fails the migration in seconds instead of hanging the start
+      const holder = await t10.pool.connect();
+      try {
+        await holder.query('BEGIN');
+        await holder.query('LOCK TABLE sessions IN ACCESS EXCLUSIVE MODE');
+        await expect(q(up060)).rejects.toThrow(/lock timeout/);
+      } finally {
+        await holder.query('ROLLBACK');
+        holder.release();
+      }
+      expect((await columnsOf()).map(r => r.column_name)).toEqual(['claude_session_id', 'claude_session_id', 'claude_session_id']);
+      await q(up060);
+      expect(await columnsOf()).toEqual([
+        { table_name: 'pending_agent_meta', column_name: 'provider_session_id' },
+        { table_name: 'sessions', column_name: 'provider_session_id' },
+        { table_name: 'transcript_files', column_name: 'provider_session_id' },
+      ]);
+      const names = (await q(`SELECT indexname FROM pg_indexes WHERE indexdef LIKE '%session_id%' AND tablename IN ('sessions', 'transcript_files') ORDER BY indexname`)).rows.map(r => r.indexname);
+      expect(names).toContain('sessions_runner_id_provider_session_id_key');
+      expect(names).toContain('transcript_files_provider_idx');
+      expect(names.filter(n => n.includes('claude'))).toEqual([]);
+      expect((await q(`SELECT provider_session_id FROM sessions`)).rows).toEqual([{ provider_session_id: pid }]);
+      expect((await q(`SELECT provider_session_id FROM transcript_files`)).rows).toEqual([{ provider_session_id: pid }]);
+      expect((await q(`SELECT provider_session_id FROM pending_agent_meta`)).rows).toEqual([{ provider_session_id: pid }]);
+      await q(await readFile(`${MIGRATIONS_DIR}/060_provider_session_id.down.sql`, 'utf8'));
+      expect((await columnsOf()).map(r => r.column_name)).toEqual(['claude_session_id', 'claude_session_id', 'claude_session_id']);
+      expect((await q(`SELECT claude_session_id FROM sessions`)).rows).toEqual([{ claude_session_id: pid }]);
+      expect((await q(`SELECT indexname FROM pg_indexes WHERE indexname IN ('sessions_runner_id_claude_session_id_key', 'transcript_files_claude_idx') ORDER BY indexname`)).rowCount).toBe(2);
+      // the migrate() run applies it on the data left after down
+      expect(await migrate(t10.pool)).toEqual(['060_provider_session_id']);
+      expect((await q(`SELECT provider_session_id FROM sessions`)).rows).toEqual([{ provider_session_id: pid }]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+      await t10.drop();
+    }
+  });
+
+  it('063_user_last_subscription: the choices of both providers are copied (a user with one choice, a user with none), the old columns stay; down writes the choices back; a repeated up is safe', async () => {
+    const t13 = await createTestDb({ migrated: false });
+    const dir = fileURLToPath(new URL(`../../../node_modules/.cache/agent-hub-m063-migrations-${process.pid}/`, import.meta.url));
+    try {
+      await mkdir(dir, { recursive: true });
+      for (const f of await readdir(MIGRATIONS_DIR)) if (!f.startsWith('063_') && !f.startsWith('064_')) await copyFile(`${MIGRATIONS_DIR}/${f}`, `${dir}/${f}`);
+      await migrate(t13.pool, { dir });
+      const q = (text: string, values: unknown[] = []) => t13.pool.query(text, values);
+      const user = async (n: string) => (await q(`INSERT INTO users(email) VALUES ($1) RETURNING id`, [`m063${n}@test.local`])).rows[0].id as string;
+      const sub = async (uid: string, name: string, provider: string) =>
+        (await q(`INSERT INTO subscriptions(user_id, name, token_enc, token_hint, position, provider) VALUES ($1, $2, '\\x00', '1234', 0, $3) RETURNING id`, [uid, name, provider])).rows[0]
+          .id as string;
+      const both = await user('a');
+      const onlyOne = await user('b');
+      const none = await user('c');
+      const bothClaude = await sub(both, 'c', 'claude');
+      const bothCodex = await sub(both, 'x', 'codex');
+      const oneCodex = await sub(onlyOne, 'x', 'codex');
+      await q(`UPDATE users SET last_subscription_id = $1, last_codex_subscription_id = $2 WHERE id = $3`, [bothClaude, bothCodex, both]);
+      await q(`UPDATE users SET last_codex_subscription_id = $1 WHERE id = $2`, [oneCodex, onlyOne]);
+      const exists = async () => (await q(`SELECT 1 FROM information_schema.tables WHERE table_name = 'user_last_subscription'`)).rowCount === 1;
+      expect(await exists()).toBe(false);
+      const up = await readFile(`${MIGRATIONS_DIR}/063_user_last_subscription.up.sql`, 'utf8');
+      await q(up);
+      const rows = async () => (await q(`SELECT user_id, provider, subscription_id FROM user_last_subscription ORDER BY user_id, provider`)).rows;
+      const expected = [
+        { user_id: both, provider: 'claude', subscription_id: bothClaude },
+        { user_id: both, provider: 'codex', subscription_id: bothCodex },
+        { user_id: onlyOne, provider: 'codex', subscription_id: oneCodex },
+      ].sort((x, y) => (x.user_id === y.user_id ? x.provider.localeCompare(y.provider) : x.user_id.localeCompare(y.user_id)));
+      expect(await rows()).toEqual(expected);
+      expect((await rows()).some(r => r.user_id === none)).toBe(false);
+      // the old columns are untouched
+      expect((await q(`SELECT last_subscription_id, last_codex_subscription_id FROM users WHERE id = $1`, [both])).rows[0]).toEqual({
+        last_subscription_id: bothClaude,
+        last_codex_subscription_id: bothCodex,
+      });
+      // a repeated up changes nothing
+      await q(up);
+      expect(await rows()).toEqual(expected);
+      // a subscription removed takes its row (the column was set to NULL)
+      await q(`DELETE FROM subscriptions WHERE id = $1`, [oneCodex]);
+      expect((await rows()).some(r => r.user_id === onlyOne)).toBe(false);
+      // a choice made after the up, then down
+      const laterClaude = await sub(none, 'l', 'claude');
+      await q(`INSERT INTO user_last_subscription(user_id, provider, subscription_id) VALUES ($1, 'claude', $2)`, [none, laterClaude]);
+      await q(`DELETE FROM user_last_subscription WHERE user_id = $1 AND provider = 'codex'`, [both]);
+      await q(await readFile(`${MIGRATIONS_DIR}/063_user_last_subscription.down.sql`, 'utf8'));
+      expect(await exists()).toBe(false);
+      const cols = async (id: string) => (await q(`SELECT last_subscription_id, last_codex_subscription_id FROM users WHERE id = $1`, [id])).rows[0];
+      expect(await cols(both)).toEqual({ last_subscription_id: bothClaude, last_codex_subscription_id: null });
+      expect(await cols(none)).toEqual({ last_subscription_id: laterClaude, last_codex_subscription_id: null });
+      expect(await cols(onlyOne)).toEqual({ last_subscription_id: null, last_codex_subscription_id: null });
+      expect(await migrate(t13.pool)).toEqual(['063_user_last_subscription', '064_provider_without_check']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+      await t13.drop();
+    }
+  });
+
+  it('064_provider_without_check: the CHECKs that list providers are dropped (a new value is stored), the other CHECKs stay; down puts the three back and clears rows the three do not know', async () => {
+    const t14 = await createTestDb({ migrated: false });
+    const dir = fileURLToPath(new URL(`../../../node_modules/.cache/agent-hub-m064-migrations-${process.pid}/`, import.meta.url));
+    try {
+      await mkdir(dir, { recursive: true });
+      for (const f of await readdir(MIGRATIONS_DIR)) if (!f.startsWith('064_')) await copyFile(`${MIGRATIONS_DIR}/${f}`, `${dir}/${f}`);
+      await migrate(t14.pool, { dir });
+      const q = (text: string, values: unknown[] = []) => t14.pool.query(text, values);
+      // the constraints that name providers, read from the schema
+      const listing = async () =>
+        (
+          await q(
+            `SELECT conrelid::regclass::text AS tbl, conname FROM pg_constraint WHERE contype = 'c' AND pg_get_constraintdef(oid) ~ '(claude|codex|qwen)' AND pg_get_constraintdef(oid) ~ 'provider' ORDER BY 1, 2`,
+          )
+        ).rows;
+      expect(await listing()).toEqual([
+        { tbl: 'sessions', conname: 'sessions_provider_check' },
+        { tbl: 'subscriptions', conname: 'subscriptions_provider_check' },
+        { tbl: 'user_preferences', conname: 'user_preferences_last_provider_check' },
+      ]);
+      const uid = (await q(`INSERT INTO users(email) VALUES ('m064@test.local') RETURNING id`)).rows[0].id as string;
+      await expect(q(`INSERT INTO user_preferences(user_id, last_provider) VALUES ($1, 'newvendor')`, [uid])).rejects.toThrow(/last_provider_check/);
+      await q(await readFile(`${MIGRATIONS_DIR}/064_provider_without_check.up.sql`, 'utf8'));
+      expect(await listing()).toEqual([]);
+      await q(`INSERT INTO user_preferences(user_id, last_provider) VALUES ($1, 'newvendor')`, [uid]);
+      await q(`INSERT INTO subscriptions(user_id, name, token_enc, token_hint, position, provider) VALUES ($1, 's', '\\x00', '1234', 0, 'newvendor')`, [uid]);
+      expect((await q(`SELECT last_provider FROM user_preferences WHERE user_id = $1`, [uid])).rows).toEqual([{ last_provider: 'newvendor' }]);
+      // the other CHECKs are not touched (a column of another table that is not about providers)
+      await expect(q(`UPDATE users SET provider = 'newvendor' WHERE id = $1`, [uid])).rejects.toThrow(/users_provider_check/);
+      const down = await readFile(`${MIGRATIONS_DIR}/064_provider_without_check.down.sql`, 'utf8');
+      // a provider of the new registry in the data: the down refuses with the counts and deletes nothing
+      await expect(q(down)).rejects.toThrow(/064 down is not supported.*0 session\(s\), 1 subscription\(s\), 1 user preference row\(s\)/);
+      expect((await q(`SELECT count(*)::int AS n FROM subscriptions`)).rows[0].n).toBe(1);
+      expect((await q(`SELECT last_provider FROM user_preferences WHERE user_id = $1`, [uid])).rows).toEqual([{ last_provider: 'newvendor' }]);
+      expect(await listing()).toEqual([]);
+      await q(`DELETE FROM subscriptions`);
+      await q(`UPDATE user_preferences SET last_provider = 'qwen' WHERE user_id = $1`, [uid]);
+      await q(down);
+      // subscriptions had no qwen before 056 and still have none
+      expect((await listing()).map(r => r.conname)).toEqual(['sessions_provider_check', 'subscriptions_provider_check', 'user_preferences_last_provider_check']);
+      expect((await q(`SELECT last_provider FROM user_preferences WHERE user_id = $1`, [uid])).rows).toEqual([{ last_provider: 'qwen' }]);
+      await expect(q(`UPDATE user_preferences SET last_provider = 'newvendor' WHERE user_id = $1`, [uid])).rejects.toThrow(/last_provider_check/);
+      await expect(q(`INSERT INTO subscriptions(user_id, name, token_enc, token_hint, position, provider) VALUES ($1, 's', '\\x00', '1234', 0, 'qwen')`, [uid])).rejects.toThrow(
+        /subscriptions_provider_check/,
+      );
+      expect(await migrate(t14.pool)).toEqual(['064_provider_without_check']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+      await t14.drop();
+    }
+  });
+
+  it('064_provider_without_check: a CHECK with a name the migration does not know is dropped too, and none that lists providers is left', async () => {
+    const t16 = await createTestDb({ migrated: false });
+    const dir = fileURLToPath(new URL(`../../../node_modules/.cache/agent-hub-m064b-migrations-${process.pid}/`, import.meta.url));
+    try {
+      await mkdir(dir, { recursive: true });
+      for (const f of await readdir(MIGRATIONS_DIR)) if (!f.startsWith('064_')) await copyFile(`${MIGRATIONS_DIR}/${f}`, `${dir}/${f}`);
+      await migrate(t16.pool, { dir });
+      const q = (text: string, values: unknown[] = []) => t16.pool.query(text, values);
+      await q(`ALTER TABLE sessions RENAME CONSTRAINT sessions_provider_check TO weird_sessions_check`);
+      await q(`ALTER TABLE subscriptions DROP CONSTRAINT subscriptions_provider_check`);
+      await q(`ALTER TABLE subscriptions ADD CONSTRAINT subs_prov_old CHECK (provider IN ('claude', 'codex'))`);
+      await q(`ALTER TABLE user_preferences ADD CONSTRAINT second_check CHECK (last_provider IS NULL OR last_provider IN ('claude', 'codex', 'qwen'))`);
+      await q(await readFile(`${MIGRATIONS_DIR}/064_provider_without_check.up.sql`, 'utf8'));
+      const left = await q(
+        `SELECT conname FROM pg_constraint WHERE contype = 'c' AND conrelid IN ('sessions'::regclass, 'subscriptions'::regclass, 'user_preferences'::regclass) AND pg_get_constraintdef(oid) ~ '(claude|codex|qwen)'`,
+      );
+      expect(left.rows).toEqual([]);
+      const uid = (await q(`INSERT INTO users(email) VALUES ('m064b@test.local') RETURNING id`)).rows[0].id as string;
+      await q(`INSERT INTO user_preferences(user_id, last_provider) VALUES ($1, 'newvendor')`, [uid]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+      await t16.drop();
+    }
+  });
+
+  it('065_session_mcp_disabled: a server name is kept once per session, a deleted session takes its rows; down drops the table', async () => {
+    const t15 = await createTestDb({ migrated: false });
+    const dir = fileURLToPath(new URL(`../../../node_modules/.cache/agent-hub-m065-migrations-${process.pid}/`, import.meta.url));
+    try {
+      await mkdir(dir, { recursive: true });
+      for (const f of await readdir(MIGRATIONS_DIR)) if (!f.startsWith('065_')) await copyFile(`${MIGRATIONS_DIR}/${f}`, `${dir}/${f}`);
+      await migrate(t15.pool, { dir });
+      const q = (text: string, values: unknown[] = []) => t15.pool.query(text, values);
+      const exists = async () => (await q(`SELECT 1 FROM information_schema.tables WHERE table_name = 'session_mcp_disabled'`)).rowCount === 1;
+      expect(await exists()).toBe(false);
+      await q(await readFile(`${MIGRATIONS_DIR}/065_session_mcp_disabled.up.sql`, 'utf8'));
+      expect(await exists()).toBe(true);
+      const uid = (await q(`INSERT INTO users(email) VALUES ('m065@test.local') RETURNING id`)).rows[0].id as string;
+      await q(`INSERT INTO runners(id,user_id,name,home_dir) VALUES ('m065',$1,'M','/home/m')`, [uid]);
+      const session = async (psid: string) =>
+        (await q(`INSERT INTO sessions(user_id,runner_id,provider_session_id,source,status) VALUES ($1,'m065',$2,'hub','closed') RETURNING id`, [uid, psid])).rows[0].id as string;
+      const a = await session('00000000-0000-4000-8000-0000000000a1');
+      const b = await session('00000000-0000-4000-8000-0000000000b1');
+      await q(`INSERT INTO session_mcp_disabled(session_id, server_name) VALUES ($1, 'git'), ($1, 'fs'), ($2, 'git')`, [a, b]);
+      await expect(q(`INSERT INTO session_mcp_disabled(session_id, server_name) VALUES ($1, 'git')`, [a])).rejects.toThrow(/duplicate key/);
+      await q(`DELETE FROM sessions WHERE id = $1`, [a]);
+      expect((await q(`SELECT session_id, server_name FROM session_mcp_disabled`)).rows).toEqual([{ session_id: b, server_name: 'git' }]);
+      await q(await readFile(`${MIGRATIONS_DIR}/065_session_mcp_disabled.down.sql`, 'utf8'));
+      expect(await exists()).toBe(false);
+      expect(await migrate(t15.pool)).toEqual(['065_session_mcp_disabled']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+      await t15.drop();
+    }
+  });
+
+  it('062_utility_model: existing users get Claude and its model, rows are created for users without preferences, a later user has NULL; down drops the columns', async () => {
+    const t12 = await createTestDb({ migrated: false });
+    const dir = fileURLToPath(new URL(`../../../node_modules/.cache/agent-hub-m062-migrations-${process.pid}/`, import.meta.url));
+    try {
+      await mkdir(dir, { recursive: true });
+      for (const f of await readdir(MIGRATIONS_DIR)) if (!f.startsWith('062_')) await copyFile(`${MIGRATIONS_DIR}/${f}`, `${dir}/${f}`);
+      await migrate(t12.pool, { dir });
+      const q = (text: string, values: unknown[] = []) => t12.pool.query(text, values);
+      const withPrefs = (await q(`INSERT INTO users(email) VALUES ('m062a@test.local') RETURNING id`)).rows[0].id;
+      const without = (await q(`INSERT INTO users(email) VALUES ('m062b@test.local') RETURNING id`)).rows[0].id;
+      await q(`INSERT INTO user_preferences(user_id, last_provider, idle_timeout_min) VALUES ($1, 'codex', 15)`, [withPrefs]);
+      const hasColumn = async () => (await q(`SELECT 1 FROM information_schema.columns WHERE table_name = 'user_preferences' AND column_name = 'utility_provider'`)).rowCount === 1;
+      expect(await hasColumn()).toBe(false);
+      await q(await readFile(`${MIGRATIONS_DIR}/062_utility_model.up.sql`, 'utf8'));
+      expect(await hasColumn()).toBe(true);
+      const rows = (await q(`SELECT user_id, last_provider, idle_timeout_min, utility_provider, utility_model FROM user_preferences ORDER BY user_id`)).rows;
+      expect(rows).toHaveLength(2);
+      const byUser = (id: string) => rows.find(r => r.user_id === id);
+      expect(byUser(withPrefs)).toMatchObject({ last_provider: 'codex', idle_timeout_min: 15, utility_provider: 'claude', utility_model: 'haiku' });
+      expect(byUser(without)).toMatchObject({ last_provider: null, idle_timeout_min: null, utility_provider: 'claude', utility_model: 'haiku' });
+      // a user created after the migration: no choice yet
+      const later = (await q(`INSERT INTO users(email) VALUES ('m062c@test.local') RETURNING id`)).rows[0].id;
+      await q(`INSERT INTO user_preferences(user_id) VALUES ($1)`, [later]);
+      expect((await q(`SELECT utility_provider, utility_model FROM user_preferences WHERE user_id = $1`, [later])).rows).toEqual([{ utility_provider: null, utility_model: null }]);
+      await q(await readFile(`${MIGRATIONS_DIR}/062_utility_model.down.sql`, 'utf8'));
+      expect(await hasColumn()).toBe(false);
+      expect((await q(`SELECT count(*)::int AS n FROM user_preferences`)).rows[0].n).toBe(3);
+      expect(await migrate(t12.pool)).toEqual(['062_utility_model']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+      await t12.drop();
+    }
+  });
+
+  it('061_provider_registry: adds the nullable runners.provider_registry, keeps the rows; down drops it', async () => {
+    const t11 = await createTestDb({ migrated: false });
+    const dir = fileURLToPath(new URL(`../../../node_modules/.cache/agent-hub-m061-migrations-${process.pid}/`, import.meta.url));
+    try {
+      await mkdir(dir, { recursive: true });
+      for (const f of await readdir(MIGRATIONS_DIR)) if (!f.startsWith('061_')) await copyFile(`${MIGRATIONS_DIR}/${f}`, `${dir}/${f}`);
+      await migrate(t11.pool, { dir });
+      const q = (text: string, values: unknown[] = []) => t11.pool.query(text, values);
+      const uid = (await q(`INSERT INTO users(email) VALUES ('m061@test.local') RETURNING id`)).rows[0].id;
+      await q(`INSERT INTO runners(id,user_id,name,home_dir) VALUES ('m061',$1,'M','/home/m')`, [uid]);
+      const hasColumn = async () => (await q(`SELECT 1 FROM information_schema.columns WHERE table_name = 'runners' AND column_name = 'provider_registry'`)).rowCount === 1;
+      expect(await hasColumn()).toBe(false);
+      await q(await readFile(`${MIGRATIONS_DIR}/061_provider_registry.up.sql`, 'utf8'));
+      expect(await hasColumn()).toBe(true);
+      expect((await q(`SELECT name, provider_registry FROM runners WHERE id = 'm061'`)).rows).toEqual([{ name: 'M', provider_registry: null }]);
+      await q(`UPDATE runners SET provider_registry = $1 WHERE id = 'm061'`, [JSON.stringify([{ id: 'codex' }])]);
+      expect((await q(`SELECT provider_registry FROM runners WHERE id = 'm061'`)).rows).toEqual([{ provider_registry: [{ id: 'codex' }] }]);
+      await q(await readFile(`${MIGRATIONS_DIR}/061_provider_registry.down.sql`, 'utf8'));
+      expect(await hasColumn()).toBe(false);
+      expect((await q(`SELECT name FROM runners WHERE id = 'm061'`)).rows).toEqual([{ name: 'M' }]);
+      expect(await migrate(t11.pool)).toEqual(['061_provider_registry']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+      await t11.drop();
     }
   });
 
@@ -693,7 +1007,8 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
       await migrate(t6.pool);
       const down = await readFile(`${MIGRATIONS_DIR}/022_subscriptions.down.sql`, 'utf8');
       const up = await readFile(`${MIGRATIONS_DIR}/022_subscriptions.up.sql`, 'utf8');
-      // 052, 033, 032 and 026 depend on subscriptions: rolled back first, as a real rollback would
+      // 063, 052, 033, 032 and 026 depend on subscriptions: rolled back first, as a real rollback would
+      await q(await readFile(`${MIGRATIONS_DIR}/063_user_last_subscription.down.sql`, 'utf8'));
       await q(await readFile(`${MIGRATIONS_DIR}/052_codex_subscription_logins.down.sql`, 'utf8'));
       await q(await readFile(`${MIGRATIONS_DIR}/033_subscription_name_per_provider.down.sql`, 'utf8'));
       await q(await readFile(`${MIGRATIONS_DIR}/032_subscription_provider.down.sql`, 'utf8'));
@@ -719,7 +1034,7 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
       await expect(sub('x'.repeat(61))).rejects.toThrow(/check/);
       await q(`INSERT INTO runners (id, user_id, name) VALUES ('hp', $1, 'HP')`, [uid]);
       const sid = (
-        await q(`INSERT INTO sessions (user_id, runner_id, claude_session_id, source, status, subscription_id) VALUES ($1, 'hp', gen_random_uuid(), 'hub', 'waiting', $2) RETURNING id`, [uid, a])
+        await q(`INSERT INTO sessions (user_id, runner_id, provider_session_id, source, status, subscription_id) VALUES ($1, 'hp', gen_random_uuid(), 'hub', 'waiting', $2) RETURNING id`, [uid, a])
       ).rows[0].id as string;
       await q(`UPDATE users SET last_subscription_id = $1 WHERE id = $2`, [a, uid]);
       await q(`INSERT INTO session_turns (user_id, session_id, runner_id, subscription_id, ended_at, is_error, failure) VALUES ($1, $2, 'hp', $3, now(), true, 'subscription_limit')`, [uid, sid, a]);
@@ -875,7 +1190,7 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
       expect(await schema()).toEqual(withMcp);
       const uid = (await q(`INSERT INTO users (email) VALUES ('m@x.y') RETURNING id`)).rows[0].id as string;
       await q(`INSERT INTO runners (id, user_id, name) VALUES ('mcp-r', $1, 'R')`, [uid]);
-      const sid = (await q(`INSERT INTO sessions (user_id, runner_id, claude_session_id, source, status) VALUES ($1, 'mcp-r', gen_random_uuid(), 'hub', 'waiting') RETURNING id`, [uid])).rows[0]
+      const sid = (await q(`INSERT INTO sessions (user_id, runner_id, provider_session_id, source, status) VALUES ($1, 'mcp-r', gen_random_uuid(), 'hub', 'waiting') RETURNING id`, [uid])).rows[0]
         .id as string;
       expect((await q(`SELECT mcp_servers, mcp_observed_at, mcp_problems FROM sessions WHERE id = $1`, [sid])).rows[0]).toEqual({ mcp_servers: null, mcp_observed_at: null, mcp_problems: 0 });
       await q(`UPDATE sessions SET mcp_servers = $2, mcp_problems = 1, mcp_observed_at = now() WHERE id = $1`, [

@@ -361,7 +361,7 @@ describe('multi-user (integration)', () => {
       const plain = await create('Брошенная 2');
       const userId = (await q(`SELECT user_id FROM runners WHERE id = $1`, [plain.runner.id])).rows[0].user_id as string;
       // 006: a transcript file of the runner (no ON DELETE)
-      await q(`INSERT INTO transcript_files (user_id, runner_id, claude_session_id, rel_key, rel_path, kind) VALUES ($1, $2, gen_random_uuid(), 'p/a.jsonl', 'p/a.jsonl', 'main')`, [
+      await q(`INSERT INTO transcript_files (user_id, runner_id, provider_session_id, rel_key, rel_path, kind) VALUES ($1, $2, gen_random_uuid(), 'p/a.jsonl', 'p/a.jsonl', 'main')`, [
         userId,
         withFile.runner.id,
       ]);
@@ -369,7 +369,7 @@ describe('multi-user (integration)', () => {
       const other = await create('Машина сессии');
       await q(`UPDATE runners SET state = 'active' WHERE id = $1`, [other.runner.id]);
       const sid = (
-        await q(`INSERT INTO sessions (user_id, runner_id, claude_session_id, source, status, cwd) VALUES ($1, $2, gen_random_uuid(), 'hub', 'closed', '/x') RETURNING id`, [userId, other.runner.id])
+        await q(`INSERT INTO sessions (user_id, runner_id, provider_session_id, source, status, cwd) VALUES ($1, $2, gen_random_uuid(), 'hub', 'closed', '/x') RETURNING id`, [userId, other.runner.id])
       ).rows[0].id as string;
       await q(`INSERT INTO handoff_drafts (user_id, session_id, status, runner_id) VALUES ($1, $2, 'ready', $3)`, [userId, sid, withDraft.runner.id]);
       // a table of a later migration that forgot ON DELETE: the foreign-key violation skips the runner

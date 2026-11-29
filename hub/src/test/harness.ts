@@ -294,3 +294,12 @@ export function connectUi(wsBase: string, session: string) {
 
 /** The mini vault of the catalogue fixtures (INDEX.md, 40-automation/repos.txt copied from the vault 2026-10-26). */
 export const FIXTURE_VAULT = fileURLToPath(new URL('../projects/fixtures/vault', import.meta.url));
+
+/** The utility model of the allowed user (change provider-unification D4): a user created after migration 062 has none. */
+export async function setUtilityChoice(t: Pick<TestHub, 'tdb'>, provider = 'claude', model = 'haiku', email = ALLOWED_EMAIL): Promise<void> {
+  await t.tdb.pool.query(
+    `INSERT INTO user_preferences(user_id, utility_provider, utility_model) SELECT id, $2, $3 FROM users WHERE email = $1
+     ON CONFLICT (user_id) DO UPDATE SET utility_provider = EXCLUDED.utility_provider, utility_model = EXCLUDED.utility_model`,
+    [email, provider, model],
+  );
+}

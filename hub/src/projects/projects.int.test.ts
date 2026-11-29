@@ -52,7 +52,7 @@ describe('projects (integration)', () => {
     // a chunk also writes S3, the registry and the touches: 5 s is not enough in a loaded full run
     await waitFor(() => got.filter(m => m.type === 'repl.ack' && m.payload.relPath === rel).length > n, 20_000);
     await t.hub.projects.flush();
-    return (await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE claude_session_id = $1`, [sid])).rows[0]!.id;
+    return (await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE provider_session_id = $1`, [sid])).rows[0]!.id;
   }
 
   beforeAll(async () => {

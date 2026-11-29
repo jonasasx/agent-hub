@@ -11,7 +11,7 @@ import { useState } from 'react';
 import type { Provider, RunnerView } from '../../api/types';
 import { useStore } from '../../store';
 import { t, useT } from '../../i18n';
-import { connectorsHint, activeSubs, choiceWarning, formField, initialChoice, optionLabel, outdatedText, subName } from './model';
+import { connectorsHint, connectorsHintFor, activeSubs, choiceWarning, formField, initialChoice, optionLabel, outdatedText, subName } from './model';
 
 /** «Подписка «X» выведена — выберите другую»: the explicit choice left the active list (QA on prod, 6.6). */
 export function goneText(name: string | null): string {
@@ -67,7 +67,16 @@ export function subscriptionChoice(
   };
 }
 
-export function useSubscriptionChoice(runner: RunnerView | undefined, provider: Provider = 'claude'): SubscriptionChoice {
+/**
+ * Does the launch of `provider` on the machine go under a subscription of the registry: the id the form would send (`send`), as the hub
+ * reads it (`cred`). `picked` — the explicit choice of the form, null — the hub's default. The one «under a subscription» of the forms.
+ */
+export function sendsSubscription(subs: ReturnType<typeof useStore.getState>['subs'], runner: RunnerView | undefined, provider: Provider, picked: string | null = null): boolean {
+  const noop = () => undefined;
+  return subscriptionChoice(subs, runner, provider, picked, undefined, noop, noop).send !== undefined;
+}
+
+export function useSubscriptionChoice(runner: RunnerView | undefined, provider: Provider): SubscriptionChoice {
   const subs = useStore(s => s.subs);
   const [picked, setPicked] = useState<string | null>(null);
   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
@@ -85,7 +94,7 @@ export function unavailableText(subs: ReturnType<typeof useStore.getState>['subs
 export function SubscriptionField({
   id,
   runner,
-  provider = 'claude',
+  provider,
   value,
   onChange,
   error,
@@ -93,7 +102,7 @@ export function SubscriptionField({
 }: {
   id: string;
   runner: RunnerView | undefined;
-  provider?: Provider;
+  provider: Provider;
   value: string;
   onChange: (id: string) => void;
   error?: string;
@@ -121,7 +130,7 @@ export function SubscriptionField({
   // the explicit choice left the active list: a disabled option with its name, the text says to pick another
   const gone = value !== '' && !active.some(s => s.id === value);
   const errText = gone ? goneText(subName(subs, value)) : error && unavailableId ? unavailableText(subs, unavailableId, value) : error;
-  const describedBy = [errText ? `${id}-err` : null, warning ? `${id}-warn` : null, provider === 'claude' && subs?.connectorsHint ? `${id}-hint` : null].filter(Boolean).join(' ') || undefined;
+  const describedBy = [errText ? `${id}-err` : null, warning ? `${id}-warn` : null, connectorsHintFor(subs, provider) ? `${id}-hint` : null].filter(Boolean).join(' ') || undefined;
   return (
     <div className="field">
       <label htmlFor={id}>{t('subscriptions.field.label')}</label>
@@ -147,7 +156,7 @@ export function SubscriptionField({
           {warning.text}
         </span>
       )}
-      {provider === 'claude' && subs?.connectorsHint && (
+      {connectorsHintFor(subs, provider) && (
         <span className="hint" id={`${id}-hint`}>
           {connectorsHint()}
         </span>

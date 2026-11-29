@@ -26,10 +26,13 @@ import {
   providerSchema,
   deviceLoginProviderSchema,
   wakeRequestSchema,
+  backgroundSessionRequestSchema,
   restartSessionRequestSchema,
   projectSuggestionAnswerSchema,
   resolveSessionRefsSchema,
   sessionPreferencesRequestSchema,
+  utilityPreferencesRequestSchema,
+  type UtilityPreferences,
   type SessionPreferences,
   type SessionRefView,
   type EventsPage,
@@ -53,11 +56,12 @@ import { listRunnerViews } from '../runners/repo.js';
 import { eventsPage, getSessionContext, projectRef, resolveSessionRefs, selectSessions } from '../sessions/repo.js';
 import { HttpError, type SessionService } from '../sessions/service.js';
 import type { HandoffService } from '../sessions/handoff.js';
+import type { UtilityService } from '../utility/service.js';
 import { getSubagent, listHubChildren, listSubagents, runFile, subagentEventsPage } from '../subagents/repo.js';
 import { listBackground } from '../subagents/background.js';
 import { searchSessions } from '../sessions/search.js';
 import { registerFileRoutes, type FsRouteOptions } from './files.js';
-import { LOCALE_IDS, type Provider } from '@agent-hub/shared';
+import { LOCALE_IDS, MACHINE_LOGIN_PROVIDER, type Provider } from '@agent-hub/shared';
 import { render, tr } from '../i18n.js';
 import { tx } from '../texts.js';
 
@@ -85,13 +89,14 @@ export function registerApi(
     agents: AgentGateway;
     sessions: SessionService;
     handoff: HandoffService;
+    utility: UtilityService;
     detection: CatalogDetection;
     /** Tests: limits and timeouts of the file explorer routes. */
     files?: Partial<FsRouteOptions>;
     /** The hub's agent build version («устарела», spec runner-enrollment). */ latestAgent: () => string | null;
   },
 ): void {
-  const { db, sessions, handoff, agents, latestAgent, detection } = deps;
+  const { db, sessions, handoff, utility, agents, latestAgent, detection } = deps;
 
   app.setErrorHandler((err, req, reply: FastifyReply) => {
     if (err instanceof HttpError) {
@@ -173,6 +178,14 @@ export function registerApi(
       .execute();
     await sessions.idleDefaultsChanged(userId);
     return { idleTimeoutMin, hubIdleTimeoutMin: sessions.hubIdleTimeoutMin };
+  });
+
+  // provider-unification D4: the utility model (title, handoff draft, project classifier) — provider and model of the user's choice
+  app.get('/api/preferences/utility', async (req): Promise<UtilityPreferences> => utility.preferences(req.user!.id));
+
+  app.put('/api/preferences/utility', async (req): Promise<UtilityPreferences> => {
+    const { provider, model } = parse(utilityPreferencesRequestSchema, req.body);
+    return utility.choose(req.user!.id, provider, model);
   });
 
   app.get('/api/preferences/launch', async (req): Promise<{ runnerId: string | null; provider: Provider | null }> => {
@@ -585,10 +598,10 @@ export function registerApi(
     return v;
   }
 
-  /** agent-providers: ?provider=codex: the models of that provider; absent: Claude, as before. */
+  /** agent-providers: ?provider=…: the models of that provider; absent: the machine-login provider, as before the parameter (a client that predates it). */
   app.get('/api/models', async req => {
     const q = parse(modelsQuerySchema, req.query);
-    return sessions.listModels(req.user!.id, q.provider ?? 'claude');
+    return sessions.listModels(req.user!.id, q.provider ?? MACHINE_LOGIN_PROVIDER);
   });
 
   // ---------- providers of a machine (agent-providers D10) ----------
@@ -634,8 +647,8 @@ export function registerApi(
     try {
       await db
         .insertInto('user_preferences')
-        .values({ user_id: userId, last_runner_id: b.runnerId, last_provider: b.provider ?? 'claude' })
-        .onConflict(oc => oc.column('user_id').doUpdateSet({ last_runner_id: b.runnerId, last_provider: b.provider ?? 'claude' }))
+        .values({ user_id: userId, last_runner_id: b.runnerId, last_provider: session.provider })
+        .onConflict(oc => oc.column('user_id').doUpdateSet({ last_runner_id: b.runnerId, last_provider: session.provider }))
         .execute();
     } catch (err) {
       req.log.warn({ err, userId, runnerId: b.runnerId }, 'launch preferences could not be stored');
@@ -717,6 +730,12 @@ export function registerApi(
 
   app.post('/api/sessions/:id/interrupt', async (req, reply) => {
     return reply.code(202).send({ session: await sessions.interrupt(req.user!.id, (req.params as { id: string }).id) });
+  });
+
+  /** Requirement (background-foreground-command): Перевод идущей команды в фон. */
+  app.post('/api/sessions/:id/background', async req => {
+    const b = parse(backgroundSessionRequestSchema, req.body ?? {});
+    return sessions.moveToBackground(req.user!.id, (req.params as { id: string }).id, b);
   });
 
   /** Requirement: Ручное усыпление сессии. */

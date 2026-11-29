@@ -39,7 +39,7 @@ describe('taking a Drive import over (Postgres)', () => {
   const store = new CountingStore();
   let repl: Replication;
   const files = async (sid: string) =>
-    (await t.pool.query(`SELECT rel_path, acked_line, superseded_at IS NOT NULL AS superseded FROM transcript_files WHERE claude_session_id = $1 ORDER BY id`, [sid])).rows;
+    (await t.pool.query(`SELECT rel_path, acked_line, superseded_at IS NOT NULL AS superseded FROM transcript_files WHERE provider_session_id = $1 ORDER BY id`, [sid])).rows;
 
   /** An import of `n` lines in chunks of 500 (one raw segment each, ~5 MB). */
   async function imported(n: number): Promise<{ sid: string; lines: string[] }> {
@@ -115,7 +115,7 @@ describe('taking a Drive import over (Postgres)', () => {
     });
     expect(store.reads[0]).toBe(`${prefix}full.jsonl.zst`);
     expect(await files(sid)).toEqual([{ rel_path: live, acked_line: '1001', superseded: false }]);
-    expect(Number((await t.pool.query(`SELECT count(*) AS n FROM events WHERE session_id = (SELECT id FROM sessions WHERE claude_session_id = $1)`, [sid])).rows[0].n)).toBe(1001);
+    expect(Number((await t.pool.query(`SELECT count(*) AS n FROM events WHERE session_id = (SELECT id FROM sessions WHERE provider_session_id = $1)`, [sid])).rows[0].n)).toBe(1001);
   });
 
   it('rawLines: an object lost to the nightly merge is found again in a second listing; a second loss is a gap', async () => {

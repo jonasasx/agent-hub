@@ -5,16 +5,29 @@ import { mockFetch, resetStore, runner, session } from '../../test/factories';
 import { handleServerMessage } from '../workspace/actions';
 import { loadSubscriptions, reorder, switchSubscription } from './actions';
 import { SUB_A, SUB_B, SUB_C, subView, subsResponse } from './fixtures';
-import { formField, headState, initialChoice, limitUntil, moved, movedBefore, optionLabel, protocolAtLeast, usageRange } from './model';
+import { connectorsHintFor, formField, headState, initialChoice, limitUntil, moved, movedBefore, optionLabel, protocolAtLeast, usageRange } from './model';
 
 describe('subscriptions model', () => {
+  // provider-unification 4.3: the hub says per provider whether a subscription costs the connectors of its own account
+  it('the connectors hint follows the data of the provider, not its name', () => {
+    const subs = subsResponse({
+      connectorsHint: true,
+      byProvider: { claude: { lastChoiceId: null, defaultId: null, connectorsHint: true }, codex: { lastChoiceId: null, defaultId: null, connectorsHint: false } },
+    });
+    expect(connectorsHintFor(subs, 'claude')).toBe(true);
+    expect(connectorsHintFor(subs, 'codex')).toBe(false);
+    expect(connectorsHintFor(subs, 'qwen')).toBe(false);
+    expect(connectorsHintFor({ ...subs, connectorsHint: false }, 'claude')).toBe(false);
+    expect(connectorsHintFor(null, 'claude')).toBe(false);
+  });
+
   it('protocolAtLeast compares dotted versions numerically', () => {
-    expect(protocolAtLeast('1.4')).toBe(true);
-    expect(protocolAtLeast('1.10')).toBe(true);
-    expect(protocolAtLeast('2.0')).toBe(true);
-    expect(protocolAtLeast('1.3')).toBe(false);
-    expect(protocolAtLeast(null)).toBe(false);
-    expect(protocolAtLeast('x')).toBe(false);
+    expect(protocolAtLeast('1.4', '1.4')).toBe(true);
+    expect(protocolAtLeast('1.10', '1.4')).toBe(true);
+    expect(protocolAtLeast('2.0', '1.4')).toBe(true);
+    expect(protocolAtLeast('1.3', '1.4')).toBe(false);
+    expect(protocolAtLeast(null, '1.4')).toBe(false);
+    expect(protocolAtLeast('x', '1.4')).toBe(false);
   });
 
   it('a limit shows until it resets; a rejected token is marked in the option', () => {
@@ -26,24 +39,24 @@ describe('subscriptions model', () => {
   });
 
   it('Последний выбор: the default if active, else the first active one; retired ones are not offered', () => {
-    expect(initialChoice(subsResponse({ defaultId: SUB_B, lastChoiceId: SUB_B }))).toBe(SUB_B);
+    expect(initialChoice(subsResponse({ defaultId: SUB_B, lastChoiceId: SUB_B }), 'claude')).toBe(SUB_B);
     const r = subsResponse({ subscriptions: [subView({ retired: true }), subView({ id: SUB_B, name: 'Pro', position: 1 })], defaultId: SUB_A });
-    expect(initialChoice(r)).toBe(SUB_B);
-    expect(initialChoice(null)).toBe('');
+    expect(initialChoice(r, 'claude')).toBe(SUB_B);
+    expect(initialChoice(null, 'claude')).toBe('');
   });
 
   it('Поведение без подписок / Агент без поддержки подписок: the form field', () => {
-    expect(formField(null, runner())).toBe('hidden');
-    expect(formField(subsResponse({ subscriptions: [subView({ retired: true })] }), runner())).toBe('hidden');
-    expect(formField(subsResponse(), runner({ protocolVersion: '1.3' }))).toBe('outdated');
-    expect(formField(subsResponse(), runner({ protocolVersion: '1.4' }))).toBe('select');
+    expect(formField(null, runner(), 'claude')).toBe('hidden');
+    expect(formField(subsResponse({ subscriptions: [subView({ retired: true })] }), runner(), 'claude')).toBe('hidden');
+    expect(formField(subsResponse(), runner({ protocolVersion: '1.3' }), 'claude')).toBe('outdated');
+    expect(formField(subsResponse(), runner({ protocolVersion: '1.4' }), 'claude')).toBe('select');
   });
 
   it('a hub without SUBSCRIPTION_TOKEN_KEY (enabled: false): no field and no switch even with subscriptions in the registry', () => {
     const off = subsResponse({ enabled: false });
     const r4 = runner({ protocolVersion: '1.4' });
     expect(off.subscriptions.length).toBeGreaterThan(0);
-    expect(formField(off, r4)).toBe('hidden');
+    expect(formField(off, r4, 'claude')).toBe('hidden');
     expect(headState(session({ processAlive: true, subscription: { id: SUB_A, name: 'Max' }, subscriptionMode: 'subscription' }), off, r4)).toEqual({ kind: 'hidden' });
     expect(headState(session({ processAlive: false, status: 'sleeping', subscriptionMode: 'none' }), off, r4)).toEqual({ kind: 'hidden' });
   });

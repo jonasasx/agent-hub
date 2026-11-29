@@ -1,6 +1,16 @@
 import { Kysely, PostgresDialect, type ColumnType, type Generated } from 'kysely';
 import pg from 'pg';
-import type { McpGatewayFailureReason, McpGatewayLimits, McpServerSnapshot, ModelOption, Provider, ProviderStatus, SessionContextPayload } from '@agent-hub/shared';
+import type {
+  McpGatewayFailureReason,
+  McpGatewayLimits,
+  McpServerSnapshot,
+  ModelOption,
+  Provider,
+  ProviderRegistryEntry,
+  ProviderStatus,
+  SessionContextPayload,
+  SubscriptionProvider,
+} from '@agent-hub/shared';
 
 type Timestamp = ColumnType<Date, Date | string | undefined, Date | string>;
 
@@ -8,9 +18,9 @@ export interface UsersTable {
   id: Generated<string>;
   email: string;
   created_at: Generated<Date>;
-  /** claude-subscriptions P2: the last explicitly chosen subscription (one per user, for every client). */
+  /** claude-subscriptions P2: the last explicitly chosen subscription (one per user, for every client). Since 063 the choice lives in `user_last_subscription`; the column is kept for a rollback and not read. */
   last_subscription_id: ColumnType<string | null, string | null | undefined, string | null>;
-  /** provider-parity (032): the same for Codex subscriptions. */
+  /** provider-parity (032): the same for device-code subscriptions (kept and not read since 063). */
   last_codex_subscription_id: ColumnType<string | null, string | null | undefined, string | null>;
   /** multi-user (023): `admin` only from OIDC_ALLOWED_EMAILS at start. */
   role: Generated<'admin' | 'user'>;
@@ -131,6 +141,8 @@ export interface RunnersTable {
   mcp_probe_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
   /** 031 (agent-providers D3): providers other than Claude from hello/agent.status of 1.10; null — never reported. */
   providers: ColumnType<ProviderStatus[] | null, string | null | undefined, string | null>;
+  /** 061 (provider-unification D3): `providerRegistry` of hello/agent.status of 1.23 as reported; null — an agent below 1.23 or never reported. */
+  provider_registry: ColumnType<ProviderRegistryEntry[] | null, string | null | undefined, string | null>;
   /** 058 (hub-model-list): the Claude models the machine's agent reported at the last session start; null — never reported. */
   claude_models: ColumnType<ModelOption[] | null, string | null | undefined, string | null>;
 }
@@ -150,7 +162,7 @@ export interface SessionsTable {
   id: Generated<string>;
   user_id: string;
   runner_id: string;
-  claude_session_id: string;
+  provider_session_id: string;
   cwd: string | null;
   git_branch: string | null;
   git_remote: string | null;
@@ -226,7 +238,7 @@ export interface TranscriptFilesTable {
   user_id: string;
   session_id: string | null;
   runner_id: string;
-  claude_session_id: string;
+  provider_session_id: string;
   /** rel_path, lower-cased on Windows runners (D4). */
   rel_key: string;
   raw_segments: Generated<number>;
@@ -375,6 +387,9 @@ export interface UserPreferencesTable {
   locale: string | null;
   /** change session-sleep-controls D1: the default idle timeout of the user's sessions, minutes; NULL — the hub's, 0 — never. */
   idle_timeout_min: Generated<number | null>;
+  /** change provider-unification D4: the provider and the model of the utility turns (title, handoff, classifier); NULL — not chosen yet. */
+  utility_provider: Generated<Provider | null>;
+  utility_model: Generated<string | null>;
 }
 export interface ProjectSuggestionsTable {
   user_id: string;
@@ -406,6 +421,12 @@ export interface SessionProjectsTable {
   created_at: Generated<Date>;
 }
 
+/** 065: the MCP servers switched off for a session of a provider whose mcpActions is 'restart'. */
+export interface SessionMcpDisabledTable {
+  session_id: string;
+  server_name: string;
+}
+
 export interface PathTouchesTable {
   session_id: string;
   file_id: string;
@@ -426,7 +447,7 @@ export interface ClassificationLabelsTable {
 /** meta.json of subagents of a session not known yet (migration 020). */
 export interface PendingAgentMetaTable {
   runner_id: string;
-  claude_session_id: string;
+  provider_session_id: string;
   agent_id: string;
   meta: Json;
   received_at: Generated<Date>;
@@ -564,7 +585,7 @@ export interface SubscriptionsTable {
   token_enc: Buffer;
   token_hint: string;
   /** provider-parity (032): claude — the setup-token; codex — the auth.json of a CODEX_HOME in token_enc. */
-  provider: Generated<'claude' | 'codex'>;
+  provider: Generated<SubscriptionProvider>;
   position: number;
   auto_switch: Generated<boolean>;
   retired_at: Date | null;
@@ -744,6 +765,13 @@ export interface McpRegistryAuditTable {
   created_at: Generated<Date>;
 }
 
+/** 063 (provider-unification D7): the last explicit choice of a subscription, per user and provider. */
+export interface UserLastSubscriptionTable {
+  user_id: string;
+  provider: SubscriptionProvider;
+  subscription_id: string;
+}
+
 export interface Database {
   users: UsersTable;
   auth_sessions: AuthSessionsTable;
@@ -763,7 +791,9 @@ export interface Database {
   hidden_project_groups: HiddenProjectGroupsTable;
   project_bindings: ProjectBindingsTable;
   user_preferences: UserPreferencesTable;
+  user_last_subscription: UserLastSubscriptionTable;
   session_projects: SessionProjectsTable;
+  session_mcp_disabled: SessionMcpDisabledTable;
   project_suggestions: ProjectSuggestionsTable;
   project_classifier_usage: ProjectClassifierUsageTable;
   path_touches: PathTouchesTable;

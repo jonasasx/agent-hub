@@ -5,6 +5,7 @@ import { IDLE_TIMEOUT_CHOICES, type SessionPreferences } from '../../api/types';
 import { api, ApiError } from '../../api/client';
 import { useT } from '../../i18n';
 import { useStore } from '../../store';
+import { UtilityModelBlock } from '../utility/UtilityModelBlock';
 import { idleLabel } from '../workspace/actions';
 
 export function SessionsPage() {
@@ -49,29 +50,32 @@ export function SessionsPage() {
   const label = (m: number) => (m === 0 ? t('chat.idle.never') : t('chat.idle.choice', { label: idleLabel(m) }));
 
   return (
-    <section aria-labelledby="set-sessions">
-      <div className="set-head">
-        <h2 id="set-sessions">{t('settings.sessions.title')}</h2>
-      </div>
-      <p className="hint">{t('settings.sessions.hint')}</p>
-      {failed ? (
-        <p className="hint" role="alert">
-          {t('settings.sessions.loadFailed')}
-        </p>
-      ) : prefs ? (
-        <div className="lang-list" role="radiogroup" aria-label={t('settings.sessions.group')} aria-busy={busy}>
-          <label className={`lang-opt${prefs.idleTimeoutMin === null ? ' on' : ''}`}>
-            <input type="radio" name="idle-default" checked={prefs.idleTimeoutMin === null} onChange={() => void choose(null)} />
-            <span>{t('settings.sessions.hub', { label: idleLabel(prefs.hubIdleTimeoutMin) })}</span>
-          </label>
-          {IDLE_TIMEOUT_CHOICES.map(m => (
-            <label key={m} className={`lang-opt${prefs.idleTimeoutMin === m ? ' on' : ''}`}>
-              <input type="radio" name="idle-default" checked={prefs.idleTimeoutMin === m} onChange={() => void choose(m)} />
-              <span>{label(m)}</span>
-            </label>
-          ))}
+    <>
+      <section aria-labelledby="set-sessions">
+        <div className="set-head">
+          <h2 id="set-sessions">{t('settings.sessions.title')}</h2>
         </div>
-      ) : null}
-    </section>
+        <p className="hint">{t('settings.sessions.hint')}</p>
+        {failed ? (
+          <p className="hint" role="alert">
+            {t('settings.sessions.loadFailed')}
+          </p>
+        ) : prefs ? (
+          <div className="lang-list" role="radiogroup" aria-label={t('settings.sessions.group')} aria-busy={busy}>
+            <label className={`lang-opt${prefs.idleTimeoutMin === null ? ' on' : ''}`}>
+              <input type="radio" name="idle-default" checked={prefs.idleTimeoutMin === null} onChange={() => void choose(null)} />
+              <span>{t('settings.sessions.hub', { label: idleLabel(prefs.hubIdleTimeoutMin) })}</span>
+            </label>
+            {IDLE_TIMEOUT_CHOICES.map(m => (
+              <label key={m} className={`lang-opt${prefs.idleTimeoutMin === m ? ' on' : ''}`}>
+                <input type="radio" name="idle-default" checked={prefs.idleTimeoutMin === m} onChange={() => void choose(m)} />
+                <span>{label(m)}</span>
+              </label>
+            ))}
+          </div>
+        ) : null}
+      </section>
+      <UtilityModelBlock />
+    </>
   );
 }

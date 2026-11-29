@@ -9,13 +9,12 @@
  * The answer goes as `POST …/permissions/:id {decision:'allow', answers}` or `{decision:'deny', message}`; a decision
  * from another window resolves the request and the card turns into a note (transcript.ts).
  */
-import { useContext, useId, useState } from 'react';
+import { useId, useState } from 'react';
 import type { DecideExtra } from '../../api/client';
 import type { PermissionDecision, PermissionView } from '../../api/types';
 import { t, useT } from '../../i18n';
 import { Markdown } from './Markdown';
-import { AgentProvider } from './agentName';
-import { PROVIDER_LABELS } from '../../api/types';
+import { useAgentLabel } from './agentName';
 import { useUnsavedInput } from '../update/unsaved';
 
 export interface AskOption {
@@ -78,7 +77,7 @@ type Decide = (d: PermissionDecision, extra?: DecideExtra) => void;
 
 export function QuestionCard({ request, disabled, onDecide }: { request: PermissionView; disabled: boolean; onDecide: Decide }) {
   const t = useT();
-  const agent = PROVIDER_LABELS[useContext(AgentProvider)];
+  const agent = useAgentLabel();
   const qs = questionsOf(request);
   const base = useId();
   const [picked, setPicked] = useState<Record<number, string[]>>({});
@@ -170,7 +169,7 @@ export function QuestionCard({ request, disabled, onDecide }: { request: Permiss
 
 export function PlanCard({ request, disabled, onDecide }: { request: PermissionView; disabled: boolean; onDecide: Decide }) {
   const t = useT();
-  const agent = PROVIDER_LABELS[useContext(AgentProvider)];
+  const agent = useAgentLabel();
   const plan = typeof request.input?.plan === 'string' ? request.input.plan : '';
   const [more, setMore] = useState(false);
   const [comment, setComment] = useState('');

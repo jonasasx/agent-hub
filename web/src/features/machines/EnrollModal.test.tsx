@@ -185,6 +185,9 @@ describe('EnrollModal', () => {
     expect(screen.getByText('Нет доступа к защищённым папкам macOS.')).toBeInTheDocument();
     expect(screen.getByText(/Полный доступ к диску/)).toBeInTheDocument();
     expect(screen.getByText('~/.agent-hub/bin/agent-hub login')).toBeInTheDocument();
+    // the label of the command names the provider, the placeholder is filled
+    expect(screen.getByLabelText('Команда входа в Claude')).toHaveTextContent('~/.agent-hub/bin/agent-hub login');
+    expect(document.body.innerHTML).not.toContain('{provider}');
     expect(await screen.findByRole('button', { name: 'Начать первую сессию' })).toBeInTheDocument();
   });
 

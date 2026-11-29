@@ -40,11 +40,23 @@ export interface QwenConfig {
   model: string | null;
 }
 
+function hasUserinfo(address: string): boolean {
+  try {
+    const u = new URL(address);
+    return u.username !== '' || u.password !== '';
+  } catch {
+    // not an address the agent can parse: the check cannot say anything, and the CLI will not use it either
+    return false;
+  }
+}
+
 /** Qwen is configured only when both the address and the key are set; the base address has no trailing slash. */
 export function qwenFromEnv(env: NodeJS.ProcessEnv = process.env): QwenConfig | null {
   const baseUrl = env.QWEN_OPENAI_BASE_URL?.trim().replace(/\/+$/, '');
   const apiKey = env.QWEN_OPENAI_API_KEY?.trim();
   if (!baseUrl || !apiKey) return null;
+  // the address goes into logs, errors of the endpoint and the environment of the CLI: the key has its own variable
+  if (hasUserinfo(baseUrl)) throw new Error('QWEN_OPENAI_BASE_URL must not carry a user name or a password; the key goes in QWEN_OPENAI_API_KEY');
   return { baseUrl, apiKey, model: env.QWEN_MODEL?.trim() || null };
 }
 

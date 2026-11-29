@@ -56,7 +56,7 @@ describe('ProfileMenu', () => {
     expect(within(menu).getByText('администратор')).toBeInTheDocument();
     expect(within(menu).getByText('Настройки')).toBeInTheDocument();
     expect(within(menu).getByText('Рабочее место')).toBeInTheDocument();
-    expect(items(menu)).toEqual(['Машины', 'Подписки', 'Расход', 'Пользователи', 'Безопасность', 'Все настройки8', 'Показать скрытые', 'Сбросить раскладку окон', 'Выйти']);
+    expect(items(menu)).toEqual(['Машины', 'Подписки', 'Расход', 'Пользователи', 'Безопасность', 'Все настройки9', 'Показать скрытые', 'Сбросить раскладку окон', 'Выйти']);
     expect(within(menu).getByRole('menuitem', { name: 'Выйти' })).toHaveClass('m-out');
   });
 
@@ -65,7 +65,7 @@ describe('ProfileMenu', () => {
     render(<ProfileMenu onLogout={() => {}} />);
     const menu = await openMenu();
     expect(within(menu).getByText('пользователь')).toBeInTheDocument();
-    expect(items(menu)).toEqual(['Машины', 'Безопасность', 'Все настройки5', 'Показать скрытые', 'Сбросить раскладку окон', 'Выйти']);
+    expect(items(menu)).toEqual(['Машины', 'Безопасность', 'Все настройки6', 'Показать скрытые', 'Сбросить раскладку окон', 'Выйти']);
   });
 
   it('Все настройки: the menu closes and /settings opens', async () => {

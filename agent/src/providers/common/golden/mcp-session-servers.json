@@ -1,0 +1,258 @@
+{
+  "claude|empty registry": {
+    "mcpServers": {
+      "agent-hub": {
+        "type": "sdk",
+        "name": "agent-hub",
+        "instance": "<sdk instance>"
+      }
+    },
+    "strictMcpConfig": true
+  },
+  "codex|empty registry": {
+    "mcp_servers": {}
+  },
+  "claude|two http servers": {
+    "mcpServers": {
+      "alpha": {
+        "type": "http",
+        "url": "http://127.0.0.1:4321/mcp?server=00000000-0000-4000-8000-000000000101",
+        "headers": {
+          "Authorization": "Bearer tok-101-0c1",
+          "x-agent-session": "00000000-0000-4000-8000-0000000000c1"
+        }
+      },
+      "beta": {
+        "type": "http",
+        "url": "http://127.0.0.1:4321/mcp?server=00000000-0000-4000-8000-000000000102",
+        "headers": {
+          "Authorization": "Bearer tok-102-0c1",
+          "x-agent-session": "00000000-0000-4000-8000-0000000000c1"
+        }
+      },
+      "agent-hub": {
+        "type": "sdk",
+        "name": "agent-hub",
+        "instance": "<sdk instance>"
+      }
+    },
+    "strictMcpConfig": true
+  },
+  "codex|two http servers": {
+    "mcp_servers": {
+      "alpha": {
+        "url": "http://127.0.0.1:4321/mcp?server=00000000-0000-4000-8000-000000000101",
+        "http_headers": {
+          "Authorization": "Bearer tok-101-0c1",
+          "x-agent-session": "00000000-0000-4000-8000-0000000000c1"
+        }
+      },
+      "beta": {
+        "url": "http://127.0.0.1:4321/mcp?server=00000000-0000-4000-8000-000000000102",
+        "http_headers": {
+          "Authorization": "Bearer tok-102-0c1",
+          "x-agent-session": "00000000-0000-4000-8000-0000000000c1"
+        }
+      }
+    }
+  },
+  "claude|disabled, off this machine, needs a secret": {
+    "mcpServers": {
+      "alpha": {
+        "type": "http",
+        "url": "http://127.0.0.1:4321/mcp?server=00000000-0000-4000-8000-000000000101",
+        "headers": {
+          "Authorization": "Bearer tok-101-0c1",
+          "x-agent-session": "00000000-0000-4000-8000-0000000000c1"
+        }
+      },
+      "this-machine": {
+        "type": "http",
+        "url": "http://127.0.0.1:4321/mcp?server=00000000-0000-4000-8000-000000000104",
+        "headers": {
+          "Authorization": "Bearer tok-104-0c1",
+          "x-agent-session": "00000000-0000-4000-8000-0000000000c1"
+        }
+      },
+      "agent-hub": {
+        "type": "sdk",
+        "name": "agent-hub",
+        "instance": "<sdk instance>"
+      }
+    },
+    "strictMcpConfig": true
+  },
+  "codex|disabled, off this machine, needs a secret": {
+    "mcp_servers": {
+      "alpha": {
+        "url": "http://127.0.0.1:4321/mcp?server=00000000-0000-4000-8000-000000000101",
+        "http_headers": {
+          "Authorization": "Bearer tok-101-0c1",
+          "x-agent-session": "00000000-0000-4000-8000-0000000000c1"
+        }
+      },
+      "this-machine": {
+        "url": "http://127.0.0.1:4321/mcp?server=00000000-0000-4000-8000-000000000104",
+        "http_headers": {
+          "Authorization": "Bearer tok-104-0c1",
+          "x-agent-session": "00000000-0000-4000-8000-0000000000c1"
+        }
+      }
+    }
+  },
+  "claude|project scope and override": {
+    "mcpServers": {
+      "global": {
+        "type": "http",
+        "url": "http://127.0.0.1:4321/mcp?server=00000000-0000-4000-8000-000000000101",
+        "headers": {
+          "Authorization": "Bearer tok-101-0c1",
+          "x-agent-session": "00000000-0000-4000-8000-0000000000c1"
+        }
+      },
+      "mine": {
+        "type": "http",
+        "url": "http://127.0.0.1:4321/mcp?server=00000000-0000-4000-8000-000000000102",
+        "headers": {
+          "Authorization": "Bearer tok-102-0c1",
+          "x-agent-session": "00000000-0000-4000-8000-0000000000c1"
+        }
+      },
+      "agent-hub": {
+        "type": "sdk",
+        "name": "agent-hub",
+        "instance": "<sdk instance>"
+      }
+    },
+    "strictMcpConfig": true
+  },
+  "codex|project scope and override": {
+    "mcp_servers": {
+      "global": {
+        "url": "http://127.0.0.1:4321/mcp?server=00000000-0000-4000-8000-000000000101",
+        "http_headers": {
+          "Authorization": "Bearer tok-101-0c1",
+          "x-agent-session": "00000000-0000-4000-8000-0000000000c1"
+        }
+      },
+      "mine": {
+        "url": "http://127.0.0.1:4321/mcp?server=00000000-0000-4000-8000-000000000102",
+        "http_headers": {
+          "Authorization": "Bearer tok-102-0c1",
+          "x-agent-session": "00000000-0000-4000-8000-0000000000c1"
+        }
+      }
+    }
+  },
+  "claude|project scope without a project": {
+    "mcpServers": {
+      "global": {
+        "type": "http",
+        "url": "http://127.0.0.1:4321/mcp?server=00000000-0000-4000-8000-000000000101",
+        "headers": {
+          "Authorization": "Bearer tok-101-0c1",
+          "x-agent-session": "00000000-0000-4000-8000-0000000000c1"
+        }
+      },
+      "agent-hub": {
+        "type": "sdk",
+        "name": "agent-hub",
+        "instance": "<sdk instance>"
+      }
+    },
+    "strictMcpConfig": true
+  },
+  "codex|project scope without a project": {
+    "mcp_servers": {
+      "global": {
+        "url": "http://127.0.0.1:4321/mcp?server=00000000-0000-4000-8000-000000000101",
+        "http_headers": {
+          "Authorization": "Bearer tok-101-0c1",
+          "x-agent-session": "00000000-0000-4000-8000-0000000000c1"
+        }
+      }
+    }
+  },
+  "claude|registry off": {
+    "mcpServers": {
+      "agent-hub": {
+        "type": "sdk",
+        "name": "agent-hub",
+        "instance": "<sdk instance>"
+      }
+    }
+  },
+  "codex|registry off": {
+    "mcp_servers": {
+      "legacy": {
+        "command": "node",
+        "args": [
+          "legacy-server.js"
+        ],
+        "startup_timeout_sec": 30
+      },
+      "http-legacy": {
+        "url": "https://legacy.example.test/mcp",
+        "http_headers": {
+          "A": "b"
+        },
+        "startup_timeout_sec": 30
+      }
+    }
+  },
+  "claude|no gateway": {
+    "mcpServers": {
+      "agent-hub": {
+        "type": "sdk",
+        "name": "agent-hub",
+        "instance": "<sdk instance>"
+      }
+    },
+    "strictMcpConfig": true
+  },
+  "codex|no gateway": {
+    "mcp_servers": {
+      "legacy": {
+        "command": "node",
+        "args": [
+          "legacy-server.js"
+        ],
+        "startup_timeout_sec": 30
+      },
+      "http-legacy": {
+        "url": "https://legacy.example.test/mcp",
+        "http_headers": {
+          "A": "b"
+        },
+        "startup_timeout_sec": 30
+      }
+    }
+  },
+  "claude|hub below 1.13": {
+    "mcpServers": {
+      "agent-hub": {
+        "type": "sdk",
+        "name": "agent-hub",
+        "instance": "<sdk instance>"
+      }
+    }
+  },
+  "codex|hub below 1.13": {
+    "mcp_servers": {
+      "legacy": {
+        "command": "node",
+        "args": [
+          "legacy-server.js"
+        ],
+        "startup_timeout_sec": 30
+      },
+      "http-legacy": {
+        "url": "https://legacy.example.test/mcp",
+        "http_headers": {
+          "A": "b"
+        },
+        "startup_timeout_sec": 30
+      }
+    }
+  }
+}

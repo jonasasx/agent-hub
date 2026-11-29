@@ -9,10 +9,10 @@
  * Requirement (machine-mcp-onboarding): Шаг MCP в мастере подключения машины — after «готово» a new machine gets the
  * import preview of its MCP configuration (`McpImportPanel`); «Пропустить» closes the wizard (change `mcp-hub-only`).
  */
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ApiError, api } from '../../api/client';
-import { type EnrollCodeResponse, type EnrollStage, type MachineOs, type RunnerView } from '../../api/types';
+import { MACHINE_LOGIN_PROVIDER, PROVIDER_LABELS, type EnrollCodeResponse, type EnrollStage, type MachineOs, type RunnerView } from '../../api/types';
 import { useT } from '../../i18n';
 import { fmt } from '../../i18n';
 import { useStore } from '../../store';
@@ -20,7 +20,9 @@ import { openDraft } from '../workspace/actions';
 import { useDialog } from '../ui/a11y';
 import { McpImportPanel } from '../mcp/McpImportPanel';
 import { DefaultDirField } from './DefaultDir';
-import { OS_LABEL, OS_ORDER, STAGE_INDEX, claudeLoginCommand, copyText, detectOs, osFamily } from './machines';
+import { hasActive } from '../subscriptions/model';
+import { OS_LABEL, OS_ORDER, STAGE_INDEX, machineLoginCommand, copyText, detectOs, osFamily } from './machines';
+import { needsMachineLogin, runnerProvider } from '../providers/providers';
 
 /** Waiting this long without the code being used shows the hint about the machine's way out to the internet. */
 export const NO_CONTACT_HINT_MS = 60_000;
@@ -98,7 +100,7 @@ export function EnrollProgress({ stage, runner }: { stage: EnrollStage; runner: 
   const i = STAGE_INDEX[stage];
   // the first step is in progress from the start (waiting, code_used); each next one once the previous is done
   const st = (doneAt: number): StepState => (i >= doneAt ? 'done' : i === doneAt - 1 || doneAt === 2 ? 'active' : 'todo');
-  const login = runner?.claudeLogin;
+  const login = runnerProvider(runner, MACHINE_LOGIN_PROVIDER)?.login;
   const claudeDone = login === 'ok' ? t('machines.enroll.claudeOk') : login === 'missing' || login === 'rejected' ? t('machines.enroll.claudeMissing') : t('machines.enroll.claudeChecked');
   return (
     <ol className="enroll-steps" aria-label={t('machines.enroll.progressLabel')}>
@@ -127,13 +129,18 @@ export function EnrollModal({ runnerId: initialRunnerId, onClose }: { runnerId?:
   // issue() drops the stage of an older code: until a new event the window is «ждём машину»
   const stage: EnrollStage = (issued && live?.stage) || 'waiting';
   const runner = live?.runner ?? issued?.runner ?? null;
+  // change machine-login-subscriptions: with an active subscription of the machine-login provider only sessions without one need the login
+  const subsActive = useStore(s => hasActive(s.subs, MACHINE_LOGIN_PROVIDER));
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
 
-  const issue = async (fn: () => Promise<EnrollCodeResponse>) => {
+  // stable identity (the effect below depends on it, a locale change must not issue a new code): the current t comes through a ref
+  const tRef = useRef(t);
+  tRef.current = t;
+  const issue = useCallback(async (fn: () => Promise<EnrollCodeResponse>) => {
     setBusy(true);
     setError(null);
     try {
@@ -144,14 +151,14 @@ export function EnrollModal({ runnerId: initialRunnerId, onClose }: { runnerId?:
       setIssuedAt(Date.now());
       setNow(Date.now());
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'name_taken') setError({ field: 'name', text: t('machines.enroll.nameTaken') });
-      else if (err instanceof ApiError && err.code === 'runner_disabled') setError({ field: 'form', text: t('machines.enroll.disabled') });
-      else if (err instanceof ApiError && err.code === 'not_found') setError({ field: 'form', text: t('machines.enroll.notFound') });
-      else setError({ field: 'form', text: t('machines.enroll.hubNoAnswer') });
+      if (err instanceof ApiError && err.code === 'name_taken') setError({ field: 'name', text: tRef.current('machines.enroll.nameTaken') });
+      else if (err instanceof ApiError && err.code === 'runner_disabled') setError({ field: 'form', text: tRef.current('machines.enroll.disabled') });
+      else if (err instanceof ApiError && err.code === 'not_found') setError({ field: 'form', text: tRef.current('machines.enroll.notFound') });
+      else setError({ field: 'form', text: tRef.current('machines.enroll.hubNoAnswer') });
     } finally {
       setBusy(false);
     }
-  };
+  }, []);
 
   // «Переподключить» / the command of a pending machine: a new code right away, the OS from the machine
   useEffect(() => {
@@ -167,7 +174,7 @@ export function EnrollModal({ runnerId: initialRunnerId, onClose }: { runnerId?:
     return () => {
       cancelled = true;
     };
-  }, [initialRunnerId]);
+  }, [initialRunnerId, issue]);
 
   useEffect(() => {
     if (!issued) dialog.current?.querySelector<HTMLInputElement>('input')?.select();
@@ -296,11 +303,11 @@ export function EnrollModal({ runnerId: initialRunnerId, onClose }: { runnerId?:
               )}
               {showNoContact && <p className="hint enroll-hint">{t('machines.enroll.noContact', { host })}</p>}
               {ready && runner?.protectedDirsOk === false && <MacDiskWarning />}
-              {ready && (runner?.claudeLogin === 'missing' || runner?.claudeLogin === 'rejected') && (
+              {ready && runner && needsMachineLogin(runner, MACHINE_LOGIN_PROVIDER) && (
                 <div className="banner warn inline-warn" role="status">
                   <div className="b-text">
-                    <b>{t('machines.enroll.noLoginTitle')}</b> {t('machines.enroll.noLoginRun')}
-                    <CommandBox command={claudeLoginCommand(runner.os)} label={t('machines.enroll.loginCmdLabel')} />
+                    <b>{t('machines.enroll.noLoginTitle', { provider: PROVIDER_LABELS[MACHINE_LOGIN_PROVIDER] })}</b> {t(subsActive ? 'machines.enroll.noLoginRunSubs' : 'machines.enroll.noLoginRun')}
+                    <CommandBox command={machineLoginCommand(runner.os)} label={t('machines.enroll.loginCmdLabel', { provider: PROVIDER_LABELS[MACHINE_LOGIN_PROVIDER] })} />
                   </div>
                 </div>
               )}

@@ -27,7 +27,7 @@ describe('search (integration)', () => {
     const ls = lines(o);
     agentSend(agent, 'repl.chunk', { relPath: rel, kind: 'main', sessionId: sid, generation: 0, fromLine: 0, fromByte: 0, lines: ls.map(l => JSON.stringify(l)), endByte: 100 * ls.length });
     await waitFor(() => got.filter(m => m.type === 'repl.ack' && m.payload.relPath === rel).length > n);
-    const id = (await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE claude_session_id = $1`, [sid])).rows[0]!.id;
+    const id = (await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE provider_session_id = $1`, [sid])).rows[0]!.id;
     ids.set(key, id);
     return id;
   }

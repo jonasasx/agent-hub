@@ -9,6 +9,7 @@ describe('commands', () => {
     const ids = buildCommands(USER).map(c => c.id);
     expect(ids).toEqual([
       'page:machines',
+      'page:mcp',
       'page:sessions',
       'page:notifications',
       'page:language',

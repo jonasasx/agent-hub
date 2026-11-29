@@ -55,12 +55,12 @@ async function setup(files: Partial<FsRouteOptions> = {}): Promise<Setup> {
   await waitFor(() => t.hub.agents.isOnline('vm') && t.hub.agents.isOnline('hp'));
   const q = async (sql: string, args: unknown[]) => (await t.tdb.pool.query(sql, args)).rows[0].id as string;
   const user = (await t.tdb.pool.query(`SELECT user_id FROM runners WHERE id='vm'`)).rows[0].user_id as string;
-  const sessionId = await q(`INSERT INTO sessions(user_id,runner_id,claude_session_id,source,status,cwd) VALUES ($1,'vm',gen_random_uuid(),'hub','closed','/home/test/proj') RETURNING id`, [user]);
-  const oldSessionId = await q(`INSERT INTO sessions(user_id,runner_id,claude_session_id,source,status,cwd) VALUES ($1,'hp',gen_random_uuid(),'hub','closed','/home/old/p') RETURNING id`, [user]);
+  const sessionId = await q(`INSERT INTO sessions(user_id,runner_id,provider_session_id,source,status,cwd) VALUES ($1,'vm',gen_random_uuid(),'hub','closed','/home/test/proj') RETURNING id`, [user]);
+  const oldSessionId = await q(`INSERT INTO sessions(user_id,runner_id,provider_session_id,source,status,cwd) VALUES ($1,'hp',gen_random_uuid(),'hub','closed','/home/old/p') RETURNING id`, [user]);
   const other = await q(`INSERT INTO users(email) VALUES ('other@example.test') RETURNING id`, []);
   await t.tdb.pool.query(`INSERT INTO runners(id,user_id,name,home_dir) VALUES ('other-machine',$1,'Other','/home/other')`, [other]);
   const foreignSessionId = await q(
-    `INSERT INTO sessions(user_id,runner_id,claude_session_id,source,status,cwd) VALUES ($1,'other-machine',gen_random_uuid(),'hub','closed','/home/other/p') RETURNING id`,
+    `INSERT INTO sessions(user_id,runner_id,provider_session_id,source,status,cwd) VALUES ($1,'other-machine',gen_random_uuid(),'hub','closed','/home/other/p') RETURNING id`,
     [other],
   );
   return {

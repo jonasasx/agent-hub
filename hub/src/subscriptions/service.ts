@@ -4,25 +4,18 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import type { FastifyBaseLogger } from 'fastify';
-import { SUBSCRIPTION_PROVIDERS, codexCredentialSchema, type SubscriptionProvider } from '@agent-hub/shared';
+import { DEVICE_SUBSCRIPTION_PROVIDER, MACHINE_SUBSCRIPTION_PROVIDER, SUBSCRIPTION_PROVIDERS, agentSupports, usesMachineLogin, type SubscriptionProvider } from '@agent-hub/shared';
 import type { CreateSubscriptionRequest, PatchSubscriptionRequest, SubscriptionUsageResponse, SubscriptionView, SubscriptionsResponse } from '@agent-hub/shared';
 import type { Db } from '../db/db.js';
 import type { UiGateway } from '../ui/uiGateway.js';
 import { HttpError } from '../sessions/service.js';
-import { TokenUnreadableError, codexAuthInfo, codexHint, decryptToken, encryptToken, tokenHint, tokenKey } from './crypto.js';
+import { TokenUnreadableError, decryptToken, encryptToken, tokenKey } from './crypto.js';
+import { assertSubscriptionAdapters, subscriptionAdapter } from './adapters.js';
 import { deleteLimits } from './limitsRepo.js';
-import {
-  defaultOf,
-  getSubscription,
-  isNameTaken,
-  lastChoiceOf,
-  limitActive,
-  listSubscriptions,
-  supportsCodexSubscriptions,
-  supportsSubscriptions,
-  toSubscriptionView,
-  type SubscriptionMeta,
-} from './repo.js';
+import { defaultOf, getSubscription, isNameTaken, lastChoiceOf, limitActive, listSubscriptions, rememberChoice, toSubscriptionView, type SubscriptionMeta } from './repo.js';
+
+/** Does an agent of the protocol version take a subscription of the provider in its commands? */
+const supportsFor = (provider: SubscriptionProvider, protocol: string | null) => agentSupports(provider, 'subscriptions', protocol);
 
 export interface SubscriptionServiceOptions {
   db: Db;
@@ -32,8 +25,8 @@ export interface SubscriptionServiceOptions {
   key: string | undefined;
   connectorsHint: boolean;
   now?: () => Date;
-  /** provider-parity R3: the Codex homes on the user's machines follow the registry (CodexHomesSync). */
-  codexHomesChanged?: (userId: string, forget: string[]) => void;
+  /** provider-parity R3: the homes of the credentials on the user's machines follow the registry (CodexHomesSync). */
+  homesChanged?: (userId: string, forget: string[]) => void;
 }
 
 /** The subscription a process is launched under; the token is passed to the agent and dropped. */
@@ -64,6 +57,7 @@ export class SubscriptionService {
   private readonly now: () => Date;
 
   constructor(private readonly o: SubscriptionServiceOptions) {
+    assertSubscriptionAdapters();
     this.key = o.key ? tokenKey(o.key) : null;
     this.now = o.now ?? (() => new Date());
   }
@@ -85,13 +79,14 @@ export class SubscriptionService {
     const byProvider = {} as SubscriptionsResponse['byProvider'];
     for (const p of SUBSCRIPTION_PROVIDERS) {
       const lastChoiceId = await lastChoiceOf(this.o.db, userId, p);
-      byProvider[p] = { lastChoiceId, defaultId: defaultOf(subs, lastChoiceId, p)?.id ?? null };
+      // the hint is about the connectors of the provider's own account (the account of the machine), which a subscription replaces
+      byProvider[p] = { lastChoiceId, defaultId: defaultOf(subs, lastChoiceId, p)?.id ?? null, connectorsHint: this.o.connectorsHint && usesMachineLogin(p) };
     }
     return {
       enabled: this.enabled,
       subscriptions: subs.map(s => toSubscriptionView(s, now)),
-      lastChoiceId: byProvider.claude.lastChoiceId,
-      defaultId: byProvider.claude.defaultId,
+      lastChoiceId: byProvider[MACHINE_SUBSCRIPTION_PROVIDER].lastChoiceId,
+      defaultId: byProvider[MACHINE_SUBSCRIPTION_PROVIDER].defaultId,
       byProvider,
       connectorsHint: this.o.connectorsHint,
     };
@@ -117,25 +112,32 @@ export class SubscriptionService {
     return new HttpError(409, 'name_taken', { key: 'hub.subscriptions.nameTaken' });
   }
 
-  /** POST /api/subscriptions: at the end of the registry, auto switch off unless asked. */
+  /** POST /api/subscriptions: a pasted token, at the end of the registry, auto switch off unless asked. */
   async create(userId: string, b: CreateSubscriptionRequest): Promise<SubscriptionView> {
+    return this.insert(userId, MACHINE_SUBSCRIPTION_PROVIDER, b.name, b.token, b.autoSwitch ?? false);
+  }
+
+  /** A subscription of `provider` from a credential; the adapter of its kind of sign-in checks the credential and makes the hint. */
+  private async insert(userId: string, provider: SubscriptionProvider, name: string, credential: string, autoSwitch: boolean): Promise<SubscriptionView> {
     const key = this.requireKey();
+    const adapter = subscriptionAdapter(provider);
+    adapter.check(credential);
     const id = randomUUID();
     try {
-      const row = await this.o.db
+      await this.o.db
         .insertInto('subscriptions')
         .values({
           id,
           user_id: userId,
-          name: b.name,
-          token_enc: encryptToken(key, id, b.token),
-          token_hint: tokenHint(b.token),
+          name,
+          provider,
+          token_enc: encryptToken(key, id, credential),
+          token_hint: adapter.hint(credential),
           position: sql<number>`(SELECT COALESCE(max(position) + 1, 0) FROM subscriptions WHERE user_id = ${userId})`,
-          auto_switch: b.autoSwitch ?? false,
+          auto_switch: autoSwitch,
         })
-        .returning(['id'])
-        .executeTakeFirstOrThrow();
-      this.o.log.info({ userId, subscriptionId: row.id }, 'subscription added');
+        .execute();
+      this.o.log.info({ userId, subscriptionId: id, provider }, 'subscription added');
     } catch (err) {
       if (isNameTaken(err)) throw this.nameTaken();
       throw err;
@@ -144,7 +146,7 @@ export class SubscriptionService {
     return toSubscriptionView(await this.own(userId, id), this.now());
   }
 
-  /** 409 name_taken before a Codex sign-in starts: the name is unique among the active subscriptions of a provider. */
+  /** 409 name_taken before a device-code sign-in starts: the name is unique among the active subscriptions of a provider. */
   async assertNameFree(userId: string, provider: SubscriptionProvider, name: string): Promise<void> {
     const taken = await this.o.db
       .selectFrom('subscriptions')
@@ -157,65 +159,37 @@ export class SubscriptionService {
     if (taken) throw this.nameTaken();
   }
 
-  /** A Codex subscription from a finished sign-in (provider-parity D3): at the end of the registry, auto switch off. */
-  async createCodex(userId: string, name: string, credential: string): Promise<SubscriptionView> {
-    const key = this.requireKey();
-    codexCredentialSchema.parse(credential);
-    const id = randomUUID();
-    try {
-      await this.o.db
-        .insertInto('subscriptions')
-        .values({
-          id,
-          user_id: userId,
-          name,
-          provider: 'codex',
-          token_enc: encryptToken(key, id, credential),
-          token_hint: codexHint(credential),
-          position: sql<number>`(SELECT COALESCE(max(position) + 1, 0) FROM subscriptions WHERE user_id = ${userId})`,
-          auto_switch: false,
-        })
-        .execute();
-      this.o.log.info({ userId, subscriptionId: id }, 'codex subscription added');
-    } catch (err) {
-      if (isNameTaken(err)) throw this.nameTaken();
-      throw err;
-    }
-    this.changed(userId);
-    return toSubscriptionView(await this.own(userId, id), this.now());
+  /** A subscription from a finished device-code sign-in (provider-parity D3): at the end of the registry, auto switch off. */
+  async createFromLogin(userId: string, name: string, credential: string): Promise<SubscriptionView> {
+    return this.insert(userId, DEVICE_SUBSCRIPTION_PROVIDER, name, credential, false);
   }
 
   /**
-   * Codex rotated its tokens while a process ran (provider-parity D4): the stored auth.json is replaced, the token
-   * version stays (a running process is not «older» for it) and «токен отклонён» is not touched.
+   * An agent rotated the credential while a process ran (provider-parity D4): the stored credential is replaced when the adapter
+   * of its kind accepts the new one, the token version stays (a running process is not «older» for it) and «токен отклонён» is
+   * not touched. A kind whose credential an agent never rotates has no such update.
    */
-  async refreshCodex(subscriptionId: string, credential: string): Promise<void> {
+  async refreshFromAgent(subscriptionId: string, credential: string): Promise<void> {
     const key = this.requireKey();
-    const row = await this.o.db.selectFrom('subscriptions').select(['token_enc', 'retired_at']).where('id', '=', subscriptionId).where('provider', '=', 'codex').executeTakeFirst();
-    if (!row) {
-      this.o.log.warn({ subscriptionId }, 'codex credential update for an unknown subscription');
+    const row = await this.o.db.selectFrom('subscriptions').select(['token_enc', 'retired_at', 'provider']).where('id', '=', subscriptionId).executeTakeFirst();
+    const adapter = row ? subscriptionAdapter(row.provider) : undefined;
+    if (!row || !adapter?.acceptsRefresh) {
+      this.o.log.warn({ subscriptionId }, 'credential update for an unknown subscription');
       return;
     }
-    // compare-and-swap by the CLI's own last_refresh: a stale write-back (an old process, another machine, a re-login
-    // in between) never replaces a newer sign-in; another ChatGPT account never replaces the stored one
-    let stored = { accountId: null as string | null, refreshedAt: null as number | null };
+    let stored: string | null = null;
     try {
-      stored = codexAuthInfo(decryptToken(key, subscriptionId, row.token_enc));
+      stored = decryptToken(key, subscriptionId, row.token_enc);
     } catch {
       // unreadable with this key: the new credential heals it
     }
-    const next = codexAuthInfo(credential);
-    if (
-      row.retired_at !== null ||
-      (stored.accountId && next.accountId !== stored.accountId) ||
-      (stored.refreshedAt !== null && (next.refreshedAt === null || next.refreshedAt <= stored.refreshedAt))
-    ) {
-      this.o.log.info({ subscriptionId }, 'codex credential update skipped: not newer than the stored one');
+    if (row.retired_at !== null || !adapter.acceptsRefresh(stored, credential)) {
+      this.o.log.info({ subscriptionId }, 'credential update skipped: not newer than the stored one');
       return;
     }
     await this.o.db
       .updateTable('subscriptions')
-      .set({ token_enc: encryptToken(key, subscriptionId, credential), token_hint: codexHint(credential) })
+      .set({ token_enc: encryptToken(key, subscriptionId, credential), token_hint: adapter.hint(credential) })
       .where('id', '=', subscriptionId)
       .where('token_enc', '=', row.token_enc)
       .execute();
@@ -243,7 +217,7 @@ export class SubscriptionService {
     }
     // subscription-limits L4: retiring or bringing back starts the limits from «ещё не проверялась»
     if (set.retired_at !== undefined && (await deleteLimits(this.o.db, userId, s.id))) this.limitsChanged(userId);
-    if (set.retired_at !== undefined && s.provider === 'codex') this.o.codexHomesChanged?.(userId, []);
+    if (set.retired_at !== undefined && subscriptionAdapter(s.provider).syncsHomes) this.o.homesChanged?.(userId, []);
     return toSubscriptionView(await this.own(userId, id), this.now());
   }
 
@@ -256,19 +230,19 @@ export class SubscriptionService {
   async replaceToken(userId: string, id: string, token: string): Promise<SubscriptionView> {
     const key = this.requireKey();
     const s = await this.own(userId, id);
-    const codex = s.provider === 'codex';
-    if (codex) codexCredentialSchema.parse(token);
+    const adapter = subscriptionAdapter(s.provider);
+    adapter.check(token);
     await this.o.db
       .updateTable('subscriptions')
-      .set({ token_enc: encryptToken(key, s.id, token), token_hint: codex ? codexHint(token) : tokenHint(token), token_updated_at: this.now(), token_rejected_at: null })
+      .set({ token_enc: encryptToken(key, s.id, token), token_hint: adapter.hint(token), token_updated_at: this.now(), token_rejected_at: null })
       .where('id', '=', s.id)
       .execute();
     this.o.log.info({ userId, subscriptionId: s.id }, 'subscription token replaced');
     this.changed(userId);
     // subscription-limits L4: the new token may be another account — the old snapshot goes
     if (await deleteLimits(this.o.db, userId, s.id)) this.limitsChanged(userId);
-    // R3: an auth.json of the old sign-in left on a machine is not the subscription any more
-    if (codex) this.o.codexHomesChanged?.(userId, [s.id]);
+    // R3: a credential of the old sign-in left on a machine is not the subscription any more
+    if (adapter.syncsHomes) this.o.homesChanged?.(userId, [s.id]);
     return toSubscriptionView(await this.own(userId, id), this.now());
   }
 
@@ -287,7 +261,7 @@ export class SubscriptionService {
   // ---------- choice and launch ----------
 
   /** The active subscriptions of the user, by position. */
-  async active(userId: string, provider: SubscriptionProvider = 'claude'): Promise<SubscriptionMeta[]> {
+  async active(userId: string, provider: SubscriptionProvider): Promise<SubscriptionMeta[]> {
     return (await listSubscriptions(this.o.db, userId)).filter(s => s.retired_at === null && s.provider === provider);
   }
 
@@ -296,26 +270,19 @@ export class SubscriptionService {
     return (await listSubscriptions(this.o.db, userId)).filter(s => s.retired_at === null);
   }
 
-  async defaultFor(userId: string, provider: SubscriptionProvider = 'claude'): Promise<SubscriptionMeta | null> {
+  async defaultFor(userId: string, provider: SubscriptionProvider): Promise<SubscriptionMeta | null> {
     return defaultOf(await listSubscriptions(this.o.db, userId), await lastChoiceOf(this.o.db, userId, provider), provider);
   }
 
-  /** An explicit choice (form, head of the tab, «Продолжить под другой подпиской»): the last choice. */
+  /** An explicit choice (form, head of the tab, «Продолжить под другой подпиской»): the last choice of the provider of the subscription. */
   async setLastChoice(userId: string, id: string): Promise<void> {
     const s = await getSubscription(this.o.db, userId, id);
     if (!s) return;
-    const col = s.provider === 'codex' ? 'last_codex_subscription_id' : 'last_subscription_id';
-    const r = await this.o.db
-      .updateTable('users')
-      .set({ [col]: id })
-      .where('id', '=', userId)
-      .where(col, 'is distinct from', id)
-      .executeTakeFirst();
-    if (Number(r.numUpdatedRows)) this.changed(userId);
+    if (await rememberChoice(this.o.db, userId, s.provider, id)) this.changed(userId);
   }
 
   /** An explicitly chosen subscription for a launch: own and active, else 422 subscription_unavailable. */
-  async requireActive(userId: string, id: string, provider: SubscriptionProvider = 'claude'): Promise<SubscriptionMeta> {
+  async requireActive(userId: string, id: string, provider: SubscriptionProvider): Promise<SubscriptionMeta> {
     const s = await getSubscription(this.o.db, userId, id);
     if (!s || s.retired_at !== null || s.provider !== provider) throw new HttpError(422, 'subscription_unavailable', { key: 'hub.subscriptions.unavailable' });
     return s;
@@ -326,9 +293,8 @@ export class SubscriptionService {
    * change (an agent older than 1.4, no key, an empty registry, or `null` asked for explicitly). `id` absent — the
    * default subscription; given — that one, checked. The token is decrypted here and nowhere else.
    */
-  async credFor(userId: string, runner: { protocol_version: string | null }, id?: string | null, provider: SubscriptionProvider = 'claude'): Promise<SubscriptionCredFull | null> {
-    const supported = provider === 'codex' ? supportsCodexSubscriptions(runner.protocol_version) : supportsSubscriptions(runner.protocol_version);
-    if (!supported || !this.key || id === null) return null;
+  async credFor(userId: string, runner: { protocol_version: string | null }, id: string | null | undefined, provider: SubscriptionProvider): Promise<SubscriptionCredFull | null> {
+    if (!supportsFor(provider, runner.protocol_version) || !this.key || id === null) return null;
     const s = id !== undefined ? await this.requireActive(userId, id, provider) : await this.defaultFor(userId, provider);
     if (!s) return null;
     return this.cred(s);
@@ -339,14 +305,14 @@ export class SubscriptionService {
    * `null` — the machine login; absent — the default one while it has no active limit and no rejected token, else the
    * first such active one by position, else the default one anyway (its failure then says why).
    */
-  async credForGeneration(userId: string, runner: { protocol_version: string | null }, id?: string | null): Promise<SubscriptionCredFull | null> {
-    if (id !== undefined) return this.credFor(userId, runner, id);
-    if (!supportsSubscriptions(runner.protocol_version) || !this.key) return null;
+  async credForGeneration(userId: string, runner: { protocol_version: string | null }, id: string | null | undefined, provider: SubscriptionProvider): Promise<SubscriptionCredFull | null> {
+    if (id !== undefined) return this.credFor(userId, runner, id, provider);
+    if (!supportsFor(provider, runner.protocol_version) || !this.key) return null;
     const now = this.now();
     const usable = (x: SubscriptionMeta) => !limitActive(x, now) && x.token_rejected_at === null;
-    const def = await this.defaultFor(userId);
+    const def = await this.defaultFor(userId, provider);
     if (!def) return null;
-    const pick = usable(def) ? def : ((await this.active(userId)).find(usable) ?? def);
+    const pick = usable(def) ? def : ((await this.active(userId, provider)).find(usable) ?? def);
     return this.cred(pick);
   }
 
@@ -407,13 +373,13 @@ export class SubscriptionService {
   }
 
   /** Active subscriptions without a limit and without a rejected token, except `exceptId`, by position. */
-  async alternatives(userId: string, exceptId: string | null, provider: SubscriptionProvider = 'claude'): Promise<SubscriptionMeta[]> {
+  async alternatives(userId: string, exceptId: string | null, provider: SubscriptionProvider): Promise<SubscriptionMeta[]> {
     const now = this.now();
     return (await this.active(userId, provider)).filter(s => s.id !== exceptId && !limitActive(s, now) && s.token_rejected_at === null);
   }
 
   /** The next subscription for an auto switch (P7): after `fromId` in the registry order, wrapping, not in `tried`. */
-  async nextForAutoSwitch(userId: string, fromId: string, tried: Set<string>, provider: SubscriptionProvider = 'claude'): Promise<SubscriptionMeta | null> {
+  async nextForAutoSwitch(userId: string, fromId: string, tried: Set<string>, provider: SubscriptionProvider): Promise<SubscriptionMeta | null> {
     const active = await this.active(userId, provider);
     const now = this.now();
     const i = active.findIndex(s => s.id === fromId);

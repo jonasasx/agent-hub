@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { SessionView } from '@agent-hub/shared';
-import { PUBLIC_URL, agentSend, autoReply, connectFakeAgent, startTestHub, waitFor, type FakeAgent, type TestHub } from '../test/harness.js';
+import { PUBLIC_URL, agentSend, autoReply, connectFakeAgent, setUtilityChoice, startTestHub, waitFor, type FakeAgent, type TestHub } from '../test/harness.js';
 import * as F from '../test/transcriptFixtures.js';
 import { normalizeTitle } from './handoff.js';
 
@@ -38,7 +38,7 @@ describe('session title (integration)', () => {
     });
     await waitFor(() => acked.length > before, 20_000);
     await t.hub.projects.flush();
-    const id = (await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE claude_session_id = $1`, [sid])).rows[0]!.id;
+    const id = (await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE provider_session_id = $1`, [sid])).rows[0]!.id;
     await t.tdb.pool.query(`UPDATE sessions SET status = 'sleeping', process_alive = false WHERE id = $1`, [id]);
     return { id, sid, o, rel };
   }
@@ -46,10 +46,11 @@ describe('session title (integration)', () => {
   const row = async (id: string) => (await t.tdb.pool.query<{ title: string; title_source: string }>(`SELECT title, title_source FROM sessions WHERE id = $1`, [id])).rows[0]!;
 
   beforeAll(async () => {
-    t = await startTestHub({ env: { HANDOFF_MODEL: 'haiku' }, sessions: { idleCheckMs: 0 } });
+    t = await startTestHub({ sessions: { idleCheckMs: 0 } });
     const token = await t.addRunner('hp', 'HP');
     cookie = await t.login();
-    hp = connectFakeAgent(t.wsBase, token);
+    await setUtilityChoice(t);
+    hp = connectFakeAgent(t.wsBase, token, { claude: { login: 'ok', version: '2.1.310' } });
     hp.ws.on('message', d => {
       const m = JSON.parse(d.toString()) as { type: string };
       if (m.type === 'repl.ack') acked.push(m.type);
@@ -143,7 +144,9 @@ describe('session title (integration)', () => {
     answer = () => {
       throw Object.assign(new Error('model down'), { code: 'generation_failed' });
     };
-    expect((await api('POST', `/api/sessions/${s.id}/title/regenerate`)).statusCode).toBe(502);
+    const failed = await api('POST', `/api/sessions/${s.id}/title/regenerate`);
+    expect(failed.statusCode).toBe(409);
+    expect(failed.json()).toMatchObject({ error: 'utility_unavailable', reason: 'failed', provider: 'claude' });
     expect(await row(s.id)).toEqual(old);
     expect((await api('POST', `/api/sessions/${randomUUID()}/title/regenerate`)).statusCode).toBe(404);
   });

@@ -9,17 +9,16 @@ import { normalizeProjectFolder } from './folders.js';
 import {
   effortLevelSchema,
   mcpActionSchema,
-  providerSchema,
   subscriptionTokenSchema,
   type ClaudeLogin,
   type EffortLevel,
   type McpServerSnapshot,
-  type Provider,
-  type SubscriptionProvider,
+  type ProviderLogin,
   type ProviderLoginStart,
   type ProviderStatus,
   type SessionContextPayload,
 } from './protocol.js';
+import { providerSchema, type McpActionMode, type Provider, type ProviderCapabilities, type SubscriptionProvider } from './providers.js';
 
 export type RunnerKind = 'machine' | 'k8s';
 
@@ -62,16 +61,19 @@ export interface RunnerView {
   update?: RunnerUpdateView | null;
   /** agent-providers: providers other than Claude on the machine (hello/agent.status of 1.10); [] — none or unknown. */
   providers?: ProviderStatus[];
+  /** provider-unification D3: every provider of the machine, Claude included, with the effective capabilities; absent — an older hub. */
+  providerRegistry?: RunnerProviderView[];
 }
 
-/** agent-providers: can a session of `provider` start on the runner (Claude — always; others — installed and signed in). */
-export function providerReady(r: Pick<RunnerView, 'providers'> | null | undefined, provider: Provider): boolean {
-  if (provider === 'claude') return true;
-  return r?.providers?.some(p => p.id === provider && p.login === 'ok') ?? false;
+/** One provider of a machine in the runner view: what the agent reported, `capabilities` is the effective set (descriptor ∩ reported). */
+export interface RunnerProviderView {
+  id: Provider;
+  version: string | null;
+  login: ProviderLogin;
+  account?: { email: string | null; plan: string | null };
+  models?: { value: string; displayName: string; efforts?: EffortLevel[] }[];
+  capabilities: ProviderCapabilities;
 }
-
-/** Display name of a provider. */
-export const PROVIDER_LABELS: Record<Provider, string> = { claude: 'Claude', codex: 'Codex', qwen: 'Qwen' };
 
 /** POST /api/runners/:id/providers/:provider/login → 200 this; the end comes as WS provider.login. */
 export type ProviderLoginStartView = ProviderLoginStart;
@@ -268,8 +270,8 @@ export const IDLE_TIMEOUT_CHOICES = [15, 30, 60, 120, 480, 0] as const;
 export interface SessionView {
   id: string;
   title: string;
-  /** agent-providers: the vendor of the session (fixed at creation). Optional only for older fixtures — absent is claude. */
-  provider?: Provider;
+  /** agent-providers: the vendor of the session (fixed at creation). Always set by the hub (provider-unification D8). */
+  provider: Provider;
   runnerId: string;
   cwd: string | null;
   status: SessionStatus;
@@ -708,6 +710,9 @@ export interface HandoffDraftView {
   text: string | null;
   error: string | null;
   errorI18n?: I18nText;
+  /** provider-unification D4: `utility_not_configured` | `utility_unavailable` when the utility model is the reason; `utilityOptions` — what to choose from. */
+  errorCode?: string;
+  utilityOptions?: UtilityOption[];
   createdAt: string;
   finishedAt: string | null;
 }
@@ -816,6 +821,44 @@ export const sessionPreferencesRequestSchema = z.object({
     .nullable(),
 });
 export type SessionPreferencesRequest = z.infer<typeof sessionPreferencesRequestSchema>;
+
+/** provider-unification D4: one provider the utility model can be chosen from on the user's machines, with the models of its lists. */
+export interface UtilityOption {
+  provider: Provider;
+  label: string;
+  models: Array<{ value: string; displayName: string }>;
+}
+
+/** GET /api/preferences/utility: the choice (null — not made yet) and the options. PUT takes `{provider, model}`. */
+export interface UtilityPreferences {
+  provider: Provider | null;
+  model: string | null;
+  options: UtilityOption[];
+}
+export const utilityPreferencesRequestSchema = z.object({ provider: providerSchema, model: z.string().trim().min(1).max(200) });
+export type UtilityPreferencesRequest = z.infer<typeof utilityPreferencesRequestSchema>;
+
+/** Why a utility turn could not run (the body of 409 `utility_unavailable`: `reason`). */
+export const UTILITY_UNAVAILABLE_REASONS = ['offline', 'not_ready', 'login_rejected', 'limit', 'timeout', 'agent_outdated', 'failed'] as const;
+export type UtilityUnavailableReason = (typeof UTILITY_UNAVAILABLE_REASONS)[number];
+/** The error codes of the utility model: the choice is not made / the chosen provider cannot answer now. */
+export const UTILITY_NOT_CONFIGURED = 'utility_not_configured';
+export const UTILITY_UNAVAILABLE = 'utility_unavailable';
+export type UtilityErrorCode = typeof UTILITY_NOT_CONFIGURED | typeof UTILITY_UNAVAILABLE;
+/** The `reason_code` of the row the project classifier leaves when it was skipped: `utility_not_configured` or `utility_unavailable:<reason>`. */
+export const UTILITY_REASON_PREFIX = 'utility_';
+
+export function utilityReasonCode(code: UtilityErrorCode, reason?: UtilityUnavailableReason): string {
+  return code === UTILITY_UNAVAILABLE && reason ? `${code}:${reason}` : code;
+}
+
+/** The reverse of `utilityReasonCode`; null — the code is not of the utility model. */
+export function parseUtilityReasonCode(code: string | null | undefined): { code: UtilityErrorCode; reason?: UtilityUnavailableReason } | null {
+  if (code === UTILITY_NOT_CONFIGURED) return { code };
+  if (code === UTILITY_UNAVAILABLE) return { code };
+  const reason = UTILITY_UNAVAILABLE_REASONS.find(r => code === `${UTILITY_UNAVAILABLE}:${r}`);
+  return reason ? { code: UTILITY_UNAVAILABLE, reason } : null;
+}
 
 /** GET/PUT /api/preferences/sessions: the user's default and the hub's one shown as «как в хабе (N мин)». */
 export interface SessionPreferences {
@@ -1288,8 +1331,11 @@ export interface SubscriptionsResponse {
   /** lastChoiceId if it is active, else the first active one; null with no active subscription. */
   defaultId: string | null;
   /** provider-parity: the same two values per provider (lastChoiceId/defaultId stay those of Claude). */
-  byProvider: Record<SubscriptionProvider, { lastChoiceId: string | null; defaultId: string | null }>;
-  /** Show the hint that claude.ai connectors may be unavailable under a subscription (design P11). */
+  byProvider: Record<SubscriptionProvider, { lastChoiceId: string | null; defaultId: string | null; connectorsHint?: boolean }>;
+  /**
+   * Show the hint that claude.ai connectors may be unavailable under a subscription (design P11). The hint belongs to the provider
+   * whose own account has connectors, a subscription replaces that account: the hub tells it per provider in `byProvider[id].connectorsHint`.
+   */
   connectorsHint: boolean;
 }
 
@@ -1395,6 +1441,19 @@ export const switchSubscriptionRequestSchema = z.object({
 export type SwitchSubscriptionRequest = z.infer<typeof switchSubscriptionRequestSchema>;
 export interface SwitchSubscriptionResponse {
   session: SessionView;
+}
+
+/**
+ * POST /api/sessions/:id/background → 200 {backgrounded} (change background-foreground-command). Moves a running foreground
+ * command or subagent to the background (Ctrl+B): the call of `toolUseId`, or every foreground task without it. `false` —
+ * nothing was left to move (the command had ended). Errors: 409 not_running | not_supported | background_disabled | runner_offline.
+ */
+export const backgroundSessionRequestSchema = z.object({
+  toolUseId: z.string().min(1).max(200).optional(),
+});
+export type BackgroundSessionRequest = z.infer<typeof backgroundSessionRequestSchema>;
+export interface BackgroundSessionResponse {
+  backgrounded: boolean;
 }
 
 /**
@@ -1583,6 +1642,13 @@ export interface McpSessionView {
   waking: boolean;
   /** mcp-auth-controls A4: the agent is 1.8+ — «Войти заново» and «Выйти» may be offered. */
   authControls: boolean;
+  /**
+   * provider-unification 7.3: how the provider of the session carries out «Переподключить» and «Выключить/Включить»: `live` — a command to the
+   * running process; `restart` — the hub restarts the session with the changed set of servers. Absent — the provider does neither.
+   */
+  actionMode?: McpActionMode;
+  /** Only in the answer to POST /mcp/actions of a `restart` provider: the whole session was restarted, not one server reconnected. */
+  restarted?: true;
 }
 
 /** GET /api/runners/:id/mcp and WS runner.mcp: the user-config servers (scope `user`) of a machine. */
@@ -1611,7 +1677,8 @@ export interface McpMachineView {
 
 const mcpServerField = z.string().min(1).max(200);
 /** POST /api/sessions/:id/mcp/actions → 202 McpSessionView. */
-export const mcpActionRequestSchema = z.object({ server: mcpServerField, action: mcpActionSchema });
+/** `interrupt`: a `restart` provider restarts the session; a running turn is interrupted instead of the 409 turn_in_progress (provider-unification 7.3). */
+export const mcpActionRequestSchema = z.object({ server: mcpServerField, action: mcpActionSchema, interrupt: z.boolean().optional() });
 export type McpActionRequest = z.infer<typeof mcpActionRequestSchema>;
 /** POST /api/sessions/:id/mcp/auth → 202 McpSessionView; the attempt comes as WS mcp.auth. */
 export const mcpAuthRequestSchema = z.object({ server: mcpServerField });
@@ -1660,6 +1727,8 @@ export interface ProjectSuggestionView {
   inputHash: string;
   options: Array<{ projectId: string; name: string; colorKey: ProjectColorKey }>;
   newProjectName: string | null;
+  /** provider-unification D4: the classifier did not run because of the utility model; the row shows the reason instead of a card. */
+  utility?: { code: UtilityErrorCode; reason?: UtilityUnavailableReason };
 }
 export const projectSuggestionAnswerSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('accept'), projectId: z.uuid(), inputHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),

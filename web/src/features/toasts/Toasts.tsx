@@ -13,27 +13,44 @@ function ToastItem({ toast }: { toast: Toast }) {
     const t = setTimeout(() => dismiss(toast.id), TTL_MS);
     return () => clearTimeout(t);
   }, [toast.id, dismiss]);
+  const close = (
+    <button type="button" className="icon-btn" aria-label={tr('workspace.toasts.close')} onClick={() => dismiss(toast.id)}>
+      ×
+    </button>
+  );
+  const role = toast.color === 'var(--bad)' ? 'alert' : 'status';
+  const style = toast.color ? ({ '--gc': toast.color } as CSSProperties) : undefined;
+  // a toast with an action: the title and the text over the full width, the action and «×» in a row below (like the update banner)
+  if (toast.action) {
+    return (
+      <div className="toast has-action" role={role} style={style}>
+        <div className="tt">
+          <b>{toast.title}</b>
+          <span>{toast.text}</span>
+        </div>
+        <div className="t-acts">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              toast.action!.run();
+              dismiss(toast.id);
+            }}
+          >
+            {toast.action.label}
+          </button>
+          {close}
+        </div>
+      </div>
+    );
+  }
   return (
-    <div className="toast" style={toast.color ? ({ '--gc': toast.color } as CSSProperties) : undefined}>
+    <div className="toast" role={role} style={style}>
       <div className="tt">
         <b>{toast.title}</b>
         <span>{toast.text}</span>
       </div>
-      {toast.action && (
-        <button
-          type="button"
-          className="btn"
-          onClick={() => {
-            toast.action!.run();
-            dismiss(toast.id);
-          }}
-        >
-          {toast.action.label}
-        </button>
-      )}
-      <button type="button" className="icon-btn" aria-label={tr('workspace.toasts.close')} onClick={() => dismiss(toast.id)}>
-        ×
-      </button>
+      {close}
     </div>
   );
 }

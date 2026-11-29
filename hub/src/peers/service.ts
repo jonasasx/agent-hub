@@ -37,7 +37,7 @@ import type { Db } from '../db/db.js';
 import type { HubBus } from '../bus.js';
 import type { AgentGateway } from '../runners/agentGateway.js';
 import { getRunner, type RunnerRow } from '../runners/repo.js';
-import { findSessionByClaudeId, getSession, type SessionBase } from '../sessions/repo.js';
+import { findSessionByProviderSessionId, getSession, type SessionBase } from '../sessions/repo.js';
 import { HttpError, inheritMode, type SessionService } from '../sessions/service.js';
 import { isLiveStatus } from '../sessions/status.js';
 import { createCatalogProject, isNameConflict, linkSessionToProject, updateCatalogProject, type CatalogProjectRow } from '../projects/catalogWrite.js';
@@ -177,7 +177,7 @@ export class PeersService {
     // The agent speaks 1.9 if it sends this; the stored version guards a stale or forged connection.
     const runner = await getRunner(this.o.db, runnerId);
     if (!runner || !protocolAtLeast(runner.protocol_version, PEERS_PROTOCOL)) throw new PeerError('unsupported', 'the machine agent does not support messaging between sessions');
-    const caller = await findSessionByClaudeId(this.o.db, runnerId, req.sessionId);
+    const caller = await findSessionByProviderSessionId(this.o.db, runnerId, req.sessionId);
     if (!caller) throw new PeerError('not_found', 'the calling session is unknown to the hub');
     if (req.op === 'list')
       return {

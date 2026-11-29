@@ -18,7 +18,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:exit-code": "node scripts/check-exit.mjs",
-    "lint": "eslint . && prettier --check \"**/*.{ts,tsx,js,mjs,cjs}\"",
+    "lint": "eslint . --max-warnings 0 && prettier --check \"**/*.{ts,tsx,js,mjs,cjs}\"",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "format": "prettier --write \"**/*.{ts,tsx,js,mjs,cjs}\""
   },

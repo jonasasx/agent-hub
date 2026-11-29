@@ -12,7 +12,8 @@ export type DraftField = 'runner' | 'project' | 'model' | 'subscription' | 'form
 export interface Draft {
   /** '' — the first online machine. */
   runnerId: string;
-  provider: Provider;
+  /** null — the user chose none: the first provider the machine can start. */
+  provider: Provider | null;
   /** 'auto' — the hub detects it from the message, 'none' — pinned without a project after the launch. */
   project: string;
   /** The name of the chosen project (a project created in the chip is not in the loaded lists yet). */
@@ -37,7 +38,7 @@ export interface Draft {
 export function newDraft(runnerId = ''): Draft {
   return {
     runnerId,
-    provider: 'claude',
+    provider: null,
     project: 'auto',
     projectTitle: '',
     mode: null,

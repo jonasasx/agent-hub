@@ -876,6 +876,35 @@ describe('sessions API (integration)', () => {
     });
   });
 
+  describe('provider-unification 5C: both kinds of the result after «Прервать»', () => {
+    const turns = async (id: string) =>
+      (await t.tdb.pool.query(`SELECT is_error, failure FROM session_turns WHERE session_id = $1 ORDER BY ended_at, id`, [id])).rows as Array<{ is_error: boolean; failure: string | null }>;
+    const noteTexts = async (id: string) => ((await api('GET', `/api/sessions/${id}/events`)).json() as EventsPage).events.flatMap(e => (e.kind === 'note' ? [(e as { text: string }).text] : []));
+
+    it.each([
+      ['an agent before the change: error_during_execution with isError', { subtype: 'error_during_execution', isError: true, errorText: 'aborted' }],
+      ['an agent after the change: interrupted, no error', { subtype: 'interrupted', isError: false }],
+    ])('%s: the session waits, the only note is «Turn interrupted», no failure', async (_title, result) => {
+      const s = await newSession('прерывание ' + result.subtype);
+      expect((await api('POST', `/api/sessions/${s.id}/interrupt`)).statusCode).toBe(202);
+      agentSend(agent, 'session.result', { sessionId: s.id, durationMs: 1, costUsd: 0, ...result });
+      await waitFor(async () => (await turns(s.id)).length === 1);
+      expect((await getS(s.id)).status).toBe('waiting');
+      expect(await noteTexts(s.id)).toEqual(['Turn interrupted']);
+      expect((await turns(s.id))[0]!.failure).toBeNull();
+    });
+
+    it('a new-style interrupted result is not an error turn; a later real error still gets its note', async () => {
+      const s = await newSession('прерывание, затем ошибка');
+      await api('POST', `/api/sessions/${s.id}/interrupt`);
+      agentSend(agent, 'session.result', { sessionId: s.id, subtype: 'interrupted', isError: false, durationMs: 1, costUsd: 0 });
+      await waitFor(async () => (await turns(s.id)).length === 1);
+      expect((await turns(s.id))[0]!.is_error).toBe(false);
+      agentSend(agent, 'session.result', { sessionId: s.id, subtype: 'error_during_execution', isError: true, durationMs: 1, costUsd: 0, errorText: 'API 529' });
+      await waitFor(async () => (await noteTexts(s.id)).some(x => x.includes('API 529')));
+    });
+  });
+
   describe('QA M3b: delivery confirmation (D10)', () => {
     const notes = async (id: string) => ((await api('GET', `/api/sessions/${id}/events`)).json() as EventsPage).events.flatMap(e => (e.kind === 'note' ? [(e as { text: string }).text] : []));
     const userLine = (uuid: string, text: string) => JSON.stringify({ type: 'user', uuid, timestamp: new Date().toISOString(), message: { role: 'user', content: text } });

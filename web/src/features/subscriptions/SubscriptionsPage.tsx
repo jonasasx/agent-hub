@@ -12,13 +12,29 @@
  * periods (M7); the usage keeps the last table on a bad period, a total row, the period it shows (M8, M9).
  */
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
-import { PROVIDER_LABELS, subscriptionTokenSchema, type Provider, type SubscriptionUsageResponse, type SubscriptionView } from '../../api/types';
+import { PROVIDER_LABELS, providerDescriptor, subscriptionTokenSchema, type Provider, type SubscriptionUsageResponse, type SubscriptionView } from '../../api/types';
 import { CodexLoginFlow } from '../machines/ProviderLogin';
 import { useStore } from '../../store';
 import { currentLocale, fmt, t as tNow, useT } from '../../i18n';
 import { useMenu, useMenuPlacement } from '../ui/a11y';
 import { addSubscription, loadSubscriptions, loadUsage, patchSubscription, reorder, replaceToken } from './actions';
-import { REGISTRY_PROVIDERS, activeSubs, fmtInt, fullOrder, limitUntil, localDate, moved, movedBefore, retiredSubs, tokenMask, usagePeriods, usageRange, type UsagePeriod } from './model';
+import {
+  REGISTRY_PROVIDERS,
+  activeSubs,
+  fmtInt,
+  fullOrder,
+  limitUntil,
+  localDate,
+  moved,
+  movedBefore,
+  providerSubs,
+  retiredAllSubs,
+  retiredSubs,
+  tokenMask,
+  usagePeriods,
+  usageRange,
+  type UsagePeriod,
+} from './model';
 import { useUnsavedInput } from '../update/unsaved';
 
 const tokenFormat = (): string => tNow('subscriptions.error.badToken');
@@ -185,7 +201,9 @@ function ProviderRegistry({ provider, tokenFor }: { provider: Provider; tokenFor
   const active = activeSubs(subs, provider);
   const retired = retiredSubs(subs, provider);
   const ids = active.map(s => s.id);
-  const defaultId = (provider === 'qwen' ? undefined : subs.byProvider?.[provider]?.defaultId) ?? (provider === 'claude' ? subs.defaultId : null);
+  const defaultId = providerSubs(subs, provider)?.defaultId ?? null;
+  // the credential of a subscription follows the kind of the sign-in: a device-code sign-in done on a machine, else a token
+  const device = providerDescriptor(provider).login === 'device-code';
   const order = async (next: string[] | null) => {
     if (!next) return;
     const r = await reorder(fullOrder(subs, provider, next));
@@ -201,7 +219,7 @@ function ProviderRegistry({ provider, tokenFor }: { provider: Provider; tokenFor
           {active.length > 0 && <span className="hint"> · {t('subscriptions.page.activeOrderHint')}</span>}
         </h3>
         {active.length === 0 ? (
-          <p className="hint">{provider === 'claude' ? t('subscriptions.page.noneClaude') : t('subscriptions.page.noneOther', { provider: label })}</p>
+          <p className="hint">{device ? t('subscriptions.page.noneDeviceCode', { provider: label }) : t('subscriptions.page.noneMachineLogin')}</p>
         ) : (
           <>
             {/* M4: one column header instead of the label in every row (the phone keeps the label in the row) */}
@@ -259,10 +277,10 @@ function ProviderRegistry({ provider, tokenFor }: { provider: Provider; tokenFor
           </p>
         )}
       </section>
-      {provider === 'claude' ? (
-        <AddForm enabled={subs.enabled} names={active.map(s => s.name)} autoFocusName={active.length === 0 && !tokenFor} />
-      ) : (
+      {device ? (
         <CodexAddForm enabled={subs.enabled} names={active.map(s => s.name)} />
+      ) : (
+        <AddForm enabled={subs.enabled} names={active.map(s => s.name)} autoFocusName={active.length === 0 && !tokenFor} />
       )}
       {retired.length > 0 && (
         <section aria-labelledby={`subs-retired-h-${provider}`} className="subs-sec">
@@ -329,7 +347,7 @@ function ActiveRow({
   const id = useId();
   const t = useT();
   const limit = limitUntil(s);
-  const codex = s.provider === 'codex';
+  const codex = providerDescriptor(s.provider).login === 'device-code';
   return (
     <>
       <div className="subs-main">
@@ -795,7 +813,7 @@ function Usage() {
     };
   }, [period, from, to]);
   const periods = USAGE_PERIODS.map(p => p.value);
-  const retiredIds = new Set(retiredSubs(subs).map(s => s.id));
+  const retiredIds = new Set(retiredAllSubs(subs).map(s => s.id));
   const total = data ? (Object.fromEntries(COLS.map(c => [c.key, data.rows.reduce((n, r) => n + r[c.key], 0)])) as Record<UsageKey, number>) : null;
   const shown = data ? rangeText(data.from, data.to) : null;
   const errId = `${id}-err`;

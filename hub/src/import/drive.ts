@@ -272,11 +272,11 @@ export async function importDrive(o: {
         .selectFrom('transcript_files')
         .selectAll()
         .where('runner_id', '=', runner.id)
-        .where('claude_session_id', '=', sid)
+        .where('provider_session_id', '=', sid)
         .where('kind', '=', 'main')
         .where('superseded_at', 'is', null)
         .executeTakeFirst();
-      const existed = await o.db.selectFrom('sessions').select(['id']).where('runner_id', '=', runner.id).where('claude_session_id', '=', sid).executeTakeFirst();
+      const existed = await o.db.selectFrom('sessions').select(['id']).where('runner_id', '=', runner.id).where('provider_session_id', '=', sid).executeTakeFirst();
       const acked = before ? Number(before.acked_line) : 0;
       // Known machine without a live copy: drive-import/<sid>.jsonl until the agent's live copy takes it over.
       const relPath = before?.rel_path ?? `${DRIVE_IMPORT_DIR}/${sid}.jsonl`;
@@ -297,7 +297,7 @@ export async function importDrive(o: {
             .selectFrom('transcript_files')
             .select('acked_line')
             .where('runner_id', '=', runner.id)
-            .where('claude_session_id', '=', sid)
+            .where('provider_session_id', '=', sid)
             .where('kind', '=', 'main')
             .where('superseded_at', 'is', null)
             .executeTakeFirst();
@@ -338,7 +338,7 @@ export async function importDrive(o: {
         count(per, !!before);
         continue;
       }
-      const s = await o.db.selectFrom('sessions').select(['id']).where('runner_id', '=', runner.id).where('claude_session_id', '=', sid).executeTakeFirst();
+      const s = await o.db.selectFrom('sessions').select(['id']).where('runner_id', '=', runner.id).where('provider_session_id', '=', sid).executeTakeFirst();
       if (!s) {
         skip('no_messages');
         continue;
@@ -356,9 +356,9 @@ export async function importDrive(o: {
   if (sids.size) {
     const found = await o.db
       .selectFrom('sessions')
-      .select('claude_session_id')
+      .select('provider_session_id')
       .distinct()
-      .where('claude_session_id', 'in', [...sids])
+      .where('provider_session_id', 'in', [...sids])
       .execute();
     report.hubSessions = found.length;
     report.missingInHub = sids.size - found.length;

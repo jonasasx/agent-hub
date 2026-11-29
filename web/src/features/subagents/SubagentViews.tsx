@@ -277,7 +277,7 @@ function HubChildRow({ h, onOpen }: { h: HubSubagentView; onOpen: () => void }) 
       )}
       <span className="sub-main">
         <span className="sub-title">
-          <ProviderIcon provider={h.provider} size={13} /> {h.title}
+          <ProviderIcon provider={h.provider} size={13} decorative /> {h.title}
         </span>
         <span className="sub-meta">
           {PROVIDER_LABELS[h.provider]} · {h.machine} · {label} · {clockLabel(h.createdAt)}

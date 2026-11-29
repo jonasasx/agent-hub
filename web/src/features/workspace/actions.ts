@@ -22,6 +22,7 @@ import { providerLoginArrived } from '../machines/ProviderLogin';
 import { loadSubscriptions } from '../subscriptions/actions';
 import { loadLimits } from '../limits/actions';
 import { handleMcpMessage } from '../mcp/actions';
+import { toastUtilityProblem, UtilityChoiceCancelled, withUtilityChoice } from '../utility/utility';
 import type { DecideExtra } from '../../api/client';
 import { hubText, t, useLocale } from '../../i18n';
 
@@ -1090,6 +1091,18 @@ export async function interrupt(sid: string): Promise<void> {
   }
 }
 
+/**
+ * «В фон» at a call (toolUseId) or «Всё в фон» (none): the turn goes on, the command works on (change
+ * background-foreground-command). `backgrounded: false` — the command ended meanwhile: nothing to tell.
+ */
+export async function moveToBackground(sid: string, toolUseId?: string): Promise<void> {
+  try {
+    await api.moveToBackground(sid, toolUseId ? { toolUseId } : {});
+  } catch (err) {
+    toastError(t('workspace.actions.notBackgrounded'), err, t('workspace.actions.hubNoAnswer'));
+  }
+}
+
 /** «Усыпить сейчас»: stops the process of an idle session; the hub explains a refusal (409) in the toast. */
 export async function sleepSession(sid: string): Promise<void> {
   try {
@@ -1133,10 +1146,13 @@ export async function renameSession(sid: string, title: string): Promise<boolean
 /** «Перегенерировать название»: the hub reads the whole session, writes the new title itself. Null when it failed (toast). */
 export async function regenerateSessionTitle(sid: string): Promise<string | null> {
   try {
-    const s = await api.regenerateSessionTitle(sid);
+    // provider-unification 6.6: no utility model chosen yet — the user chooses at once and the action is repeated; cancel changes nothing
+    const s = await withUtilityChoice(() => api.regenerateSessionTitle(sid));
     applySession(s);
     return s.title;
   } catch (err) {
+    if (err instanceof UtilityChoiceCancelled) return null;
+    if (toastUtilityProblem(t('workspace.actions.titleNotGenerated'), err)) return null;
     toastError(t('workspace.actions.titleNotGenerated'), err, t('workspace.actions.hubNoAnswerAgain'));
     return null;
   }
@@ -1373,7 +1389,15 @@ export function handleServerMessage(m: UiServerMessage) {
       return;
     case 'handoff.draft':
       // M4b: the handoff prompt is ready or failed (D14)
-      draftArrived({ id: m.draft.id, status: m.draft.status, text: m.draft.text, error: m.draft.error, ...(m.draft.errorI18n ? { errorI18n: m.draft.errorI18n } : {}) });
+      draftArrived({
+        id: m.draft.id,
+        status: m.draft.status,
+        text: m.draft.text,
+        error: m.draft.error,
+        ...(m.draft.errorI18n ? { errorI18n: m.draft.errorI18n } : {}),
+        ...(m.draft.errorCode ? { errorCode: m.draft.errorCode } : {}),
+        ...(m.draft.utilityOptions ? { utilityOptions: m.draft.utilityOptions } : {}),
+      });
       return;
     case 'subscription_limits.changed':
       // subscription-limits (L6): no data in the message — reload GET /api/subscriptions/limits

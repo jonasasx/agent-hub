@@ -15,7 +15,8 @@ import { cancelRestart, confirmRestart } from './restart';
 export function RestartConfirm() {
   const p = useStore(s => s.pendingRestart);
   if (!p) return null;
-  return <ConfirmDialog key={p.sessionId} />;
+  // a busy request that replaces an idle one is a new dialog: its button is live again
+  return <ConfirmDialog key={`${p.sessionId}:${p.mcp?.busy ?? ''}`} />;
 }
 
 function ConfirmDialog() {
@@ -31,12 +32,22 @@ function ConfirmDialog() {
   const titleId = useId();
   useDialog(dialog, cancelRestart);
   const subject = title ? `«${title}»` : t('chat.restart.session');
+  // provider-unification 7.3: a panel action that restarts the session, no turn to interrupt: only says what happens
+  const plain = !!p.mcp && !p.mcp.busy;
+  const heading = plain ? t('mcp.restart.title') : background ? t('chat.restart.titleBackground') : t('chat.restart.titleTurn');
+  const body = plain
+    ? t(`mcp.restart.body.${p.mcp!.action}`, { subject, server: p.mcp!.server })
+    : background
+      ? t('chat.restart.bodyBackground', { subject })
+      : t('chat.restart.bodyTurn', { subject });
+  const confirm = busy ? t('chat.restart.restarting') : plain ? t('mcp.restart.confirm') : background ? t('chat.restart.stop') : t('chat.restart.interrupt');
   return createPortal(
     <div className="scrim modal-top" onMouseDown={e => e.target === e.currentTarget && cancelRestart()}>
       <div className="modal confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={`${titleId}-d`} ref={dialog}>
         <div className="modal-head">
-          <h2 id={titleId}>{background ? t('chat.restart.titleBackground') : t('chat.restart.titleTurn')}</h2>
-          <p id={`${titleId}-d`}>{background ? t('chat.restart.bodyBackground', { subject }) : t('chat.restart.bodyTurn', { subject })}</p>
+          <h2 id={titleId}>{heading}</h2>
+          <p id={`${titleId}-d`}>{body}</p>
+          {p.mcp && !plain && <p>{t(`mcp.restart.reason.${p.mcp.action}`, { server: p.mcp.server })}</p>}
         </div>
         <div className="modal-foot">
           <button type="button" className="btn ghost" autoFocus onClick={cancelRestart}>
@@ -44,14 +55,14 @@ function ConfirmDialog() {
           </button>
           <button
             type="button"
-            className="btn danger"
+            className={plain ? 'btn primary' : 'btn danger'}
             disabled={busy}
             onClick={() => {
               setBusy(true);
               void confirmRestart();
             }}
           >
-            {busy ? t('chat.restart.restarting') : background ? t('chat.restart.stop') : t('chat.restart.interrupt')}
+            {confirm}
           </button>
         </div>
       </div>

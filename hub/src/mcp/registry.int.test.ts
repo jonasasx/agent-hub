@@ -28,7 +28,7 @@ describe('MCP registry draft tools', () => {
   let validationResultAbsent = false;
   let spoofValidationReplies = false;
   let foreignValidationAgent: FakeAgent | null = null;
-  const request = (op: 'add' | 'list' | 'update', payload: Record<string, unknown>, session = sessionId) => {
+  const request = (op: 'add' | 'list' | 'update' | 'remove', payload: Record<string, unknown>, session = sessionId) => {
     const requestId = randomUUID();
     const before = agent.messages.filter(m => m.type === 'mcp.draft.result').length;
     agentSend(agent, 'mcp.draft.request', { requestId, sessionId: session, op, payload });
@@ -225,6 +225,46 @@ describe('MCP registry draft tools', () => {
       payload: { revision: 1, userConfirmed: true },
     });
     expect(duplicateConnect.statusCode).toBe(409);
+  });
+
+  it('removes a registry server from a session only with the current revision and its owner scope', async () => {
+    const name = `registry_remove_tool_${randomUUID().slice(0, 8)}`;
+    const added = await request('add', candidate(name));
+    const draftId = (added.payload as { result: { draft: { draftId: string } } }).result.draft.draftId;
+    const connected = await t.hub.app.inject({
+      method: 'POST',
+      url: `/api/mcp/registry/drafts/${draftId}/connect`,
+      cookies: { ah_session: cookie },
+      headers: { origin: PUBLIC_URL },
+      payload: { revision: 1, userConfirmed: true },
+    });
+    expect(connected.statusCode, connected.body).toBe(200);
+    const serverId = connected.json().serverId as string;
+    const listServer = async () => {
+      const listed = await request('list', { includeDrafts: false });
+      const servers = (listed.payload as { result: { servers: Array<{ id: string; name: string; revision: number }> } }).result.servers;
+      return servers.find(server => server.name === name);
+    };
+    const server = await listServer();
+    expect(server?.id).toBe(serverId);
+
+    const stale = await request('remove', { serverId, revision: server!.revision + 1 });
+    expect(stale.payload).toMatchObject({ ok: false, error: { code: 'revision_conflict' } });
+    expect(await listServer()).toBeDefined();
+
+    const unknown = await request('remove', { serverId: randomUUID(), revision: 1 });
+    expect(unknown.payload).toMatchObject({ ok: false, error: { code: 'not_found' } });
+
+    const removed = await request('remove', { serverId, revision: server!.revision });
+    expect(removed.payload).toMatchObject({ ok: true, result: { removed: { id: serverId, name }, message: `Removed MCP server "${name}"` } });
+    expect(await listServer()).toBeUndefined();
+    const row = await t.tdb.pool.query(`select 1 from mcp_registry_servers where id=$1`, [serverId]);
+    expect(row.rowCount).toBe(0);
+    const audit = await t.tdb.pool.query<{ actor: string }>(`select actor from mcp_registry_audit where action='server.delete' and server_id=$1`, [serverId]);
+    expect(audit.rows).toEqual([{ actor: sessionId }]);
+
+    const foreign = await request('remove', { serverId, revision: server!.revision }, randomUUID());
+    expect(foreign.payload).toMatchObject({ ok: false, error: { code: 'forbidden' } });
   });
 
   it('binds secret-name inputs through validation and delivers the bound value after connect', async () => {

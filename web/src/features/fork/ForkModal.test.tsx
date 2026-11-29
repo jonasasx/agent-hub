@@ -1,10 +1,11 @@
 // Task 4.15. Requirements (session-fork): Форма форка; Полная копия; Handoff; Пометка и размещение форка.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { SessionView } from '../../api/types';
 import { useStore } from '../../store';
 import { RUNNERS, mockFetch, resetStore, session } from '../../test/factories';
+import { SUB_C, subView, subsResponse } from '../subscriptions/fixtures';
 import * as L from '../layout/layout';
 import { handleServerMessage } from '../workspace/actions';
 import { useDrafts } from './drafts';
@@ -93,7 +94,7 @@ describe('fork form', () => {
     await userEvent.click(screen.getByRole('radio', { name: /ВМ \.3/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Запустить handoff' }));
     await waitFor(() => expect(forkCalls(calls)).toHaveLength(1));
-    expect(forkCalls(calls)[0]!.body).toEqual({ mode: 'handoff', prompt: '## Цель\nдоделать сегодня', runnerId: 'vm', draftId: 'd1' });
+    expect(forkCalls(calls)[0]!.body).toEqual({ mode: 'handoff', prompt: '## Цель\nдоделать сегодня', runnerId: 'vm', draftId: 'd1', provider: 'claude' });
   });
 
   it('Cron-сессия: only Handoff', () => {
@@ -111,6 +112,22 @@ describe('fork form', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Повторить' }));
     await waitFor(() => expect(calls.filter(c => c.url.endsWith('/handoff-drafts'))).toHaveLength(2));
     expect(await screen.findByText(/Хаб готовит промпт/)).toBeInTheDocument();
+  });
+
+  // review F3 (L4): the draft runs on the utility model of the hub, the subscription of the form is not part of its request
+  it('the handoff draft is requested without a subscription, whatever the form holds', async () => {
+    useStore.setState({ subs: subsResponse({ subscriptions: [subView({ id: SUB_C, provider: 'claude', name: 'Max' })] }) });
+    const calls = setup(session(), { mode: 'handoff' });
+    await waitFor(() => expect(calls.some(c => c.url.endsWith('/handoff-drafts'))).toBe(true));
+    expect(calls.find(c => c.url.endsWith('/handoff-drafts'))?.body).toEqual({});
+  });
+
+  // review F3 (M4): a radio of the agent has the visible label, the mark beside it adds no second name
+  it('the agent radios: the mark is decorative, the name is said once', () => {
+    setup(session(), { mode: 'handoff' });
+    const group = screen.getByRole('radiogroup', { name: 'Агент' });
+    expect(within(group).queryAllByRole('img')).toHaveLength(0);
+    expect(within(group).getByRole('radio', { name: /^Claude/ })).toHaveAccessibleName('ClaudeAnthropic');
   });
 
   it('cwd_not_found keeps the form open with the text under the machine', async () => {

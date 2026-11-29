@@ -2088,6 +2088,131 @@ describe('McpGateway', () => {
     expect((network[0]!.reason as Record<string, unknown>).httpStatus).toBeUndefined();
     expect(String(network[0]!.error)).toMatch(/ECONNREFUSED/);
   });
+
+  it('mcp-needs-auth-cache: answers an upstream 401 with needs-login, without the upstream WWW-Authenticate', async () => {
+    let accepted = 'fresh-token';
+    const remote = (remoteFixture = createServer((req, res) => {
+      if (req.headers.authorization !== `Bearer ${accepted}`) {
+        res.writeHead(401, { 'www-authenticate': 'Bearer resource_metadata="https://remote.example/.well-known/oauth-protected-resource"', 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 'unauthenticated' } }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }));
+    }));
+    await new Promise<void>(resolve => remote.listen(0, '127.0.0.1', resolve));
+    const address = remote.address();
+    if (!address || typeof address === 'string') throw new Error('remote fixture failed to bind');
+    const statuses: Array<Record<string, unknown>> = [];
+    gateway = new McpGateway(createLogger({ level: 'error', write: () => undefined }), status => statuses.push(status as Record<string, unknown>));
+    await gateway.start();
+    let refreshed = 0;
+    gateway.setOAuthAccess(async () => 'stale-token');
+    gateway.setOAuthRefresh(async () => {
+      refreshed += 1;
+      return 'fresh-token';
+    });
+    const serverId = randomUUID();
+    gateway.setRegistry({
+      protocol: '1.13',
+      revision: 1,
+      generatedAt: 1,
+      registryEnabled: true,
+      servers: [
+        {
+          id: serverId,
+          name: 'warehouse',
+          enabled: true,
+          transport: 'http',
+          mode: 'remote',
+          url: `http://127.0.0.1:${address.port}/mcp`,
+          machineScope: { allMachines: true, machineIds: [] },
+          projectIds: [],
+          revision: 1,
+          secrets: [],
+        },
+      ],
+    });
+    const sessionId = randomUUID();
+    const bearer = randomUUID() + randomUUID();
+    const endpoint = await gateway.startManaged(serverId, sessionId, bearer);
+    const call = () =>
+      fetch(`${endpoint}?server=${serverId}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${bearer}`, 'x-agent-session': sessionId, 'content-type': 'application/json' },
+        body: '{"jsonrpc":"2.0","id":1,"method":"initialize"}',
+      });
+
+    // the stale token is refreshed and the retry succeeds: the client sees the upstream answer
+    const ok = await call();
+    expect(ok.status).toBe(200);
+    expect(refreshed).toBe(1);
+
+    // the refreshed token is rejected too: a gateway error, no WWW-Authenticate for the client's own OAuth
+    accepted = 'another-token';
+    const denied = await call();
+    expect(denied.status).toBe(424);
+    expect(denied.headers.get('x-agent-hub-error')).toBe('needs-login');
+    expect(denied.headers.get('www-authenticate')).toBeNull();
+    expect(await denied.json()).toEqual({ error: 'MCP server warehouse needs sign-in in Agent Hub' });
+    expect(statuses.filter(s => s.serverId === serverId).at(-1)).toMatchObject({ status: 'failed', reason: { kind: 'upstream', httpStatus: 401 } });
+
+    // without a hub token (a server with a header secret): the same gateway error, the text names the secret too
+    gateway.setOAuthAccess(async () => null);
+    const noToken = await call();
+    expect(noToken.status).toBe(424);
+    expect(noToken.headers.get('www-authenticate')).toBeNull();
+    expect((await noToken.json()) as { error: string }).toEqual({ error: 'MCP server warehouse rejected the credentials: check its secret or sign in in Agent Hub' });
+  });
+
+  it('mcp-needs-auth-cache: other upstream refusals reach the client unchanged', async () => {
+    let code = 403;
+    const remote = (remoteFixture = createServer((_req, res) => {
+      res.writeHead(code, { 'content-type': 'application/json', 'www-authenticate': 'Bearer error="insufficient_scope"' });
+      res.end('{}');
+    }));
+    await new Promise<void>(resolve => remote.listen(0, '127.0.0.1', resolve));
+    const address = remote.address();
+    if (!address || typeof address === 'string') throw new Error('remote fixture failed to bind');
+    gateway = new McpGateway(createLogger({ level: 'error', write: () => undefined }));
+    await gateway.start();
+    const serverId = randomUUID();
+    gateway.setRegistry({
+      protocol: '1.13',
+      revision: 1,
+      generatedAt: 1,
+      registryEnabled: true,
+      servers: [
+        {
+          id: serverId,
+          name: 'scoped',
+          enabled: true,
+          transport: 'http',
+          mode: 'remote',
+          url: `http://127.0.0.1:${address.port}/mcp`,
+          machineScope: { allMachines: true, machineIds: [] },
+          projectIds: [],
+          revision: 1,
+          secrets: [],
+        },
+      ],
+    });
+    const sessionId = randomUUID();
+    const bearer = randomUUID() + randomUUID();
+    const endpoint = await gateway.startManaged(serverId, sessionId, bearer);
+    const call = () =>
+      fetch(`${endpoint}?server=${serverId}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${bearer}`, 'x-agent-session': sessionId, 'content-type': 'application/json' },
+        body: '{"jsonrpc":"2.0","id":1,"method":"initialize"}',
+      });
+    const forbidden = await call();
+    expect(forbidden.status).toBe(403);
+    expect(forbidden.headers.get('www-authenticate')).toBe('Bearer error="insufficient_scope"');
+    expect(forbidden.headers.get('x-agent-hub-error')).toBeNull();
+    code = 503;
+    expect((await call()).status).toBe(503);
+  });
 });
 
 // A stdio server that pins its connection to the first client's revision, like FastMCP 4.x: a stateless request (2026-07-28)

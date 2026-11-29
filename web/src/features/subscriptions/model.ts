@@ -3,42 +3,43 @@
  * Requirements: Реестр подписок; Последний выбор подписки; Выбор подписки при запуске и handoff; Подписка в шапке
  * вкладки и переключение; Поведение без подписок; Агент без поддержки подписок; Исчерпан лимит подписки.
  */
-import {
-  CODEX_SUBSCRIPTIONS_PROTOCOL,
-  PROVIDER_LABELS,
-  SUBSCRIPTION_PROVIDERS,
-  SUBSCRIPTIONS_PROTOCOL,
-  type Provider,
-  type RunnerView,
-  type SessionView,
-  type SubscriptionView,
-  type SubscriptionsResponse,
-} from '../../api/types';
+import { PROVIDER_LABELS, SUBSCRIPTION_PROVIDERS, type Provider, type RunnerView, type SessionView, type SubscriptionView, type SubscriptionsResponse } from '../../api/types';
 import { fmt, t } from '../../i18n';
+import { providerCan } from '../providers/providers';
 
 /** «Коннекторы claude.ai …» (Requirement: Ограничения сессии под подпиской). */
 export const connectorsHint = (): string => t('subscriptions.hint.connectors');
 export const machineLogin = (): string => t('subscriptions.machineLogin');
 
-/** The subscription's vendor; a registry of an older hub has no field — Claude. */
-export const subProvider = (s: Pick<SubscriptionView, 'provider'>): Provider => s.provider ?? 'claude';
+/** Per-provider values of the registry (default choice, connectors hint); none for a provider without subscriptions. */
+export function providerSubs(subs: SubscriptionsResponse | null | undefined, provider: Provider): { lastChoiceId: string | null; defaultId: string | null; connectorsHint?: boolean } | undefined {
+  return (subs?.byProvider as Partial<Record<Provider, { lastChoiceId: string | null; defaultId: string | null; connectorsHint?: boolean }>> | undefined)?.[provider];
+}
 
 /** Active subscriptions of a provider in the order of the registry. */
-export function activeSubs(subs: SubscriptionsResponse | null, provider: Provider = 'claude'): SubscriptionView[] {
-  return subs ? subs.subscriptions.filter(s => !s.retired && subProvider(s) === provider).sort((a, b) => a.position - b.position) : [];
+export function activeSubs(subs: SubscriptionsResponse | null, provider: Provider): SubscriptionView[] {
+  return subs ? subs.subscriptions.filter(s => !s.retired && s.provider === provider).sort((a, b) => a.position - b.position) : [];
 }
 
-export function retiredSubs(subs: SubscriptionsResponse | null, provider: Provider = 'claude'): SubscriptionView[] {
-  return subs ? subs.subscriptions.filter(s => s.retired && subProvider(s) === provider) : [];
+export function retiredSubs(subs: SubscriptionsResponse | null, provider: Provider): SubscriptionView[] {
+  return subs ? subs.subscriptions.filter(s => s.retired && s.provider === provider) : [];
 }
+
+/** Retired subscriptions of every provider (the usage screen keeps their names). */
+export function retiredAllSubs(subs: SubscriptionsResponse | null): SubscriptionView[] {
+  return subs ? subs.subscriptions.filter(s => s.retired) : [];
+}
+
+/** The hint under the subscription field: the hub says per provider whether a subscription costs the connectors of its own account. */
+export const connectorsHintFor = (subs: SubscriptionsResponse | null | undefined, provider: Provider): boolean => !!subs?.connectorsHint && !!providerSubs(subs, provider)?.connectorsHint;
 
 /** Active subscriptions of every provider in the order of the registry (the limits screen). */
 export function activeAllSubs(subs: SubscriptionsResponse | null): SubscriptionView[] {
   return subs ? subs.subscriptions.filter(s => !s.retired).sort((a, b) => a.position - b.position) : [];
 }
 
-/** The protocol an agent needs to run a session of the provider under a subscription of the registry. */
-export const subscriptionsProtocol = (provider: Provider): string => (provider === 'codex' ? CODEX_SUBSCRIPTIONS_PROTOCOL : SUBSCRIPTIONS_PROTOCOL);
+/** The agent of the machine cannot run a session of the provider under a subscription of the registry (no capability `subscriptions`). */
+export const subscriptionsOutdated = (runner: RunnerView | undefined, provider: Provider): boolean => !!runner && !providerCan(runner, provider, 'subscriptions');
 
 /** «Claude»/«Codex» — the vendor mark next to the name of a subscription. */
 export const providerLabel = (provider: Provider): string => PROVIDER_LABELS[provider];
@@ -53,19 +54,19 @@ export const REGISTRY_PROVIDERS: readonly Provider[] = SUBSCRIPTION_PROVIDERS;
 export function fullOrder(subs: SubscriptionsResponse | null, provider: Provider, next: string[]): string[] {
   const all = activeAllSubs(subs);
   const queue = [...next];
-  return all.map(s => (subProvider(s) === provider ? (queue.shift() ?? s.id) : s.id));
+  return all.map(s => (s.provider === provider ? (queue.shift() ?? s.id) : s.id));
 }
 
 /**
  * Requirement: Поведение без подписок — no field, no switch while the registry has no active subscription, or while
  * the hub keeps no tokens (`enabled: false`, no SUBSCRIPTION_TOKEN_KEY): every launch runs under the machine login then.
  */
-export function hasActive(subs: SubscriptionsResponse | null, provider: Provider = 'claude'): boolean {
+export function hasActive(subs: SubscriptionsResponse | null, provider: Provider): boolean {
   return !!subs?.enabled && activeSubs(subs, provider).length > 0;
 }
 
 /** «1.4» ≥ «1.4»: numeric comparison of dotted versions; an unknown version is not enough. */
-export function protocolAtLeast(version: string | null | undefined, min: string = SUBSCRIPTIONS_PROTOCOL): boolean {
+export function protocolAtLeast(version: string | null | undefined, min: string): boolean {
   if (!version) return false;
   const a = version.split('.').map(Number);
   const b = min.split('.').map(Number);
@@ -124,18 +125,18 @@ export const tokenMask = (hint: string) => `…${hint}`;
  * What the form field «Подписка» is for the chosen runner: hidden (empty registry or no API), a hint instead of the
  * field (agent older than 1.4) or the select.
  */
-export function formField(subs: SubscriptionsResponse | null, runner: RunnerView | undefined, provider: Provider = 'claude'): 'hidden' | 'outdated' | 'select' {
+export function formField(subs: SubscriptionsResponse | null, runner: RunnerView | undefined, provider: Provider): 'hidden' | 'outdated' | 'select' {
   if (!hasActive(subs, provider)) return 'hidden';
-  if (runner && !protocolAtLeast(runner.protocolVersion, subscriptionsProtocol(provider))) return 'outdated';
+  if (subscriptionsOutdated(runner, provider)) return 'outdated';
   return 'select';
 }
 
 export const outdatedText = (runnerName: string) => t('subscriptions.outdated', { runner: runnerName });
 
 /** The subscription a form starts with: the hub's default (the last choice if active, else the first active one). */
-export function initialChoice(subs: SubscriptionsResponse | null, provider: Provider = 'claude'): string {
+export function initialChoice(subs: SubscriptionsResponse | null, provider: Provider): string {
   const active = activeSubs(subs, provider);
-  const def = (provider === 'qwen' ? undefined : subs?.byProvider?.[provider]?.defaultId) ?? (provider === 'claude' ? subs?.defaultId : null);
+  const def = providerSubs(subs, provider)?.defaultId;
   if (def && active.some(s => s.id === def)) return def;
   return active[0]?.id ?? '';
 }
@@ -152,15 +153,14 @@ export function initialChoice(subs: SubscriptionsResponse | null, provider: Prov
 export type HeadState = { kind: 'hidden' } | { kind: 'outdated' } | { kind: 'select'; value: string; next: boolean };
 
 export function headState(s: SessionView, subs: SubscriptionsResponse | null, runner: RunnerView | undefined): HeadState {
-  const provider = s.provider ?? 'claude';
-  const need = subscriptionsProtocol(provider);
+  const provider = s.provider;
   if (!hasActive(subs, provider)) return { kind: 'hidden' };
   if (s.subscriptionMode === 'none') {
     // stale (the view was built while the registry was empty): derive from the runner, unknown runner — nothing to show
     if (!runner) return { kind: 'hidden' };
-    if (!protocolAtLeast(runner.protocolVersion, need)) return { kind: 'outdated' };
+    if (subscriptionsOutdated(runner, provider)) return { kind: 'outdated' };
   }
-  if (s.subscriptionMode === 'agent_outdated' || (runner && runner.protocolVersion && !protocolAtLeast(runner.protocolVersion, need))) return { kind: 'outdated' };
+  if (s.subscriptionMode === 'agent_outdated' || (runner && runner.protocolVersion && subscriptionsOutdated(runner, provider))) return { kind: 'outdated' };
   if (s.processAlive) return { kind: 'select', value: s.subscription?.id ?? '', next: false };
   return { kind: 'select', value: initialChoice(subs, provider), next: true };
 }

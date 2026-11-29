@@ -30,11 +30,23 @@ import type { HubBus } from '../bus.js';
 import { CommandError, type AgentGateway } from '../runners/agentGateway.js';
 import type { UiGateway } from '../ui/uiGateway.js';
 import { getOwnedRunner, getRunner, type RunnerRow } from '../runners/repo.js';
-import { findSessionByClaudeId, getSession, type SessionBase, type SessionRow } from '../sessions/repo.js';
+import { runnerCapabilities } from '../runners/providerRegistry.js';
+import { findSessionByProviderSessionId, getSession, type SessionBase, type SessionRow } from '../sessions/repo.js';
 import { HttpError, type SessionService } from '../sessions/service.js';
 import { isLiveStatus } from '../sessions/status.js';
 import { McpAuthFlows, flowView, type McpAuthFlow } from './authFlows.js';
-import { canAuthOf, gatewayIssues, storeMachineServers, storeSessionSnapshot, toMachineMcpView, toSessionMcpView, type ServerState } from './repo.js';
+import {
+  MCP_DISABLED_MAX,
+  canAuthOf,
+  gatewayIssues,
+  listDisabledServers,
+  setServerDisabled,
+  storeMachineServers,
+  storeSessionSnapshot,
+  toMachineMcpView,
+  toSessionMcpView,
+  type ServerState,
+} from './repo.js';
 
 /**
  * Timeouts of the hub's wait for the agent (M2). `callback` stays below the 60-s proxy_read_timeout of nginx on YM: the
@@ -195,8 +207,11 @@ export class McpService {
   private async viewOf(s: SessionBase): Promise<McpSessionView> {
     const runner = await getRunner(this.o.db, s.runner_id);
     const failed = Array.isArray(s.mcp_servers) && s.mcp_servers.some(x => (x as { status?: unknown })?.status === 'failed');
+    const mode = runner ? runnerCapabilities(runner, s.provider).mcpActions : undefined;
     return toSessionMcpView(s, {
       protocol: runner?.protocol_version ?? null,
+      actionMode: mode,
+      ...(mode === 'restart' ? { disabled: new Set(await listDisabledServers(this.o.db, s.id)) } : {}),
       online: this.o.agents.isOnline(s.runner_id),
       states: this.states.get(s.id) ?? new Map(),
       flows: this.flows.ofSession(s.id).map(flowView),
@@ -272,12 +287,12 @@ export class McpService {
   // ---------- agent messages ----------
 
   private async onStatus(runnerId: string, p: PayloadOf<AgentMessage, 'mcp.status'>): Promise<void> {
-    const s = await findSessionByClaudeId(this.o.db, runnerId, p.sessionId);
+    const s = await findSessionByProviderSessionId(this.o.db, runnerId, p.sessionId);
     if (s) await this.apply(s, p.snapshot);
   }
 
   private async onAuthDone(runnerId: string, p: PayloadOf<AgentMessage, 'mcp.auth.done'>): Promise<void> {
-    const s = await findSessionByClaudeId(this.o.db, runnerId, p.sessionId);
+    const s = await findSessionByProviderSessionId(this.o.db, runnerId, p.sessionId);
     if (!s) return;
     const f = this.flows.find(s.id, p.server);
     if (f && this.flows.remove(f)) {
@@ -289,8 +304,8 @@ export class McpService {
   }
 
   /** Requirement «Защита потока входа MCP»: the process exited — its attempts end with «Вход прерван…». */
-  private async onExited(runnerId: string, claudeSessionId: string): Promise<void> {
-    const s = await findSessionByClaudeId(this.o.db, runnerId, claudeSessionId);
+  private async onExited(runnerId: string, providerSessionId: string): Promise<void> {
+    const s = await findSessionByProviderSessionId(this.o.db, runnerId, providerSessionId);
     if (!s) return;
     for (const f of this.flows.removeSession(s.id)) {
       this.send(s.user_id, { type: 'mcp.auth', sessionId: s.id, server: f.server, flow: null, result: 'process_exited', ...errOf({ key: 'hub.mcp.processExited' }) });
@@ -401,9 +416,9 @@ export class McpService {
     });
   }
 
-  private async statusGet(s: Pick<SessionBase, 'id' | 'runner_id' | 'claude_session_id'>): Promise<McpSnapshot | null> {
+  private async statusGet(s: Pick<SessionBase, 'id' | 'runner_id' | 'provider_session_id'>): Promise<McpSnapshot | null> {
     try {
-      const r = mcpSnapshotResultSchema.parse(await this.conn(s.runner_id).request('mcp.status.get', { sessionId: s.claude_session_id }, this.t.status));
+      const r = mcpSnapshotResultSchema.parse(await this.conn(s.runner_id).request('mcp.status.get', { sessionId: s.provider_session_id }, this.t.status));
       await this.apply(s, r.snapshot);
       return r.snapshot;
     } catch (err) {
@@ -413,19 +428,66 @@ export class McpService {
   }
 
   /** POST /api/sessions/:id/mcp/actions → 202: the result comes as session.mcp (new snapshot or lastError). */
-  async action(userId: string, id: string, server: string, action: McpAction): Promise<McpSessionView> {
-    const view = await this.o.sessions.withOwnedSession(userId, id, async s => {
-      await this.gate(s);
-      const row = this.knownServer(s, server);
-      if (row && row.status === 'disabled' && action === 'reconnect') throw new HttpError(422, 'invalid_request', { key: 'hub.mcp.serverDisabled' });
-      if (this.isPending(s.id, server)) return this.viewOf(s);
-      this.o.log.info({ sessionId: s.id, server, action }, 'mcp action');
-      // «Переподключить» of a sleeping session: the new process connects its servers itself — the status after 2 s
-      const afterWake = action === 'reconnect' ? () => this.afterWakeStatus(s, server) : undefined;
-      return this.accepted(s, await this.prepare(s, userId, server, action, () => this.runAction(s, server, action), afterWake));
+  async action(userId: string, id: string, server: string, action: McpAction, o: { interrupt?: boolean | undefined } = {}): Promise<McpSessionView> {
+    const first = await this.o.sessions.withOwnedSession(userId, id, async s => {
+      const runner = await this.gate(s);
+      const mode = runnerCapabilities(runner, s.provider).mcpActions;
+      // provider-unification 7.3: a provider that cannot act on a live process carries the action out by a restart of the session
+      if (mode === 'restart') {
+        const row = this.knownServer(s, server);
+        const disabled = await listDisabledServers(this.o.db, s.id);
+        const off = disabled.includes(server);
+        if ((row?.status === 'disabled' || off) && action === 'reconnect') {
+          throw new HttpError(422, 'invalid_request', { key: 'hub.mcp.serverDisabled' });
+        }
+        // the set would not change: no restart (it could even be a 409 on a busy session), the panel as it is
+        if ((action === 'disable' && off) || (action === 'enable' && !off)) return this.viewOf(s);
+        // the set goes to the agent in session.start/resume, where it is capped at MCP_DISABLED_MAX names
+        if (action === 'disable' && disabled.length >= MCP_DISABLED_MAX) {
+          throw new HttpError(422, 'invalid_request', { key: 'hub.mcp.raw', params: { text: `At most ${MCP_DISABLED_MAX} servers can be disabled in one session` } });
+        }
+        return 'restart' as const;
+      }
+      if (mode !== 'live') throw new HttpError(409, 'mcp_actions_unsupported', { key: 'hub.mcp.actionsUnsupported' });
+      return this.liveAction(userId, s, server, action);
     });
+    if (first !== 'restart') {
+      void this.emit(id).catch(() => undefined);
+      return first;
+    }
+    return this.restartAction(userId, id, server, action, o.interrupt === true);
+  }
+
+  /**
+   * `restart` mode: «Выключить»/«Включить» change the stored set, «Переподключить» changes nothing; the session restarts through the same path as
+   * POST /api/sessions/:id/restart (a busy session → 409 turn_in_progress unless `interrupt`). The set is written after the process stopped,
+   * so a refusal leaves it as it was.
+   */
+  private async restartAction(userId: string, id: string, server: string, action: McpAction, interrupt: boolean): Promise<McpSessionView> {
+    this.o.log.info({ sessionId: id, server, action }, 'mcp action by restart');
+    await this.o.sessions.restart(
+      userId,
+      id,
+      { interrupt },
+      {
+        afterStop: async s => {
+          if (action !== 'reconnect') await setServerDisabled(this.o.db, s.id, server, action === 'disable');
+        },
+      },
+    );
+    const s = await this.o.sessions.get(userId, id);
     void this.emit(id).catch(() => undefined);
-    return view;
+    return { ...(await this.viewOf(s)), restarted: true };
+  }
+
+  private async liveAction(userId: string, s: SessionRow, server: string, action: McpAction): Promise<McpSessionView> {
+    const row = this.knownServer(s, server);
+    if (row && row.status === 'disabled' && action === 'reconnect') throw new HttpError(422, 'invalid_request', { key: 'hub.mcp.serverDisabled' });
+    if (this.isPending(s.id, server)) return this.viewOf(s);
+    this.o.log.info({ sessionId: s.id, server, action }, 'mcp action');
+    // «Переподключить» of a sleeping session: the new process connects its servers itself — the status after 2 s
+    const afterWake = action === 'reconnect' ? () => this.afterWakeStatus(s, server) : undefined;
+    return this.accepted(s, await this.prepare(s, userId, server, action, () => this.runAction(s, server, action), afterWake));
   }
 
   private async afterWakeStatus(s: SessionRow, server: string): Promise<void> {
@@ -471,7 +533,7 @@ export class McpService {
 
   private async runAction(s: SessionRow, server: string, action: McpAction): Promise<void> {
     try {
-      const r = mcpSnapshotResultSchema.parse(await this.conn(s.runner_id).request('mcp.action', { sessionId: s.claude_session_id, server, action }, this.t.action));
+      const r = mcpSnapshotResultSchema.parse(await this.conn(s.runner_id).request('mcp.action', { sessionId: s.provider_session_id, server, action }, this.t.action));
       this.setPending(s.id, server, undefined, null);
       await this.apply(s, r.snapshot);
     } catch (err) {
@@ -512,7 +574,7 @@ export class McpService {
     const startedConnected = (Array.isArray(cur?.mcp_servers) ? cur.mcp_servers : []).find(r => r.name === server)?.status === 'connected';
     try {
       const parsed = mcpAuthStartResultSchema.safeParse(
-        await this.conn(s.runner_id).request('mcp.auth.start', { sessionId: s.claude_session_id, server, redirectUri: this.redirectUri }, this.t.authStart),
+        await this.conn(s.runner_id).request('mcp.auth.start', { sessionId: s.provider_session_id, server, redirectUri: this.redirectUri }, this.t.authStart),
       );
       if (!parsed.success) {
         const badUrl = parsed.error.issues.some(i => i.path[0] === 'authUrl');
@@ -527,7 +589,7 @@ export class McpService {
         userId: s.user_id,
         sessionId: s.id,
         runnerId: s.runner_id,
-        claudeSessionId: s.claude_session_id,
+        providerSessionId: s.provider_session_id,
         server,
         authUrl: r.authUrl,
         redirect: r.redirect,
@@ -633,7 +695,7 @@ export class McpService {
     const providerError = new URL(callbackUrl).searchParams.get('error');
     let out: { ok: boolean; error?: string };
     try {
-      const r = mcpSnapshotResultSchema.parse(await this.conn(f.runnerId).request('mcp.auth.callback', { sessionId: f.claudeSessionId, server: f.server, callbackUrl }, this.t.callback));
+      const r = mcpSnapshotResultSchema.parse(await this.conn(f.runnerId).request('mcp.auth.callback', { sessionId: f.providerSessionId, server: f.server, callbackUrl }, this.t.callback));
       const ok = !providerError && r.snapshot.servers.find(x => x.name === f.server)?.status === 'connected';
       const failure: I18nText = providerError ? rawText(providerError) : { key: 'hub.mcp.notConnectedAfterSignIn' };
       out = ok ? { ok } : { ok, ...errOf(failure) };
@@ -706,7 +768,7 @@ export class McpService {
       if (sid !== s.id) await this.emit(sid);
     }
     try {
-      const r = mcpSnapshotResultSchema.parse(await this.conn(s.runner_id).request('mcp.auth.logout', { sessionId: s.claude_session_id, server }, this.t.action));
+      const r = mcpSnapshotResultSchema.parse(await this.conn(s.runner_id).request('mcp.auth.logout', { sessionId: s.provider_session_id, server }, this.t.action));
       this.setPending(s.id, server, undefined, null);
       this.o.log.info({ sessionId: s.id, server }, 'mcp sign-out done');
       await this.apply(s, r.snapshot);

@@ -29,7 +29,7 @@ describe('session context (integration)', () => {
       endByte: lines.length * 100,
     });
     await waitFor(() => acked.length > before, 20_000);
-    const id = (await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE claude_session_id = $1`, [sid])).rows[0]!.id;
+    const id = (await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE provider_session_id = $1`, [sid])).rows[0]!.id;
     return { id, sid };
   }
 

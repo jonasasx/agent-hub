@@ -250,6 +250,7 @@ export const mcpDraftRequestPayload = z.discriminatedUnion('op', [
     op: z.literal('update'),
     payload: z.union([z.object({ draftId: id, update: mcpDraftUpdateSchema }), z.object({ serverId: id, update: mcpDraftUpdateSchema })]),
   }),
+  z.object({ requestId: id, sessionId: id, op: z.literal('remove'), payload: z.object({ serverId: id, revision: z.number().int().nonnegative() }) }),
 ]);
 export const mcpDraftValidationResultSchema = z.object({
   ok: z.boolean(),
@@ -268,6 +269,7 @@ export const mcpDraftResultSchema = z
     revision: z.number().int().nonnegative().optional(),
     validation: mcpDraftValidationResultSchema.optional(),
     confirmationUrl: z.string().max(2048).optional(),
+    removed: z.object({ id, name }).optional(),
     message: safeText.optional(),
   })
   .superRefine((result, ctx) => {
@@ -461,6 +463,7 @@ export const mcpImportSecretValueSchema = z.object({
   key: z.string().min(1).max(256),
   value: z.string().min(1).max(65536),
 });
+// eslint-disable-next-line no-restricted-syntax -- 'codex' is the name of an MCP import source (the tool's config file), not a session provider
 export const mcpImportSourceSchema = z.enum(['user', 'local', 'project', 'codex', 'plugin']);
 export const mcpImportDecisionSchema = z.enum(['new', 'add-machine', 'machine-config', 'unchanged', 'conflict']);
 export const mcpImportWarningSchema = z.enum(['unbound-path', 'duplicate-skipped', 'disabled-in-source', 'project-conflict']);

@@ -25,7 +25,7 @@ describe('session refs (integration)', () => {
     uid = (await q(`SELECT user_id AS id FROM runners WHERE id='hp'`)).rows[0]!.id;
     const insert = async (runner: string, claudeId: string, title: string, lastEvent: string | null) =>
       (
-        await q(`INSERT INTO sessions (user_id, runner_id, claude_session_id, source, status, title, last_event_at) VALUES ($1, $2, $3, 'terminal', 'closed', $4, $5) RETURNING id`, [
+        await q(`INSERT INTO sessions (user_id, runner_id, provider_session_id, source, status, title, last_event_at) VALUES ($1, $2, $3, 'terminal', 'closed', $4, $5) RETURNING id`, [
           uid,
           runner,
           claudeId,
@@ -38,7 +38,7 @@ describe('session refs (integration)', () => {
     newer = await insert('x1', SHARED, 'Свежая копия', '2026-11-10T00:00:00Z');
     const other = (await q(`INSERT INTO users(email) VALUES ('other@example.test') RETURNING id`)).rows[0]!.id;
     await q(`INSERT INTO runners(id,user_id,name) VALUES ('other-machine',$1,'Other')`, [other]);
-    await q(`INSERT INTO sessions (user_id, runner_id, claude_session_id, source, status, title) VALUES ($1, 'other-machine', $2, 'terminal', 'closed', 'Чужая')`, [other, FOREIGN]);
+    await q(`INSERT INTO sessions (user_id, runner_id, provider_session_id, source, status, title) VALUES ($1, 'other-machine', $2, 'terminal', 'closed', 'Чужая')`, [other, FOREIGN]);
   });
   afterAll(async () => {
     await t.close();
@@ -61,7 +61,7 @@ describe('session refs (integration)', () => {
   });
 
   it('does not find sessions of another user', async () => {
-    const foreignHubId = (await q(`SELECT id FROM sessions WHERE claude_session_id=$1`, [FOREIGN])).rows[0]!.id;
+    const foreignHubId = (await q(`SELECT id FROM sessions WHERE provider_session_id=$1`, [FOREIGN])).rows[0]!.id;
     const sessions = (await resolve({ ids: [FOREIGN, foreignHubId] })).json<{ sessions: SessionRefView[] }>().sessions;
     expect(sessions).toEqual([]);
   });

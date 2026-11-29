@@ -40,9 +40,9 @@ describe('subscription classifier', () => {
   it('sends the prompt through the runner and validates the JSON answer', async () => {
     const answer = { projectId: id, confidence: 0.9, reasonCode: 'topic_match', alternatives: [], newProjectName: null };
     const run = vi.fn().mockResolvedValue('Ответ:\n```json\n' + JSON.stringify(answer) + '\n```');
-    const classifier = new SubscriptionProjectClassifier(run, { model: 'claude-haiku-4-5-20251001', timeoutMs: 1000 });
+    const classifier = new SubscriptionProjectClassifier(run, { timeoutMs: 1000 });
     expect(await classifier.classify('user-1', '{"messages":[]}', AbortSignal.timeout(1000))).toMatchObject({ projectId: id, confidence: 0.9 });
-    expect(run).toHaveBeenCalledWith('user-1', expect.objectContaining({ prompt: '{"messages":[]}', systemPrompt: CLASSIFIER_SYSTEM_PROMPT, model: 'claude-haiku-4-5-20251001' }));
+    expect(run).toHaveBeenCalledWith('user-1', expect.objectContaining({ prompt: '{"messages":[]}', systemPrompt: CLASSIFIER_SYSTEM_PROMPT, timeoutMs: 1000 }));
     expect(parseClassification('{"projectId":null,"confidence":0.2,"reasonCode":"no_project","newProjectName":"VPN"}')).toMatchObject({
       alternatives: [],
       newProjectName: 'VPN',

@@ -35,7 +35,7 @@ export function SubscriptionNoteView({ note, text, readOnly, onSwitch }: { note:
   const name = subName(subs, note.subscriptionId);
   // alternatives the hub named that are still active (one may have been retired since the note)
   const noteSub = subs?.subscriptions.find(x => x.id === note.subscriptionId);
-  const active = activeSubs(subs, noteSub?.provider ?? 'claude');
+  const active = noteSub ? activeSubs(subs, noteSub.provider) : [];
   const alts = (note.alternatives ?? []).flatMap(id => active.filter(s => s.id === id));
   const canSwitch = note.kind !== 'switch' && !readOnly && !!onSwitch && alts.length > 0;
   // the subscription is still active and the hub keeps tokens: its token can be replaced right from the note

@@ -55,7 +55,7 @@ describe('subagents registry (integration)', () => {
     send(sid, lines, o);
     await waitFor(() => acks(rel) > n, 15_000);
   }
-  const hubId = async (sid: string) => (await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE claude_session_id = $1`, [sid])).rows[0]!.id;
+  const hubId = async (sid: string) => (await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE provider_session_id = $1`, [sid])).rows[0]!.id;
   const list = async (id: string) => ((await api('GET', `/api/sessions/${id}/subagents`)).json() as SubagentsResponse).subagents;
   const rows = async (id: string) =>
     (
@@ -495,10 +495,10 @@ describe('subagents registry (integration)', () => {
       const sid = randomUUID();
       const agentId = 'a01410230d8bbb5d5';
       sendMeta(sid, agentId, metaOf('aef6947385afad951', 'toolu_qa_1'));
-      await waitFor(async () => (await t.tdb.pool.query(`SELECT 1 FROM pending_agent_meta WHERE claude_session_id = $1`, [sid])).rowCount === 1);
+      await waitFor(async () => (await t.tdb.pool.query(`SELECT 1 FROM pending_agent_meta WHERE provider_session_id = $1`, [sid])).rowCount === 1);
       await chunk(sid, fixture('main.jsonl', sid).slice(0, 3));
       const id = await hubId(sid);
-      expect((await t.tdb.pool.query(`SELECT 1 FROM pending_agent_meta WHERE claude_session_id = $1`, [sid])).rowCount).toBe(0);
+      expect((await t.tdb.pool.query(`SELECT 1 FROM pending_agent_meta WHERE provider_session_id = $1`, [sid])).rowCount).toBe(0);
       await chunk(sid, [first(sid, 'Сделай UI-ревью экрана изображений M3b: проверь превью, полноэкранный просмотр и тёмную тему, отчёт списком.')], { agentId });
       expect(await full(id, agentId)).toEqual([
         { parent_agent_id: 'aef6947385afad951', tool_use_id: 'toolu_qa_1', agent_type: 'ui-ux-reviewer', description: 'UI review of M3b image UI', background: true },
@@ -512,12 +512,12 @@ describe('subagents registry (integration)', () => {
       const old = randomUUID();
       sendMeta(keep, 'a7777777777777777', { agentType: 'general-purpose' });
       sendMeta(old, 'a8888888888888888', { agentType: 'general-purpose' });
-      await waitFor(async () => (await t.tdb.pool.query(`SELECT 1 FROM pending_agent_meta WHERE claude_session_id IN ($1, $2)`, [keep, old])).rowCount === 2);
-      await t.tdb.pool.query(`UPDATE pending_agent_meta SET received_at = now() - interval '31 days' WHERE claude_session_id = $1`, [old]);
-      await t.tdb.pool.query(`UPDATE pending_agent_meta SET received_at = now() - interval '29 days' WHERE claude_session_id = $1`, [keep]);
+      await waitFor(async () => (await t.tdb.pool.query(`SELECT 1 FROM pending_agent_meta WHERE provider_session_id IN ($1, $2)`, [keep, old])).rowCount === 2);
+      await t.tdb.pool.query(`UPDATE pending_agent_meta SET received_at = now() - interval '31 days' WHERE provider_session_id = $1`, [old]);
+      await t.tdb.pool.query(`UPDATE pending_agent_meta SET received_at = now() - interval '29 days' WHERE provider_session_id = $1`, [keep]);
       expect(await expireHeldMeta(t.tdb.db)).toBe(1);
-      const left = await t.tdb.pool.query<{ claude_session_id: string }>(`SELECT claude_session_id FROM pending_agent_meta WHERE claude_session_id IN ($1, $2)`, [keep, old]);
-      expect(left.rows.map(r => r.claude_session_id)).toEqual([keep]);
+      const left = await t.tdb.pool.query<{ provider_session_id: string }>(`SELECT provider_session_id FROM pending_agent_meta WHERE provider_session_id IN ($1, $2)`, [keep, old]);
+      expect(left.rows.map(r => r.provider_session_id)).toEqual([keep]);
     });
 
     it('file first, meta.json later: meta replaces the prompt prefix; backfill keeps it', async () => {

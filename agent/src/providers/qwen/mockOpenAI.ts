@@ -1,7 +1,7 @@
 // A mock of an OpenAI-compatible server (llama-server) for the tests of the Qwen provider (change qwen-provider, task 4):
 // GET /v1/models and POST /v1/chat/completions with tool calling, streamed or not. The answer depends on the last
 // message of the request: a tool result → a final text, a user text with «TOOL <command>» → a call of the shell tool, «WRITE <path>» → a call of write_file (asks for permission),
-// «SLOW» → a long stream that the test can interrupt, «FAIL401» → HTTP 401, anything else → «pong: <text>».
+// «SLOW» → a long stream that the test can interrupt, «MCPCALL <mcp__server__tool>» → a call of that MCP tool, «FAIL401» → HTTP 401, anything else → «pong: <text>».
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -104,6 +104,16 @@ export async function startMockOpenAI(o: { apiKey?: string; models?: string[] } 
     } else if (/WRITE /.test(userText)) {
       const file = userText.slice(userText.indexOf('WRITE ') + 6).trim();
       toolCall = { name: 'write_file', args: JSON.stringify({ file_path: file, content: 'written by the mock' }) };
+    } else if (/MCPCALL /.test(userText)) {
+      // a tool of an MCP server, by its full name in the CLI (mcp__<server>__<tool>), no arguments
+      toolCall = {
+        name:
+          userText
+            .slice(userText.indexOf('MCPCALL ') + 8)
+            .trim()
+            .split(/\s+/)[0] ?? '',
+        args: '{}',
+      };
     } else if (/TOOL /.test(userText)) {
       const command = userText.slice(userText.indexOf('TOOL ') + 5).trim();
       toolCall = { name: 'run_shell_command', args: JSON.stringify({ command, is_background: false, description: 'mock' }) };

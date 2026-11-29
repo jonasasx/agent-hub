@@ -1,8 +1,8 @@
-// The mirror transcript of a Qwen session (change qwen-provider, design D3): the writer of the Codex mirror with the
+// The mirror transcript of a Qwen session (change qwen-provider, design D3): the common mirror writer with the
 // folder agent-hub-qwen, plus the translation of Qwen SDK messages. The SDK speaks the Claude Code message shape
 // (assistant with tool_use, user with tool_result), so blocks are written almost as they are; only the names and
 // parameters of Qwen's built-in tools are mapped to the names the hub's views know (Bash, Read, Write, Edit, ...).
-import { readLines, stableUuid, type MirrorKind, type MirrorWriter } from '../codex/mirror.js';
+import { readLines, stableUuid, type MirrorKind, type MirrorWriter } from '../common/mirror.js';
 import type { QwenContentBlock, QwenMessage } from './sdk.js';
 
 export const QWEN_MIRROR_DIR = 'agent-hub-qwen';

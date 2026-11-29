@@ -210,6 +210,10 @@ export class McpGateway {
     if (limits?.idleMs !== undefined) next.idleMs = limits.idleMs;
     this.limits = next;
   }
+  /** The upstream of a remote server answered 401 and has not answered anything else since: the server needs a sign-in (or a credential) in the hub. */
+  needsLogin(serverId: string): boolean {
+    return this.upstreamStates.get(serverId) === 'http:401';
+  }
   setServerConfig(server: ServerConfig): void {
     const old = this.config.get(server.id);
     if (old && old.revision !== server.revision) {
@@ -285,6 +289,8 @@ export class McpGateway {
         if (gatewayError === 'needs-secret') {
           throw new McpNeedsSecretError('MCP server needs secret');
         }
+        // The gateway answers an upstream 401 with needs-login (mcp-needs-auth-cache): for the check it is the 401 it was.
+        if (gatewayError === 'needs-login') throw new McpUnauthorizedError('MCP server requires authorization');
         let detail = body;
         try {
           const parsed = JSON.parse(body) as { error?: unknown };
@@ -701,6 +707,16 @@ export class McpGateway {
         throw e;
       }
       this.reportUpstream(cfg, response.status);
+      if (response.status === 401) {
+        // mcp-needs-auth-cache: the upstream's 401 with its WWW-Authenticate would start Claude Code's own OAuth against
+        // this loopback gateway (it has no metadata: «SDK auth failed: HTTP 404») and put the server name into Claude
+        // Code's needs-auth cache. Sign-in is the hub's: the client gets a gateway error, the hub the upstream status.
+        await response.body?.cancel().catch(() => undefined);
+        // Without a hub token the server may authenticate by a configured header or URL secret: say both.
+        const error = token ? `MCP server ${cfg.name} needs sign-in in Agent Hub` : `MCP server ${cfg.name} rejected the credentials: check its secret or sign in in Agent Hub`;
+        res.writeHead(424, { 'content-type': 'application/json', [GATEWAY_ERROR_HEADER]: 'needs-login' }).end(JSON.stringify({ error }));
+        return;
+      }
       const out: Record<string, string> = {};
       response.headers.forEach((v, k) => {
         if (k.toLowerCase() !== GATEWAY_ERROR_HEADER && !HOP.has(k.toLowerCase()) && !RESPONSE_BODY_HEADERS.has(k.toLowerCase())) out[k] = v;

@@ -17,6 +17,7 @@ import { usePhone } from '../toolwindows/usePhone';
 import { DesktopPage } from './DesktopPage';
 import { LanguagePage } from './LanguagePage';
 import { MachinesPage } from './MachinesPage';
+import { McpPage } from '../mcp/McpPage';
 import { NotificationsPage } from './NotificationsPage';
 import { ALL_PAGES, availableGroups, pageIcon, type PageGroup, type SettingsPage } from './pages';
 import { SecurityPage } from './SecurityPage';
@@ -35,19 +36,25 @@ export function settingsFromPath(path: string): SettingsTab | 'unknown' | null {
 }
 
 /** The address of a settings tab: the root list is `/settings`. */
-export const settingsUrl = (tab: SettingsTab): string => (tab === 'index' ? '/settings' : `/settings/${tab}`);
+export const settingsUrl = (tab: SettingsTab, server?: string | null): string => {
+  const path = tab === 'index' ? '/settings' : `/settings/${tab}`;
+  return tab === 'mcp' && server ? `${path}?server=${encodeURIComponent(server)}` : path;
+};
+
+/** The server of `/settings/mcp?server=<id>`; null for any other address. */
+export const mcpServerFromSearch = (search: string): string | null => new URLSearchParams(search).get('server');
 
 /** The phone view settings were opened from (the chat for the `auth` note): «Назад» and «←» go back to it. */
 let returnInChat = false;
 
 /** `opts.tokenFor` — the subscription whose token form «Подписки» opens (P12; kept in the store, not in the address). */
-export function openSettings(tab: SettingsTab = 'machines', opts: { tokenFor?: string } = {}): void {
-  const url = settingsUrl(tab);
+export function openSettings(tab: SettingsTab = 'machines', opts: { tokenFor?: string; server?: string } = {}): void {
+  const url = settingsUrl(tab, opts.server);
   const st = useStore.getState();
   if (!st.settings) returnInChat = st.inChat;
   if (isOurs(history.state)) history.replaceState({ ahSettings: tab }, '', url);
   else history.pushState({ ahSettings: tab }, '', url);
-  useStore.setState({ settings: tab, inChat: true, settingsTokenFor: opts.tokenFor ?? null });
+  useStore.setState({ settings: tab, inChat: true, settingsTokenFor: opts.tokenFor ?? null, settingsMcpServer: opts.server ?? null });
 }
 
 export function closeSettings(): void {
@@ -102,7 +109,7 @@ export function Settings() {
       if (!target || !isOurs(history.state)) {
         useStore.setState({ settings: null, inChat: returnInChat });
         returnInChat = false;
-      } else if (target !== 'unknown') useStore.setState({ settings: target });
+      } else if (target !== 'unknown') useStore.setState({ settings: target, settingsMcpServer: mcpServerFromSearch(location.search) });
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -158,6 +165,8 @@ export function Settings() {
             </section>
           ) : page === 'machines' ? (
             <MachinesPage />
+          ) : page === 'mcp' ? (
+            <McpPage />
           ) : page === 'subscriptions' ? (
             <SubscriptionsPage />
           ) : page === 'usage' ? (

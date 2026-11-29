@@ -31,7 +31,7 @@ describe('agent replication ↔ hub (integration)', () => {
       message: { role: n % 2 ? 'assistant' : 'user', content: n % 2 ? [{ type: 'text', text: `ответ ${n}` }] : `вопрос ${n}` },
     });
   const write = (from: number, to: number) => appendFileSync(file, Array.from({ length: to - from }, (_, i) => `${line(from + i)}\n`).join(''));
-  const count = async () => Number((await t.tdb.pool.query(`SELECT count(*)::int AS n FROM events e JOIN sessions s ON s.id = e.session_id WHERE s.claude_session_id = $1`, [sid])).rows[0]?.n ?? 0);
+  const count = async () => Number((await t.tdb.pool.query(`SELECT count(*)::int AS n FROM events e JOIN sessions s ON s.id = e.session_id WHERE s.provider_session_id = $1`, [sid])).rows[0]?.n ?? 0);
 
   const makeAgent = () =>
     createAgent({
@@ -71,7 +71,7 @@ describe('agent replication ↔ hub (integration)', () => {
       .update(readFileSync(join(dir, sid, 'tool-results', 'toolu_1.txt')))
       .digest('hex');
     await waitFor(() => existsSync(join(root, 'state', 'replication-state.json')) && readFileSync(join(root, 'state', 'replication-state.json'), 'utf8').includes(sha), 10_000, 100);
-    const s = (await t.tdb.pool.query(`SELECT source, status FROM sessions WHERE claude_session_id = $1`, [sid])).rows[0];
+    const s = (await t.tdb.pool.query(`SELECT source, status FROM sessions WHERE provider_session_id = $1`, [sid])).rows[0];
     expect(s).toEqual({ source: 'terminal', status: 'closed' });
   });
 
@@ -84,9 +84,9 @@ describe('agent replication ↔ hub (integration)', () => {
     await waitFor(async () => (await count()) === 600, 20_000, 100);
     await new Promise(r => setTimeout(r, 500));
     expect(await count()).toBe(600);
-    const lines = (await t.tdb.pool.query<{ line_no: string }>(`SELECT line_no FROM events e JOIN sessions s ON s.id = e.session_id WHERE s.claude_session_id = $1 ORDER BY line_no`, [sid])).rows.map(
-      r => Number(r.line_no),
-    );
+    const lines = (
+      await t.tdb.pool.query<{ line_no: string }>(`SELECT line_no FROM events e JOIN sessions s ON s.id = e.session_id WHERE s.provider_session_id = $1 ORDER BY line_no`, [sid])
+    ).rows.map(r => Number(r.line_no));
     expect(lines).toEqual(Array.from({ length: 600 }, (_, i) => i));
   });
 
@@ -94,7 +94,7 @@ describe('agent replication ↔ hub (integration)', () => {
     const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000070000000508060000', 'hex');
     const path = join(root, 'shot.png');
     writeFileSync(path, png);
-    const row = (await t.tdb.pool.query(`SELECT id FROM sessions WHERE claude_session_id = $1`, [sid])).rows[0];
+    const row = (await t.tdb.pool.query(`SELECT id FROM sessions WHERE provider_session_id = $1`, [sid])).rows[0];
     const cookie = await t.login();
     const r = await t.hub.app.inject({ method: 'POST', url: `/api/sessions/${row.id}/images`, cookies: { ah_session: cookie }, headers: { origin: 'https://agents.test.example' }, payload: { path } });
     expect(r.statusCode).toBe(200);
@@ -113,7 +113,7 @@ describe('agent replication ↔ hub (integration)', () => {
   it('file.restore writes the deleted transcript back from the hub copy (same bytes)', async () => {
     const original = readFileSync(file);
     unlinkSync(file);
-    const row = (await t.tdb.pool.query(`SELECT * FROM sessions WHERE claude_session_id = $1`, [sid])).rows[0];
+    const row = (await t.tdb.pool.query(`SELECT * FROM sessions WHERE provider_session_id = $1`, [sid])).rows[0];
     const rep = t.hub.sessions.replication!;
     const f = (await rep.mainFile(row))!;
     const r = await rep.prepareRestore(row, f);

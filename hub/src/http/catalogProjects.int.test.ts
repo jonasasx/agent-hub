@@ -71,7 +71,7 @@ describe('projects-catalog HTTP (integration)', () => {
     expect((await api('GET', `/api/sessions/${sid}`)).json()).toMatchObject({ project: { colorKey: 'lime' } });
     const file = (
       await t.tdb.pool.query(
-        `INSERT INTO transcript_files(user_id,session_id,runner_id,claude_session_id,rel_key,rel_path,kind) SELECT user_id,id,runner_id,claude_session_id,'e/retained.jsonl','e/retained.jsonl','main' FROM sessions WHERE id=$1 RETURNING id`,
+        `INSERT INTO transcript_files(user_id,session_id,runner_id,provider_session_id,rel_key,rel_path,kind) SELECT user_id,id,runner_id,provider_session_id,'e/retained.jsonl','e/retained.jsonl','main' FROM sessions WHERE id=$1 RETURNING id`,
         [sid],
       )
     ).rows[0].id;
@@ -120,7 +120,7 @@ describe('projects-catalog HTTP (integration)', () => {
     for (const p of [first, second]) {
       const sid = (
         await t.tdb.pool.query(
-          `INSERT INTO sessions(user_id,runner_id,claude_session_id,source,status) SELECT user_id,'hp',gen_random_uuid(),'hub','closed' FROM catalog_projects WHERE id=$1 RETURNING id`,
+          `INSERT INTO sessions(user_id,runner_id,provider_session_id,source,status) SELECT user_id,'hp',gen_random_uuid(),'hub','closed' FROM catalog_projects WHERE id=$1 RETURNING id`,
           [p.id],
         )
       ).rows[0].id;
@@ -159,7 +159,7 @@ describe('projects-catalog HTTP (integration)', () => {
     expect((await api('PATCH', `/api/catalog/projects/${fallback.id}`, { folder: 'work/fallback' })).statusCode).toBe(200);
     const sid = (
       await t.tdb.pool.query(
-        `INSERT INTO sessions(user_id,runner_id,claude_session_id,source,status,cwd) SELECT user_id,'hp',gen_random_uuid(),'hub','closed',$2 FROM catalog_projects WHERE id=$1 RETURNING id`,
+        `INSERT INTO sessions(user_id,runner_id,provider_session_id,source,status,cwd) SELECT user_id,'hp',gen_random_uuid(),'hub','closed',$2 FROM catalog_projects WHERE id=$1 RETURNING id`,
         [project.id, 'C:\\Users\\alice\\work\\fallback'],
       )
     ).rows[0].id;

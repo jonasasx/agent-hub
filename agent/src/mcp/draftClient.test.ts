@@ -77,6 +77,24 @@ describe('McpDraftClient and MCP registry tools', () => {
     expect(JSON.stringify(result)).not.toContain('super-secret-value');
   });
 
+  it('mcp_remove sends the remove operation with serverId and revision and passes the hub error through', async () => {
+    const serverId = '00000000-0000-4000-8000-000000000007';
+    const sessionId = '00000000-0000-4000-8000-000000000001';
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ requestId: '00000000-0000-4000-8000-000000000008', ok: true, result: { removed: { id: serverId, name: 'old' }, message: 'Removed MCP server "old"' } })
+      .mockResolvedValueOnce({ requestId: '00000000-0000-4000-8000-000000000009', ok: false, error: { code: 'revision_conflict', message: 'Registry revision changed' } })
+      .mockRejectedValueOnce(new Error('hub disconnected'));
+    const tools = mcpDraftTools(sessionId, 'vm', { request });
+    const removed = await runPeerTool(tools, 'mcp_remove', { serverId, revision: 3 });
+    expect(request).toHaveBeenNthCalledWith(1, { sessionId, op: 'remove', payload: { serverId, revision: 3 } });
+    expect(JSON.stringify(removed)).toContain('Removed MCP server');
+    const conflict = await runPeerTool(tools, 'mcp_remove', { serverId, revision: 2 });
+    expect(JSON.stringify(conflict)).toContain('revision_conflict');
+    const unavailable = await runPeerTool(tools, 'mcp_remove', { serverId, revision: 3 });
+    expect(unavailable).toMatchObject({ isError: true });
+  });
+
   it('scopes mcp_list and mcp_update to the caller and redacts update secrets', async () => {
     const secret = 'update-only-secret';
     let updateCount = 0;

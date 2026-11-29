@@ -7,7 +7,7 @@ const base = (o: Partial<McpAuthFlow> = {}) => ({
   userId: 'u1',
   sessionId: 's1',
   runnerId: 'hp',
-  claudeSessionId: 'c1',
+  providerSessionId: 'c1',
   server: 'notion',
   authUrl: 'https://p/authorize',
   redirect: 'hub' as const,

@@ -1,7 +1,7 @@
 // The subscription registry in Postgres (claude-subscriptions design P2). No token ever leaves this module in a view.
 import type { Selectable } from 'kysely';
 import { sql } from 'kysely';
-import { CODEX_SUBSCRIPTIONS_PROTOCOL, SUBSCRIPTIONS_PROTOCOL, type SubscriptionProvider, type SubscriptionView } from '@agent-hub/shared';
+import { SUBSCRIPTIONS_PROTOCOL, type SubscriptionProvider, type SubscriptionView } from '@agent-hub/shared';
 import type { Db, SubscriptionsTable } from '../db/db.js';
 
 export type SubscriptionRow = Selectable<SubscriptionsTable>;
@@ -63,15 +63,24 @@ export async function getSubscription(db: Db, userId: string, id: string): Promi
   return db.selectFrom('subscriptions').select(PUBLIC_COLUMNS).where('id', '=', id).where('user_id', '=', userId).executeTakeFirst();
 }
 
-/** The last explicit choice of the user for a provider (claude by default). */
-export async function lastChoiceOf(db: Db, userId: string, provider: SubscriptionProvider = 'claude'): Promise<string | null> {
-  const col = provider === 'codex' ? 'last_codex_subscription_id' : 'last_subscription_id';
-  const u = await db.selectFrom('users').select(col).where('id', '=', userId).executeTakeFirst();
-  return (u as Record<string, string | null> | undefined)?.[col] ?? null;
+/** The last explicit choice of the user for a provider (063: a row per user and provider; no row — no choice). */
+export async function lastChoiceOf(db: Db, userId: string, provider: SubscriptionProvider): Promise<string | null> {
+  const r = await db.selectFrom('user_last_subscription').select('subscription_id').where('user_id', '=', userId).where('provider', '=', provider).executeTakeFirst();
+  return r?.subscription_id ?? null;
+}
+
+/** Remembers `subscriptionId` as the last choice for its provider; true when the choice changed. */
+export async function rememberChoice(db: Db, userId: string, provider: SubscriptionProvider, subscriptionId: string): Promise<boolean> {
+  const r = await db
+    .insertInto('user_last_subscription')
+    .values({ user_id: userId, provider, subscription_id: subscriptionId })
+    .onConflict(oc => oc.columns(['user_id', 'provider']).doUpdateSet({ subscription_id: subscriptionId }).where('user_last_subscription.subscription_id', 'is distinct from', subscriptionId))
+    .executeTakeFirst();
+  return Number(r.numInsertedOrUpdatedRows) > 0;
 }
 
 /** The default subscription (P2): the last choice while it is active, else the first active one by position. */
-export function defaultOf(subs: SubscriptionMeta[], lastChoiceId: string | null, provider: SubscriptionProvider = 'claude'): SubscriptionMeta | null {
+export function defaultOf(subs: SubscriptionMeta[], lastChoiceId: string | null, provider: SubscriptionProvider): SubscriptionMeta | null {
   const active = subs.filter(s => s.retired_at === null && s.provider === provider);
   return active.find(s => s.id === lastChoiceId) ?? active[0] ?? null;
 }
@@ -80,13 +89,6 @@ export function defaultOf(subs: SubscriptionMeta[], lastChoiceId: string | null,
 export function supportsSubscriptions(protocolVersion: string | null | undefined): boolean {
   const m = /^(\d+)\.(\d+)$/.exec(protocolVersion ?? '');
   const [a, b] = SUBSCRIPTIONS_PROTOCOL.split('.').map(Number) as [number, number];
-  return !!m && (Number(m[1]) > a || (Number(m[1]) === a && Number(m[2]) >= b));
-}
-
-/** The agent takes Codex subscriptions (protocol 1.11, provider-parity). */
-export function supportsCodexSubscriptions(protocolVersion: string | null | undefined): boolean {
-  const m = /^(\d+)\.(\d+)$/.exec(protocolVersion ?? '');
-  const [a, b] = CODEX_SUBSCRIPTIONS_PROTOCOL.split('.').map(Number) as [number, number];
   return !!m && (Number(m[1]) > a || (Number(m[1]) === a && Number(m[2]) >= b));
 }
 

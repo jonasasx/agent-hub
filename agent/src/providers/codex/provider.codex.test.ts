@@ -9,7 +9,8 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createLogger } from '../../log.js';
 import { findCodexBin } from './bin.js';
-import { mirrorPath } from './mirror.js';
+import { mirrorPath } from '../common/mirror.js';
+import { CODEX_MIRROR_DIR } from './mirror.js';
 import { CodexProvider } from './provider.js';
 
 const RUN = process.env.AGENT_HUB_REAL_CODEX === '1';
@@ -69,7 +70,7 @@ describe.runIf(RUN)('Codex provider (real app-server)', () => {
       models: unknown[];
     };
     expect(Array.isArray(r.models)).toBe(true);
-    const header = JSON.parse(readFileSync(mirrorPath(projectsDir, sessionId), 'utf8').split('\n')[0]!);
+    const header = JSON.parse(readFileSync(mirrorPath(projectsDir, sessionId, CODEX_MIRROR_DIR), 'utf8').split('\n')[0]!);
     expect(header).toMatchObject({ type: 'system', subtype: 'agent_provider', provider: 'codex', sessionId });
     expect(typeof header.threadId).toBe('string');
     await h.waitFor(m => m.type === 'session.state' && m.payload.state === 'waiting');
@@ -82,7 +83,7 @@ describe.runIf(RUN)('Codex provider (real app-server)', () => {
     const promptUuid = randomUUID();
     await h.p.handle(cmd('session.send', { sessionId, text: SIGNED_IN ? 'Run the shell command `echo agent-hub-probe` and reply with its output only.' : 'hi', promptUuid }));
     const result = await h.waitFor(m => m.type === 'session.result');
-    const lines = readFileSync(mirrorPath(projectsDir, sessionId), 'utf8')
+    const lines = readFileSync(mirrorPath(projectsDir, sessionId, CODEX_MIRROR_DIR), 'utf8')
       .trim()
       .split('\n')
       .map(l => JSON.parse(l));
@@ -112,11 +113,11 @@ describe.runIf(RUN)('Codex provider (real app-server)', () => {
     );
     const r2 = await h2.waitFor(m => m.type === 'session.result');
     expect(r2.payload.isError).toBe(false);
-    const after = readFileSync(mirrorPath(projectsDir, sessionId), 'utf8');
+    const after = readFileSync(mirrorPath(projectsDir, sessionId, CODEX_MIRROR_DIR), 'utf8');
     expect(after.match(/agent-hub-probe/g)!.length).toBeGreaterThan(2);
     // fork: a copy with its own thread
     const f = (await h2.p.handle(cmd('session.fork', { sourceSessionId: sessionId, cwd, provider: 'codex' }))) as { newSessionId: string };
-    const copy = readFileSync(mirrorPath(projectsDir, f.newSessionId), 'utf8').split('\n')[0]!;
+    const copy = readFileSync(mirrorPath(projectsDir, f.newSessionId, CODEX_MIRROR_DIR), 'utf8').split('\n')[0]!;
     expect(JSON.parse(copy).threadId).not.toBe(JSON.parse(after.split('\n')[0]!).threadId);
     await h2.p.stopAll();
   }, 600_000);

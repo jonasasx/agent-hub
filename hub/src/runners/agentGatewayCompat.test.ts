@@ -169,7 +169,7 @@ describe('protocol 1.7 ↔ 1.6 (MCP management)', () => {
   it('an agent of 1.7: mcp.status is a known type of the hub', async () => {
     const s = await req('POST', '/api/sessions', { runnerId: 'x1', cwd: VAULT, model: 'haiku', prompt: 'hi' });
     const id = (s.json() as { id: string }).id;
-    const sid = (await t.tdb.pool.query(`SELECT claude_session_id FROM sessions WHERE id = $1`, [id])).rows[0].claude_session_id as string;
+    const sid = (await t.tdb.pool.query(`SELECT provider_session_id FROM sessions WHERE id = $1`, [id])).rows[0].provider_session_id as string;
     agentSend(cur, 'mcp.status', { sessionId: sid, snapshot: { servers: [{ name: 'a', status: 'connected', transport: 'stdio', toolCount: 1 }], observedAt: Date.now() } });
     await waitFor(async () => ((await req('GET', `/api/sessions/${id}/mcp`)).json() as { servers: unknown[] }).servers.length === 1);
     expect(logs.join('\n')).not.toMatch(/unknown agent message type|invalid agent message/);

@@ -5,24 +5,15 @@
 // Requirements: Источники снимка и частота обновления; Пробный ход; Выбор машины для пробного хода и защита токена;
 // Ручное обновление; Изоляция лимитов по пользователям; Версионированный протокол лимитов.
 import type { FastifyBaseLogger } from 'fastify';
-import {
-  CODEX_SUBSCRIPTIONS_PROTOCOL,
-  LIMITS_PROTOCOL,
-  limitsProbeResultSchema,
-  protocolAtLeast,
-  type AgentMessage,
-  type LimitsProbeResult,
-  type PayloadOf,
-  type SubscriptionLimitsResponse,
-  type SubscriptionLimitsView,
-} from '@agent-hub/shared';
+import { limitsProbeResultSchema, type AgentMessage, type LimitsProbeResult, type PayloadOf, type SubscriptionLimitsResponse, type SubscriptionLimitsView } from '@agent-hub/shared';
 import type { Db } from '../db/db.js';
 import type { HubBus } from '../bus.js';
 import { CommandError, type AgentGateway } from '../runners/agentGateway.js';
 import type { UiGateway } from '../ui/uiGateway.js';
 import { HttpError } from '../sessions/service.js';
-import { findSessionByClaudeId } from '../sessions/repo.js';
+import { findSessionByProviderSessionId } from '../sessions/repo.js';
 import { KeyedSerial } from '../util/serial.js';
+import { subscriptionAdapter, wireSubscription } from './adapters.js';
 import { PUBLIC_COLUMNS, limitActive, tokenNewer, type SubscriptionMeta } from './repo.js';
 import type { SubscriptionCredFull, SubscriptionService } from './service.js';
 import { applySnapshot, freshAt, getLimits, listLimits, markQuiet, recordProbe, rowOfToken, storedWindows, toLimitsView, type LimitsRow } from './limitsRepo.js';
@@ -197,10 +188,9 @@ export class LimitsService {
       .where('state', '=', 'active')
       .execute();
     const online = rows.filter(r => this.o.agents.isOnline(r.id));
-    // provider-parity D5: a Codex subscription is probed on a machine with the Codex CLI and an agent of 1.11+
-    const capable = online.filter(r =>
-      sub.provider === 'codex' ? protocolAtLeast(r.protocol_version, CODEX_SUBSCRIPTIONS_PROTOCOL) && !!r.providers?.some(p => p.id === 'codex') : protocolAtLeast(r.protocol_version, LIMITS_PROTOCOL),
-    );
+    // provider-parity D5: the adapter of the kind of sign-in says which machine can probe (an agent of the protocol, the CLI of the provider)
+    const adapter = subscriptionAdapter(sub.provider);
+    const capable = online.filter(r => adapter.probeCapable(sub.provider, r));
     if (capable.length < 2) return { online, capable };
     const used = await this.o.db
       .selectFrom('sessions')
@@ -307,8 +297,8 @@ export class LimitsService {
           conn.request(
             'limits.probe',
             {
-              subscription: { id: cred.id, token: cred.token, ...(cred.provider === 'codex' ? { provider: 'codex' as const } : {}) },
-              model: cred.provider === 'codex' ? 'codex' : this.o.config.model,
+              subscription: wireSubscription(cred),
+              model: subscriptionAdapter(cred.provider).probeModel(cred.provider, this.o.config.model),
             },
             this.o.config.timeoutSec * 1000,
           ),
@@ -378,7 +368,7 @@ export class LimitsService {
    * as is an event of a process launched with a replaced token. The time is the agent's, moved onto the hub's clock.
    */
   private async onEvent(runnerId: string, p: PayloadOf<AgentMessage, 'limits.event'>): Promise<void> {
-    const s = await findSessionByClaudeId(this.o.db, runnerId, p.sessionId);
+    const s = await findSessionByProviderSessionId(this.o.db, runnerId, p.sessionId);
     if (!s?.subscription_id) return;
     const sub = await this.o.subscriptions.byId(s.subscription_id);
     if (!sub || sub.user_id !== s.user_id || sub.retired_at) return;

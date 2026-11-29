@@ -54,7 +54,7 @@ describe('replication of all transcripts (integration)', () => {
   }
 
   const sessionOf = async (claudeId: string) => {
-    const r = await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE claude_session_id = $1`, [claudeId]);
+    const r = await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE provider_session_id = $1`, [claudeId]);
     if (!r.rows[0]) return null;
     return (await api('GET', `/api/sessions/${r.rows[0].id}`)).json() as SessionView;
   };
@@ -186,7 +186,7 @@ describe('replication of all transcripts (integration)', () => {
     expect(a.content.toString('utf8')).toBe(expected);
     expect(a.lines).toBe(4);
     // merge (idle 24 h)
-    await t.tdb.pool.query(`UPDATE transcript_files SET updated_at = now() - interval '25 hours' WHERE claude_session_id = $1`, [sid]);
+    await t.tdb.pool.query(`UPDATE transcript_files SET updated_at = now() - interval '25 hours' WHERE provider_session_id = $1`, [sid]);
     expect(await t.hub.sessions.replication!.mergeIdle()).toBeGreaterThanOrEqual(1);
     const keys = await t.store.list(prefix);
     expect(keys).toEqual([`${prefix}full.jsonl.zst`]);
@@ -264,13 +264,13 @@ describe('replication of all transcripts (integration)', () => {
     const o = { sessionId: sid, cwd: VAULT, entrypoint: 'cli' as const };
     await chunk(sid, [F.attachment(o), { type: 'last-prompt', sessionId: sid }]);
     expect(await sessionOf(sid)).toBeNull();
-    const file = await t.tdb.pool.query(`SELECT session_id, acked_line::int AS l FROM transcript_files WHERE claude_session_id = $1`, [sid]);
+    const file = await t.tdb.pool.query(`SELECT session_id, acked_line::int AS l FROM transcript_files WHERE provider_session_id = $1`, [sid]);
     expect(file.rows[0]).toEqual({ session_id: null, l: 2 });
     await chunk(sid, [F.userText(o, 'Найди в логах ошибки таймаута за вчерашний день и составь отчёт')], { from: 2 });
     const s = (await sessionOf(sid))!;
     expect(s.title).toBe(`${'Найди в логах ошибки таймаута за вчерашний день и составь отчёт'.slice(0, 40)}…`);
     expect(s.status).toBe('closed');
-    expect((await t.tdb.pool.query(`SELECT session_id FROM transcript_files WHERE claude_session_id = $1`, [sid])).rows[0].session_id).toBe(s.id);
+    expect((await t.tdb.pool.query(`SELECT session_id FROM transcript_files WHERE provider_session_id = $1`, [sid])).rows[0].session_id).toBe(s.id);
     await chunk(sid, [F.aiTitle(o, 'Отчёт по таймаутам')], { from: 3 });
     expect((await sessionOf(sid))!.title).toBe('Отчёт по таймаутам');
   });
@@ -280,7 +280,7 @@ describe('replication of all transcripts (integration)', () => {
     const o = { sessionId: sid, cwd: VAULT, entrypoint: 'cli' as const };
     await chunk(sid, [F.userText(o, 'первый')], { relPath: `C--Users-alice-vault/${sid}.jsonl` });
     await chunk(sid, [F.userText(o, 'первый'), F.assistantText(o, 'второй')], { relPath: `c--Users-alice-vault/${sid}.jsonl` });
-    const files = await t.tdb.pool.query(`SELECT rel_path FROM transcript_files WHERE claude_session_id = $1`, [sid]);
+    const files = await t.tdb.pool.query(`SELECT rel_path FROM transcript_files WHERE provider_session_id = $1`, [sid]);
     expect(files.rows).toEqual([{ rel_path: `c--Users-alice-vault/${sid}.jsonl` }]);
     const s = (await sessionOf(sid))!;
     expect(((await api('GET', `/api/sessions/${s.id}/events`)).json() as EventsPage).events).toHaveLength(2);

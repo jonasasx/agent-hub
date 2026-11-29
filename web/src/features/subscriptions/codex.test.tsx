@@ -67,7 +67,7 @@ describe('ChatGPT sign-in from «Подписки»', () => {
       'GET /api/subscriptions': () => ({ status: 200, body: subsResponse({ subscriptions: signedIn ? [subView(), added] : [subView()] }) }),
       'POST /api/subscriptions/codex-login': () => ({ status: 200, body: { loginId: 'L1', verificationUrl: 'https://auth.openai.com/codex/device', userCode: 'ABCD-1234' } }),
     });
-    useStore.setState({ subs: subsResponse(), runners: [runner({ id: 'hp', name: 'HP', online: true, providers: [{ id: 'codex', version: '0.166.0', login: 'missing' }] })] });
+    useStore.setState({ subs: subsResponse(), runners: [runner({ id: 'hp', name: 'HP', online: true, protocolVersion: '1.11', providers: [{ id: 'codex', version: '0.166.0', login: 'missing' }] })] });
     render(<SubscriptionsPage />);
     await userEvent.type(screen.getByLabelText('Название'), 'ChatGPT Pro');
     await userEvent.click(screen.getByRole('button', { name: 'Войти в ChatGPT' }));

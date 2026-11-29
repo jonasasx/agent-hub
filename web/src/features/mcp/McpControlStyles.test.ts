@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import registrySource from './McpRegistry.tsx?raw';
+import pageSource from './McpPage.tsx?raw';
 import registryListSource from './McpRegistryList.tsx?raw';
 import serverFormSource from './McpServerForm.tsx?raw';
 import viewsSource from './McpViews.tsx?raw';
@@ -8,7 +8,7 @@ import wizardSource from './McpWizard.tsx?raw';
 describe('MCP control styling', () => {
   it('uses shared input classes for fields and an explicit class for checkboxes', () => {
     const sources: Record<string, string> = {
-      'McpRegistry.tsx': registrySource,
+      'McpPage.tsx': pageSource,
       'McpRegistryList.tsx': registryListSource,
       'McpServerForm.tsx': serverFormSource,
       'McpViews.tsx': viewsSource,

@@ -6,7 +6,7 @@
 // Task 3.5: subscriptions (claude-subscriptions) are per user — registry, last choice, usage, `subscriptions.changed`.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { uiClientMessageSchema } from '@agent-hub/shared';
+import { MACHINE_SUBSCRIPTION_PROVIDER, uiClientMessageSchema } from '@agent-hub/shared';
 import { ALLOWED_EMAIL, PUBLIC_URL, autoReply, connectFakeAgent, connectUi, startTestHub, waitFor, type FakeAgent, type TestHub } from '../test/harness.js';
 import { issueRunnerToken } from '../runners/repo.js';
 import { endpointHash } from '../push/repo.js';
@@ -86,13 +86,13 @@ describe('isolation of users (integration)', () => {
     const q = (text: string, values: unknown[]) => t.tdb.pool.query(text, values);
     A.session = (
       await q(
-        `INSERT INTO sessions (user_id, runner_id, claude_session_id, source, status, title, cwd, unread) VALUES ($1, 'hp', gen_random_uuid(), 'hub', 'waiting', $2, '/home/ubuntu/code', true) RETURNING id`,
+        `INSERT INTO sessions (user_id, runner_id, provider_session_id, source, status, title, cwd, unread) VALUES ($1, 'hp', gen_random_uuid(), 'hub', 'waiting', $2, '/home/ubuntu/code', true) RETURNING id`,
         [ivanId, SECRET_TITLE],
       )
     ).rows[0].id;
     const file = (
       await q(
-        `INSERT INTO transcript_files (user_id, session_id, runner_id, claude_session_id, rel_key, rel_path, kind) SELECT user_id, id, runner_id, claude_session_id, 'p/x.jsonl', 'p/x.jsonl', 'main' FROM sessions WHERE id = $1 RETURNING id`,
+        `INSERT INTO transcript_files (user_id, session_id, runner_id, provider_session_id, rel_key, rel_path, kind) SELECT user_id, id, runner_id, provider_session_id, 'p/x.jsonl', 'p/x.jsonl', 'main' FROM sessions WHERE id = $1 RETURNING id`,
         [A.session],
       )
     ).rows[0].id;
@@ -146,14 +146,14 @@ describe('isolation of users (integration)', () => {
     await q(`INSERT INTO runners (id, user_id, name, hostname) VALUES ($1, $2, $3, 'HP-Elitebook')`, [K_RUNNER, bobId, K_RUNNER_NAME]);
     B.session = (
       await q(
-        `INSERT INTO sessions (user_id, runner_id, claude_session_id, source, status, title, cwd, unread) VALUES ($1, $2, gen_random_uuid(), 'terminal', 'closed', $3, '/home/ubuntu/code', true) RETURNING id`,
+        `INSERT INTO sessions (user_id, runner_id, provider_session_id, source, status, title, cwd, unread) VALUES ($1, $2, gen_random_uuid(), 'terminal', 'closed', $3, '/home/ubuntu/code', true) RETURNING id`,
         [bobId, K_RUNNER, K_TITLE],
       )
     ).rows[0].id;
     // Her objects in every user table, for the administrator's walk.
     const kFile = (
       await q(
-        `INSERT INTO transcript_files (user_id, session_id, runner_id, claude_session_id, rel_key, rel_path, kind) SELECT user_id, id, runner_id, claude_session_id, 'k/x.jsonl', 'k/x.jsonl', 'main' FROM sessions WHERE id = $1 RETURNING id`,
+        `INSERT INTO transcript_files (user_id, session_id, runner_id, provider_session_id, rel_key, rel_path, kind) SELECT user_id, id, runner_id, provider_session_id, 'k/x.jsonl', 'k/x.jsonl', 'main' FROM sessions WHERE id = $1 RETURNING id`,
         [B.session],
       )
     ).rows[0].id;
@@ -212,7 +212,10 @@ describe('isolation of users (integration)', () => {
   /** The last choice, the session's subscription and a finished turn under it (usage). */
   async function subscriptionData(userId: string, sessionId: string, runnerId: string, subId: string, tokens: number): Promise<void> {
     const q = (text: string, values: unknown[]) => t.tdb.pool.query(text, values);
-    await q(`UPDATE users SET last_subscription_id = $2 WHERE id = $1`, [userId, subId]);
+    await q(
+      `INSERT INTO user_last_subscription (user_id, provider, subscription_id) VALUES ($1, 'claude', $2) ON CONFLICT (user_id, provider) DO UPDATE SET subscription_id = excluded.subscription_id`,
+      [userId, subId],
+    );
     await q(`UPDATE sessions SET subscription_id = $2 WHERE id = $1`, [sessionId, subId]);
     await q(`INSERT INTO session_turns (user_id, session_id, runner_id, subscription_id, ended_at, is_error, input_tokens, output_tokens) VALUES ($1, $2, $3, $4, now(), false, $5, 1)`, [
       userId,
@@ -224,10 +227,14 @@ describe('isolation of users (integration)', () => {
   }
   /** The victim's subscription, last choice and usage after the other user's walk: unchanged, the token still his. */
   async function expectSubscriptionIntact(userId: string, subId: string, name: string, token: string, own: number): Promise<void> {
-    const row = (await t.tdb.pool.query(`SELECT s.name, s.token_hint, s.position, s.retired_at, u.last_subscription_id FROM subscriptions s JOIN users u ON u.id = s.user_id WHERE s.id = $1`, [subId]))
-      .rows[0];
+    const row = (
+      await t.tdb.pool.query(
+        `SELECT s.name, s.token_hint, s.position, s.retired_at, l.subscription_id AS last_subscription_id FROM subscriptions s LEFT JOIN user_last_subscription l ON l.user_id = s.user_id AND l.provider = s.provider WHERE s.id = $1`,
+        [subId],
+      )
+    ).rows[0];
     expect(row).toMatchObject({ name, token_hint: token.slice(-4), position: 0, retired_at: null, last_subscription_id: subId });
-    const cred = await t.hub.sessions.subscriptions!.credFor(userId, { protocol_version: '1.5' });
+    const cred = await t.hub.sessions.subscriptions!.credFor(userId, { protocol_version: '1.5' }, undefined, MACHINE_SUBSCRIPTION_PROVIDER);
     expect(cred).toMatchObject({ id: subId, token });
     expect((await t.tdb.pool.query(`SELECT count(*)::int AS n FROM subscriptions WHERE user_id = $1`, [userId])).rows[0].n).toBe(own);
     expect((await t.tdb.pool.query(`SELECT count(*)::int AS n FROM session_turns WHERE user_id = $1`, [userId])).rows[0].n).toBe(1);
@@ -306,6 +313,8 @@ describe('isolation of users (integration)', () => {
     'GET /api/sidebar': { url: '/api/sidebar?cron=1', list: true },
     'GET /api/preferences/launch': { url: '/api/preferences/launch', list: true },
     'PUT /api/preferences/locale': { url: '/api/preferences/locale', body: { locale: 'de' }, list: true },
+    'GET /api/preferences/utility': { url: '/api/preferences/utility', list: true },
+    'PUT /api/preferences/utility': { url: '/api/preferences/utility', body: { provider: 'claude', model: 'haiku' }, list: true },
     'GET /api/preferences/sessions': { url: '/api/preferences/sessions', list: true },
     'PUT /api/preferences/sessions': { url: '/api/preferences/sessions', body: { idleTimeoutMin: 15 }, list: true },
     'GET /api/catalog/projects': { url: '/api/catalog/projects', list: true },
@@ -348,6 +357,7 @@ describe('isolation of users (integration)', () => {
     'POST /api/sessions/:id/messages': { url: `/api/sessions/${o.session}/messages`, body: { text: 'hi', clientUuid: randomUUID() } },
     'POST /api/sessions/:id/wake': { url: `/api/sessions/${o.session}/wake`, body: {} },
     'POST /api/sessions/:id/interrupt': { url: `/api/sessions/${o.session}/interrupt`, body: {} },
+    'POST /api/sessions/:id/background': { url: `/api/sessions/${o.session}/background`, body: {} },
     'POST /api/sessions/:id/restart': { url: `/api/sessions/${o.session}/restart`, body: {} },
     'POST /api/sessions/:id/sleep': { url: `/api/sessions/${o.session}/sleep`, body: {} },
     'PATCH /api/sessions/:id': { url: `/api/sessions/${o.session}`, body: { permissionMode: 'plan' } },
@@ -548,7 +558,7 @@ describe('isolation of users (integration)', () => {
   it("claude-subscriptions after the merge: the handoff form's subscriptionId and the limit/401 marks stay within the owner", async () => {
     const subs = t.hub.sessions.subscriptions!;
     // QA B1: Bob's handoff form naming Ivan's subscription never gets his token
-    await expect(subs.credForGeneration(bobId, { protocol_version: '1.5' }, A.sub)).rejects.toMatchObject({ status: 422, code: 'subscription_unavailable' });
+    await expect(subs.credForGeneration(bobId, { protocol_version: '1.5' }, A.sub, 'claude')).rejects.toMatchObject({ status: 422, code: 'subscription_unavailable' });
     // QA B2 marks with another owner: Ivan's row is untouched
     const before = (await t.tdb.pool.query(`SELECT limit_resets_at, token_rejected_at, token_updated_at FROM subscriptions WHERE id = $1`, [A.sub])).rows[0];
     await subs.markLimit(A.sub, bobId, new Date(Date.now() + 3_600_000), 'five_hour');

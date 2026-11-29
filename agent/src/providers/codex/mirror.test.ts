@@ -4,7 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { MirrorWriter, readLines, toolOf, unwrapShell } from './mirror.js';
+import { readLines } from '../common/mirror.js';
+import { CODEX_MIRROR_DIR, CodexMirrorWriter, toolOf, unwrapShell } from './mirror.js';
 
 const PS = 'C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
 
@@ -43,17 +44,17 @@ const ROOT = '01a1ee5c-9861-7e51-b2ae-7c8de0c4aaa1';
 const SA = '01a1eeb9-d184-7e20-987f-b5b324ea814f';
 const activity = (id: string, kind: string, model: string | null = null) => ({ type: 'subAgentActivity', id, kind, agentThreadId: SA, agentPath: '/root/camera_sa', model, reasoningEffort: null });
 
-describe('MirrorWriter subAgentActivity', () => {
+describe('CodexMirrorWriter subAgentActivity', () => {
   it('started → background Agent call with the thread as agentId; interacted → SendMessage resumes it; completed → <task-notification>', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'mirror-'));
     try {
-      const w = new MirrorWriter(dir, 's1', 'C:\\w');
+      const w = new CodexMirrorWriter(dir, 's1', 'C:\\w');
       w.item(activity('call_5c3543f121814aa08a325a4c06adf22d', 'started', 'gpt-6.2-sol'), 'gpt-6.2-sol');
       w.item(activity('subagent-completed-01a1eeb9-d4a9-77f1-89', 'completed'), 'gpt-6.2-sol');
       w.item(activity('call_c8d3b6e64e804fb1be170dcfb5925217', 'interacted'), 'gpt-6.2-sol');
       w.item(activity('subagent-stop', 'interrupted'), 'gpt-6.2-sol');
       await w.flush();
-      const lines = await readLines(dir, 's1');
+      const lines = await readLines(dir, 's1', CODEX_MIRROR_DIR);
       expect(lines).toHaveLength(6);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the lines are read as written
       const [call, launched, done, send, sent, stop] = lines as Array<Record<string, any>>;

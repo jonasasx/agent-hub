@@ -13,6 +13,7 @@ import newSession from './newSession.js';
 import workspace from './workspace.js';
 import hub from './hub.js';
 import desktop from './desktop.js';
+import utility from './utility.js';
 
 export default {
   ...common,
@@ -29,4 +30,5 @@ export default {
   ...workspace,
   ...hub,
   ...desktop,
+  ...utility,
 };

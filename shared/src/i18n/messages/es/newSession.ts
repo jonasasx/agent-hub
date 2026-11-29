@@ -36,6 +36,9 @@ export default {
   'newSession.chips': 'Parámetros de inicio',
   'newSession.chip.machine': 'Máquina',
   'newSession.chip.noMachine': 'ninguna máquina en línea',
-  'newSession.provider.qwenDown': 'el endpoint del modelo no responde: revise agent.env',
-  'newSession.provider.qwenSub': 'endpoint de modelo propio',
+  'newSession.provider.endpointDown': 'el endpoint del modelo no responde: revise agent.env',
+  'newSession.provider.endpointSub': 'endpoint de modelo propio',
+  'newSession.provider.loginRequired': '{provider} no tiene sesión iniciada en la máquina: añade una suscripción',
+  'newSession.subs.endpoint': '{provider}: el acceso es el endpoint de la máquina, no hay suscripción que elegir',
+  'newSession.subs.none': '{provider} no tiene suscripciones',
 } satisfies Dict;

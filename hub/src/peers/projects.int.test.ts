@@ -53,7 +53,7 @@ describe('agent project tools (integration)', () => {
     const r = await api('POST', '/api/sessions', { runnerId: runner, model: 'haiku', prompt: 'hi', ...(projectId ? { projectId } : {}) });
     expect(r.statusCode, r.body).toBe(201);
     const id = (r.json() as SessionView).id;
-    const sid = (await t.tdb.pool.query(`SELECT claude_session_id FROM sessions WHERE id = $1`, [id])).rows[0].claude_session_id as string;
+    const sid = (await t.tdb.pool.query(`SELECT provider_session_id FROM sessions WHERE id = $1`, [id])).rows[0].provider_session_id as string;
     return { id, sid };
   }
 

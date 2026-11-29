@@ -81,7 +81,7 @@ describe('import:drive (Postgres)', () => {
       lines: liveLines.slice(0, 2).map(l => JSON.stringify(l)),
       endByte: firstTwo.length,
     });
-    await t.pool.query(`UPDATE sessions SET source = 'terminal' WHERE claude_session_id = $1`, [live]);
+    await t.pool.query(`UPDATE sessions SET source = 'terminal' WHERE provider_session_id = $1`, [live]);
 
     const oOld = { sessionId: hpOld, cwd: `${VAULT}\\20-personal\\01-finance\\systems\\01-ledger`, entrypoint: 'cli' as const };
     drive.add(`${hpOld}__HP-Elitebook.jsonl`, jsonl([F.userText(oOld, 'импорт выписки ledger'), F.assistantText(oOld, 'Готово, барабан'), F.readImage(oOld, F.png(20, 10))]));
@@ -106,17 +106,17 @@ describe('import:drive (Postgres)', () => {
     const after = await counts();
     expect(after.sessions - before.sessions).toBe(3);
     expect(after.events - before.events).toBe(8);
-    const rows = (await t.pool.query(`SELECT claude_session_id, runner_id, source, origin_source, read_only_reason, is_drive_import FROM sessions ORDER BY created_at`)).rows;
+    const rows = (await t.pool.query(`SELECT provider_session_id, runner_id, source, origin_source, read_only_reason, is_drive_import FROM sessions ORDER BY created_at`)).rows;
     // D5 is not bypassed: terminal lines stay terminal, the flag tells the import
-    expect(rows.find(x => x.claude_session_id === hpOld)).toMatchObject({ runner_id: 'hp', source: 'terminal', origin_source: 'terminal', read_only_reason: null, is_drive_import: true });
-    expect(rows.find(x => x.claude_session_id === live)).toMatchObject({ runner_id: 'hp', source: 'terminal', is_drive_import: false }); // the source is not changed
+    expect(rows.find(x => x.provider_session_id === hpOld)).toMatchObject({ runner_id: 'hp', source: 'terminal', origin_source: 'terminal', read_only_reason: null, is_drive_import: true });
+    expect(rows.find(x => x.provider_session_id === live)).toMatchObject({ runner_id: 'hp', source: 'terminal', is_drive_import: false }); // the source is not changed
     // multi-user (design M3): the runner of an unknown host has a generated id and is the importing user's
     const unknownRunner = (await t.pool.query(`SELECT id FROM runners WHERE name = $1`, [unknownRunnerName('old-laptop')])).rows[0];
     expect(unknownRunner.id).toMatch(/^r-[a-z2-7]{10}$/);
-    expect(rows.find(x => x.claude_session_id === unknown)).toMatchObject({ runner_id: unknownRunner.id, read_only_reason: 'unknown_runner', is_drive_import: true });
-    expect(rows.find(x => x.claude_session_id === headless)).toMatchObject({ runner_id: 'vm', source: 'cron', origin_source: 'cron', read_only_reason: 'cron', is_drive_import: true });
+    expect(rows.find(x => x.provider_session_id === unknown)).toMatchObject({ runner_id: unknownRunner.id, read_only_reason: 'unknown_runner', is_drive_import: true });
+    expect(rows.find(x => x.provider_session_id === headless)).toMatchObject({ runner_id: 'vm', source: 'cron', origin_source: 'cron', read_only_reason: 'cron', is_drive_import: true });
     // the same write path: raw segments in S3, the image as a blob; no live copy yet → drive-import/<sid>.jsonl
-    const f = (await t.pool.query(`SELECT rel_path, acked_line FROM transcript_files WHERE claude_session_id = $1`, [hpOld])).rows[0];
+    const f = (await t.pool.query(`SELECT rel_path, acked_line FROM transcript_files WHERE provider_session_id = $1`, [hpOld])).rows[0];
     expect(f).toMatchObject({ rel_path: `drive-import/${hpOld}.jsonl`, acked_line: '3' });
     expect([...store.objects.keys()].some(k => k.startsWith(`raw/hp/${hpOld}/`))).toBe(true);
     expect(Number((await t.pool.query(`SELECT count(*) AS n FROM blobs`)).rows[0].n)).toBe(1);
@@ -127,8 +127,8 @@ describe('import:drive (Postgres)', () => {
   });
 
   it('the live copy of an imported session takes the import file over: one main transcript, cursor and raw moved', async () => {
-    const files = async () => (await t.pool.query(`SELECT rel_path, rel_key, acked_line FROM transcript_files WHERE claude_session_id = $1 AND kind = 'main'`, [hpOld])).rows;
-    const events = async () => Number((await t.pool.query(`SELECT count(*) AS n FROM events WHERE session_id = (SELECT id FROM sessions WHERE claude_session_id = $1)`, [hpOld])).rows[0].n);
+    const files = async () => (await t.pool.query(`SELECT rel_path, rel_key, acked_line FROM transcript_files WHERE provider_session_id = $1 AND kind = 'main'`, [hpOld])).rows;
+    const events = async () => Number((await t.pool.query(`SELECT count(*) AS n FROM events WHERE session_id = (SELECT id FROM sessions WHERE provider_session_id = $1)`, [hpOld])).rows[0].n);
     const body = drive.files.get('id0')!.body;
     const lines = body.toString('utf8').trim().split('\n');
     const live = `C--Users-alice-vault-20-personal-01-finance-systems-01-ledger/${hpOld}.jsonl`;
@@ -158,12 +158,12 @@ describe('import:drive (Postgres)', () => {
     const rel = `c--Users-alice-vault/${sid}.jsonl`;
     const live = [F.userText(o, 'другой файл на машине'), F.assistantText(o, 'новый ответ'), F.userText(o, 'ещё')].map(l => JSON.stringify(l));
     await repl.onChunk('hp', { relPath: rel, kind: 'main', sessionId: sid, generation: 0, fromLine: 0, fromByte: 0, lines: live, endByte: live.reduce((a, l) => a + Buffer.byteLength(l) + 1, 0) });
-    const rows = (await t.pool.query(`SELECT rel_path, acked_line, superseded_at IS NOT NULL AS superseded FROM transcript_files WHERE claude_session_id = $1 ORDER BY id`, [sid])).rows;
+    const rows = (await t.pool.query(`SELECT rel_path, acked_line, superseded_at IS NOT NULL AS superseded FROM transcript_files WHERE provider_session_id = $1 ORDER BY id`, [sid])).rows;
     expect(rows).toEqual([
       { rel_path: `drive-import/${sid}.jsonl`, acked_line: '2', superseded: true },
       { rel_path: rel, acked_line: '3', superseded: false },
     ]);
-    const hubId = (await t.pool.query(`SELECT id FROM sessions WHERE claude_session_id = $1`, [sid])).rows[0].id as string;
+    const hubId = (await t.pool.query(`SELECT id FROM sessions WHERE provider_session_id = $1`, [sid])).rows[0].id as string;
     const { eventsPage, cursorsForRunner } = await import('../sessions/repo.js');
     const page = await eventsPage(t.db, hubId, undefined, 100);
     const texts = page.events.flatMap(e => (e.kind === 'line' ? [JSON.stringify(e.line)] : []));
@@ -175,7 +175,7 @@ describe('import:drive (Postgres)', () => {
     // a re-run of the import: the live file is the session's transcript now, the export differs → skipped, no change
     const again = await cli([]);
     expect(again.out.join('\n')).toContain('new 0, extended 0, lines 0');
-    expect((await t.pool.query(`SELECT count(*)::int AS n FROM transcript_files WHERE claude_session_id = $1`, [sid])).rows[0].n).toBe(2);
+    expect((await t.pool.query(`SELECT count(*)::int AS n FROM transcript_files WHERE provider_session_id = $1`, [sid])).rows[0].n).toBe(2);
   });
 
   it('import:drive does not make a second main transcript when the live copy appeared meanwhile', async () => {
@@ -199,7 +199,7 @@ describe('import:drive (Postgres)', () => {
         { driveImport: true },
       ),
     ).rejects.toThrow(/already has a main transcript/);
-    expect((await t.pool.query(`SELECT count(*)::int AS n FROM transcript_files WHERE claude_session_id = $1`, [sid])).rows[0].n).toBe(1);
+    expect((await t.pool.query(`SELECT count(*)::int AS n FROM transcript_files WHERE provider_session_id = $1`, [sid])).rows[0].n).toBe(1);
   });
 
   it('runner:set-hostname maps the exports of a machine before its agent connects; the report is split by runner', async () => {
@@ -213,7 +213,7 @@ describe('import:drive (Postgres)', () => {
     drive.add(`${sid}__X1-Carbon-Gen13.jsonl`, jsonl([F.userText({ sessionId: sid, cwd: VAULT, entrypoint: 'cli' }, 'с X1')]));
     const r = await cli([]);
     expect(r.out).toContain('  x1: new 1, extended 0, lines 1');
-    expect((await t.pool.query(`SELECT runner_id, rel_path FROM transcript_files WHERE claude_session_id = $1`, [sid])).rows[0]).toEqual({ runner_id: 'x1', rel_path: `drive-import/${sid}.jsonl` });
+    expect((await t.pool.query(`SELECT runner_id, rel_path FROM transcript_files WHERE provider_session_id = $1`, [sid])).rows[0]).toEqual({ runner_id: 'x1', rel_path: `drive-import/${sid}.jsonl` });
   });
 
   it('streamLines cuts like the agent: empty lines count, \\r dropped, an unfinished tail is not a line, a long line is a marker', async () => {
@@ -256,7 +256,7 @@ describe('import:drive (Postgres)', () => {
     expect(dry.out.join('\n')).toContain('new 1');
     expect(await counts()).toEqual(before);
     // The live session's file was rewritten on the machine: the Drive copy is another file now.
-    await t.pool.query(`UPDATE transcript_files SET acked_byte = acked_byte + 1 WHERE claude_session_id = $1`, [live]);
+    await t.pool.query(`UPDATE transcript_files SET acked_byte = acked_byte + 1 WHERE provider_session_id = $1`, [live]);
     drive.add(`${live}__HP-Elitebook.jsonl`, Buffer.concat([drive.files.get('id1')!.body, jsonl([F.userText({ sessionId: live, cwd: VAULT }, 'хвост')])]), '2026-10-02T00:00:00Z');
     const r = await cli([]);
     expect(r.out.join('\n')).toContain('differs_from_live 1');
@@ -272,7 +272,7 @@ describe('import:drive (Postgres)', () => {
     drive.add(`${sid}__HP-Elitebook.jsonl`, jsonl([F.userText(o, 'сессия Кати'), F.assistantText(o, 'ответ')]));
     const r = await cli(['--user', 'bob@example.com']);
     expect(r.code).toBe(0);
-    const row = (await t.pool.query(`SELECT runner_id, user_id FROM sessions WHERE claude_session_id = $1`, [sid])).rows[0];
+    const row = (await t.pool.query(`SELECT runner_id, user_id FROM sessions WHERE provider_session_id = $1`, [sid])).rows[0];
     expect(row).toEqual({ runner_id: 'r-bob00hp', user_id: u2 });
     expect(Number((await t.pool.query(`SELECT count(*) AS n FROM sessions WHERE runner_id = 'hp' AND user_id = $1`, [u2])).rows[0].n)).toBe(0);
   });

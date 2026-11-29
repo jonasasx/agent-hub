@@ -58,8 +58,9 @@ describe('file explorer end to end (hub + real agent)', () => {
     agent.start();
     await waitFor(() => t.hub.agents.isOnline('hp'), 10_000);
     const user = (await t.tdb.pool.query(`SELECT user_id FROM runners WHERE id='hp'`)).rows[0].user_id as string;
-    sessionId = (await t.tdb.pool.query(`INSERT INTO sessions(user_id,runner_id,claude_session_id,source,status,cwd) VALUES ($1,'hp',gen_random_uuid(),'hub','closed',$2) RETURNING id`, [user, base]))
-      .rows[0].id as string;
+    sessionId = (
+      await t.tdb.pool.query(`INSERT INTO sessions(user_id,runner_id,provider_session_id,source,status,cwd) VALUES ($1,'hp',gen_random_uuid(),'hub','closed',$2) RETURNING id`, [user, base])
+    ).rows[0].id as string;
   });
 
   afterAll(async () => {

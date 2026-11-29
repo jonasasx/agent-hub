@@ -31,6 +31,25 @@ describe('Sidebar', () => {
   beforeEach(resetStore);
   afterEach(() => vi.unstubAllGlobals());
 
+  // provider-unification: the mark of the provider is in every row of the list, «Сейчас» included, one 16 px column
+  it('every row of «Сейчас» and of the projects has the mark of its provider', () => {
+    const a = session({ title: 'Ж-claude', provider: 'claude', status: 'permission', lastEventAt: ago(1) });
+    const b = session({ title: 'Ж-codex', provider: 'codex', status: 'permission', lastEventAt: ago(2) });
+    const c = session({ title: 'Ж-qwen', provider: 'qwen', status: 'permission', lastEventAt: ago(3) });
+    useStore.setState({ runners: RUNNERS, projects: [{ project: NONE, live: 3, total: 3, lastActivityAt: ago(1), sessions: [a, b, c] }] });
+    useStore.getState().upsertSessions([a, b, c]);
+    render(<Sidebar onLogout={() => undefined} />);
+    const rows = [...document.querySelectorAll<HTMLElement>('.srow')].filter(r => /Ж-/.test(r.textContent ?? ''));
+    // three in «Сейчас», three in the project
+    expect(rows).toHaveLength(6);
+    for (const row of rows) {
+      const mark = row.querySelector('.provider-mark');
+      expect(mark).not.toBeNull();
+      expect(mark!.getAttribute('title')).toMatch(/^(Claude|Codex|Qwen)$/);
+      expect(mark!.querySelector('svg.provider-icon')).not.toBeNull();
+    }
+  });
+
   it('a session with Remote Control has the «Remote Control» mark in the tree (D5)', () => {
     const rc = session({ title: 'Из терминала', status: 'closed', source: 'terminal', isHubManaged: false, remoteControl: true, lastEventAt: ago(1) });
     useStore.setState({ runners: RUNNERS, projects: [{ project: NONE, live: 0, total: 1, lastActivityAt: ago(1), sessions: [rc] }] });

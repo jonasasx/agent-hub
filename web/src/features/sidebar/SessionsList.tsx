@@ -5,8 +5,8 @@
  */
 import { memo, useLayoutEffect, useMemo, useRef, type CSSProperties, type DragEvent } from 'react';
 import { useNow } from '../ui/a11y';
-import { PROVIDER_LABELS, type SessionView } from '../../api/types';
-import { ProviderIcon } from '../chat/ProviderIcon';
+import type { SessionView } from '../../api/types';
+import { ProviderMark } from '../chat/ProviderIcon';
 import { projectKey, useStore } from '../../store';
 import { Glyph } from '../sessions/Glyph';
 import { McpTreeMark } from '../mcp/McpViews';
@@ -67,9 +67,7 @@ const SessionRow = memo(function SessionRow({ s, runners, shown, ago, showRunner
         {s.title}
       </span>
       <McpTreeMark s={s} />
-      <span className="provider-mark" title={PROVIDER_LABELS[s.provider ?? 'claude']}>
-        <ProviderIcon provider={s.provider ?? 'claude'} size={14} />
-      </span>
+      <ProviderMark provider={s.provider} />
       {s.remoteControl && (
         <span className="rc-tag" title="Remote Control" aria-label="Remote Control">
           RC
@@ -172,6 +170,7 @@ export function SessionsList() {
                   {hubText(s.project.title, s.project.i18n)} · {idx[s.runnerId]?.name ?? s.runnerId} · {statusText(s, st)}
                 </span>
               </span>
+              <ProviderMark provider={s.provider} />
             </button>
           );
         })

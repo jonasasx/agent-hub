@@ -36,6 +36,9 @@ export default {
   'newSession.chips': '起動設定',
   'newSession.chip.machine': 'マシン',
   'newSession.chip.noMachine': 'オンラインのマシンがありません',
-  'newSession.provider.qwenDown': 'モデルエンドポイントが応答しません。agent.env を確認してください',
-  'newSession.provider.qwenSub': '独自のモデルエンドポイント',
+  'newSession.provider.endpointDown': 'モデルエンドポイントが応答しません。agent.env を確認してください',
+  'newSession.provider.endpointSub': '独自のモデルエンドポイント',
+  'newSession.provider.loginRequired': '{provider}はマシンでサインインしていません — サブスクリプションを追加してください',
+  'newSession.subs.endpoint': '{provider}: サインインはマシンのエンドポイントです。選べるサブスクリプションはありません',
+  'newSession.subs.none': '{provider}にはサブスクリプションがありません',
 } satisfies Dict;

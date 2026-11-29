@@ -15,12 +15,13 @@ import { usableRunner, useStore } from './store';
 import { UiCloseCode } from './api/types';
 import { Welcome } from './features/machines/Welcome';
 import { EnrollModal } from './features/machines/EnrollModal';
-import { Settings, settingsFromPath, settingsUrl } from './features/settings/Settings';
+import { Settings, mcpServerFromSearch, settingsFromPath, settingsUrl } from './features/settings/Settings';
 import { Sidebar, SkeletonRows } from './features/sidebar/Sidebar';
 import { Toasts } from './features/toasts/Toasts';
 import { Workspace } from './features/workspace/Workspace';
 import { QuickSearch } from './features/search/QuickSearch';
 import { ForkModal } from './features/fork/ForkModal';
+import { UtilityChoiceHost } from './features/utility/UtilityChoiceDialog';
 import { handleHotkey } from './features/workspace/hotkeys';
 import { loadSubscriptions } from './features/subscriptions/actions';
 import { loadLimits } from './features/limits/actions';
@@ -179,8 +180,9 @@ export function App() {
     const set = settingsFromPath(window.location.pathname);
     if (set) {
       const tab = set === 'unknown' ? 'machines' : set;
-      window.history.replaceState({ ahSettings: tab }, '', settingsUrl(tab));
-      useStore.setState({ settings: tab, inChat: true });
+      const server = tab === 'mcp' ? mcpServerFromSearch(window.location.search) : null;
+      window.history.replaceState({ ahSettings: tab }, '', settingsUrl(tab, server));
+      useStore.setState({ settings: tab, inChat: true, settingsMcpServer: server });
     }
     const sid = sessionFromPath(window.location.pathname);
     if (sid) {
@@ -366,6 +368,7 @@ export function App() {
           {hiddenProjectsOpen && <HiddenProjects onClose={closeHiddenProjects} />}
           <SwitchConfirm />
           <RestartConfirm />
+          <UtilityChoiceHost />
           <LimitCard />
           <Lightbox />
           {phone ? <PhoneWindow /> : <DropOverlay />}

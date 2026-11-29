@@ -37,7 +37,7 @@ export function registerMcpApi(app: FastifyInstance, deps: { db: Db; mcp: McpSer
 
   app.post('/api/sessions/:id/mcp/actions', async (req, reply) => {
     const b = parseBody(mcpActionRequestSchema, req.body);
-    return reply.code(202).send(await mcp.action(req.user!.id, idOf(req), b.server, b.action));
+    return reply.code(202).send(await mcp.action(req.user!.id, idOf(req), b.server, b.action, { interrupt: b.interrupt }));
   });
 
   app.post('/api/sessions/:id/mcp/auth', async (req, reply) => {

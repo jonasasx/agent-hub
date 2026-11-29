@@ -56,7 +56,7 @@ describe('voice talk (integration)', () => {
     });
     expect(r.statusCode, r.body).toBe(201);
     const id = (r.json() as SessionView).id;
-    const sid = (await t.tdb.pool.query(`SELECT claude_session_id FROM sessions WHERE id = $1`, [id])).rows[0].claude_session_id as string;
+    const sid = (await t.tdb.pool.query(`SELECT provider_session_id FROM sessions WHERE id = $1`, [id])).rows[0].provider_session_id as string;
     agentSend(hp, 'session.result', { sessionId: sid, subtype: 'success', isError: false, durationMs: 1, costUsd: 0 });
     await waitFor(async () => (await t.tdb.pool.query(`SELECT status FROM sessions WHERE id = $1`, [id])).rows[0].status === 'waiting');
     return { id, sid };
@@ -157,7 +157,7 @@ describe('voice talk (integration)', () => {
     const none = await completion({ ...good, messages: [{ role: 'system', content: 'ты ассистент' }] });
     expect(none.status).toBe(400);
     expect(await none.json()).toMatchObject({ error: 'invalid_request' });
-    expect(sends((await t.tdb.pool.query(`SELECT claude_session_id FROM sessions WHERE id = $1`, [id])).rows[0].claude_session_id)).toHaveLength(0);
+    expect(sends((await t.tdb.pool.query(`SELECT provider_session_id FROM sessions WHERE id = $1`, [id])).rows[0].provider_session_id)).toHaveLength(0);
   });
 
   it('POST completions (stream): the utterance becomes a <voice-turn> of the session, the turn text is streamed back', async () => {

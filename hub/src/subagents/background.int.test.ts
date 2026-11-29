@@ -48,7 +48,7 @@ describe('background tasks: monitors and background commands (integration)', () 
     if (!again) from.set(sid, start + texts.length);
     await waitFor(() => acks(rel) > n, 15_000);
   }
-  const hubId = async (sid: string) => (await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE claude_session_id = $1`, [sid])).rows[0]!.id;
+  const hubId = async (sid: string) => (await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE provider_session_id = $1`, [sid])).rows[0]!.id;
   const bg = async (id: string) => ((await api('GET', `/api/sessions/${id}/subagents`)).json() as SubagentsResponse).background ?? [];
   const view = async (id: string) => (await api('GET', `/api/sessions/${id}`)).json() as SessionView;
   /** The session is alive in the hub (its process runs), started 10 min ago. */

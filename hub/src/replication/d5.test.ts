@@ -17,7 +17,7 @@ describe('D5 sources (integration)', () => {
   const got: Array<{ type: string; payload: Record<string, unknown> }> = [];
   const api = (url: string) => t.hub.app.inject({ method: 'GET', url, cookies: { ah_session: cookie }, headers: { origin: PUBLIC_URL } });
   const sessionOf = async (claudeId: string) => {
-    const r = await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE claude_session_id = $1`, [claudeId]);
+    const r = await t.tdb.pool.query<{ id: string }>(`SELECT id FROM sessions WHERE provider_session_id = $1`, [claudeId]);
     return r.rows[0] ? ((await api(`/api/sessions/${r.rows[0].id}`)).json() as SessionView) : null;
   };
   async function chunk(agent: FakeAgent, sessionId: string, relPath: string, lines: unknown[], o: { from?: number; kind?: 'main' | 'subagent' } = {}) {
@@ -96,10 +96,10 @@ describe('D5 sources (integration)', () => {
     const o = { sessionId: sid, cwd: '/home/ubuntu/vault', entrypoint: 'sdk-cli' as const };
     await chunk(vm, sid, `-home-ubuntu-vault/${sid}.jsonl`, [F.userText(o, 'Привет', 'human')]);
     // As M3a stored it: cron, read-only, signals from subagents mixed in.
-    await t.tdb.pool.query(`UPDATE sessions SET source = 'cron', origin_source = 'cron', read_only_reason = 'cron', seen_human = false, seen_human_non_cli = false WHERE claude_session_id = $1`, [
+    await t.tdb.pool.query(`UPDATE sessions SET source = 'cron', origin_source = 'cron', read_only_reason = 'cron', seen_human = false, seen_human_non_cli = false WHERE provider_session_id = $1`, [
       sid,
     ]);
-    const hubSession = (await t.tdb.pool.query(`SELECT id FROM sessions WHERE claude_session_id = '0545e095-3c21-582a-833c-07ab6da57f89'`)).rows[0].id as string;
+    const hubSession = (await t.tdb.pool.query(`SELECT id FROM sessions WHERE provider_session_id = '0545e095-3c21-582a-833c-07ab6da57f89'`)).rows[0].id as string;
     await t.tdb.pool.query(`UPDATE sessions SET is_hub_managed = true, source = 'hub' WHERE id = $1`, [hubSession]);
     const out: string[] = [];
     expect(await runCli(['sessions:reclassify', '--dry-run'], t.tdb.db, s => out.push(s))).toBe(0);

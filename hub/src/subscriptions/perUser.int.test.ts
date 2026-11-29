@@ -5,6 +5,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { SessionView, SubscriptionUsageResponse, SubscriptionsResponse } from '@agent-hub/shared';
+import { MACHINE_SUBSCRIPTION_PROVIDER } from '@agent-hub/shared';
 import { PUBLIC_URL, autoReply, connectFakeAgent, connectUi, startTestHub, waitFor, type FakeAgent, type TestHub } from '../test/harness.js';
 import { issueRunnerToken } from '../runners/repo.js';
 
@@ -112,8 +113,11 @@ describe('subscriptions per user (integration, multi-user 3.5)', () => {
     expect(r.statusCode).toBe(422);
     expect(r.json().error).toBe('subscription_unavailable');
     expect(got.slice(before).filter(m => m.type === 'session.start')).toEqual([]);
-    expect((await t.hub.sessions.subscriptions!.credFor(bobId, { protocol_version: '1.5' })) ?? null).toBeNull();
-    await expect(t.hub.sessions.subscriptions!.credFor(bobId, { protocol_version: '1.5' }, ivanSub)).rejects.toMatchObject({ status: 422, code: 'subscription_unavailable' });
+    expect((await t.hub.sessions.subscriptions!.credFor(bobId, { protocol_version: '1.5' }, undefined, MACHINE_SUBSCRIPTION_PROVIDER)) ?? null).toBeNull();
+    await expect(t.hub.sessions.subscriptions!.credFor(bobId, { protocol_version: '1.5' }, ivanSub, MACHINE_SUBSCRIPTION_PROVIDER)).rejects.toMatchObject({
+      status: 422,
+      code: 'subscription_unavailable',
+    });
   });
 
   it("subscriptions.changed of Ivan's registry reaches his clients only", async () => {

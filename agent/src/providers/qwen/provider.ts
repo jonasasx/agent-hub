@@ -2,7 +2,7 @@
 // commands mapped to the SDK, the mirror transcript written for the hub. The model is an OpenAI-compatible endpoint
 // (llama-server); there is no sign-in, the endpoint status is the sign-in status.
 import { randomUUID } from 'node:crypto';
-import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -11,48 +11,59 @@ import {
   PEERS_SERVER_NAME,
   PROJECT_TOOLS_PROTOCOL,
   protocolAtLeast,
-  RESULT_TEXT_MAX,
   SPAWN_PROTOCOL,
   type Attachment,
   type HubMessage,
   type LiveSessionState,
+  type McpServerSnapshot,
+  type McpSnapshot,
   type PayloadOf,
   type PermissionMode,
   type ProviderStatus,
+  type ReportedCapabilities,
   type TurnFailure,
 } from '@agent-hub/shared';
 import type { QwenConfig } from '../../config.js';
 import type { Logger } from '../../log.js';
-import { assertLocalPath, CmdError, HUB_SYSTEM_PROMPT_APPEND, PEERS_SYSTEM_PROMPT_APPEND, PROJECTS_SYSTEM_PROMPT_APPEND, SPAWN_SYSTEM_PROMPT_APPEND } from '../../sessions/manager.js';
+import { CmdError } from '../common/errors.js';
+import { assertLocalPath } from '../common/paths.js';
+import { buildTurnResult, recordUserInput, stageImages, type Image } from '../common/input.js';
+import { MirrorWriter, readLines } from '../common/mirror.js';
+import { normalizePermissionMode } from '../common/permissions.js';
+import { composeSystemAppend } from '../common/prompt.js';
+import { qwenMcpServers, sessionRegistryServers, type SessionMcpServer } from '../common/mcpServers.js';
 import { projectRootOf } from '../../sessions/mcp.js';
 import { redactText } from '../../sessions/mcpRedact.js';
 import type { PeersClient } from '../../peers/client.js';
+import type { McpGateway } from '../../mcp/gateway.js';
+import type { McpDraftClient } from '../../mcp/draftClient.js';
+import type { RegistrySnapshot } from '../../mcp/registryCache.js';
 import { peersToolDefs, runPeerTool, type PeerToolDef } from '../../peers/tools.js';
 import { renderMachineContext } from '../../machineContext.js';
 import { renderProjectCatalog } from '../../projectContext.js';
-import { MirrorWriter, readLines } from '../codex/mirror.js';
-import type { SessionProvider } from '../types.js';
+import type { McpPanel, McpPanelCommand, SessionProvider, UtilityCommand, UtilityTurn } from '../types.js';
 import { mirrorMessage, normalizeTool, QWEN_MIRROR, QWEN_MIRROR_DIR, readResumePlan } from './mirror.js';
 import { loadQwenSdk, type QwenMessage, type QwenPermissionMode, type QwenQuery, type QwenQueryOptions, type QwenSdk, type QwenUserMessage } from './sdk.js';
 import { redactKey, type QwenModel, type QwenService } from './service.js';
 
 type StartPayload = PayloadOf<HubMessage, 'session.start'>;
 type ResumePayload = PayloadOf<HubMessage, 'session.resume'>;
-type Image = { mime: string; data: Buffer };
 
 /** Design D6: a tool permission request waits for the user this long (the SDK default is a minute). */
 const CAN_USE_TOOL_TIMEOUT_MS = 24 * 3_600_000;
 const START_TIMEOUT_MS = 120_000;
-const PLAN_INSTRUCTIONS = 'Planning mode: change nothing (files, commands with side effects), only investigate and propose a plan.';
+/**
+ * CLI `--allowed-mcp-server-names` is a whitelist only when it is not empty. A session of the hub with no servers at all still must not load the
+ * servers of the user's settings.json: this name matches nothing.
+ */
+const NO_MCP_SERVERS = '__agent_hub_no_mcp_servers__';
 
 /** Design D6: the hub's permission mode → the permission mode of Qwen Code. */
 export function qwenModeOf(mode: PermissionMode): QwenPermissionMode {
-  switch (mode) {
+  switch (normalizePermissionMode(mode)) {
     case 'bypassPermissions':
       return 'yolo';
     case 'acceptEdits':
-    case 'dontAsk':
-    case 'auto':
       return 'auto-edit';
     case 'plan':
       return 'plan';
@@ -125,6 +136,11 @@ class QwenSession {
   sdkSessionId = '';
   exitError: string | null = null;
   peers: PeerToolDef[] = [];
+  /** provider-unification 7.1: the servers of the registry this process was started with (through the gateway) and whether it runs in registry mode. */
+  registryServers: SessionMcpServer[] = [];
+  registryMode = false;
+  /** `system/init`: the state of the servers at the start of the process; null until it came. */
+  mcpInit: Map<string, string> | null = null;
   /** Images of the turns as files: the CLI reads them by @path (it turns base64 image blocks into text). */
   imageDir: string;
   imageSeq = 0;
@@ -151,6 +167,10 @@ export interface QwenProviderDeps {
   images: (attachments: Attachment[] | undefined) => Promise<Image[]>;
   hubProtocol?: () => string | null;
   peers?: Pick<PeersClient, 'request'>;
+  /** provider-unification 7.1: the registry of the hub, the loopback gateway of the agent and the draft client of the mcp_* tools. */
+  registry?: () => RegistrySnapshot | null;
+  gateway?: McpGateway;
+  mcpDraft?: Pick<McpDraftClient, 'request'>;
   onSessionStarted?: (sessionId: string, dir: string) => void;
   onSessionExited?: (sessionId: string) => void;
   onActivity?: (sessionId: string, at: number) => void;
@@ -166,7 +186,7 @@ export function failureOf(text: string): TurnFailure | undefined {
   return /\b401\b|\b403\b|unauthori[sz]ed|invalid api key|incorrect api key/i.test(text) ? { kind: 'auth_rejected', message: text.slice(0, 2000) } : undefined;
 }
 
-export class QwenProvider implements SessionProvider {
+export class QwenProvider implements SessionProvider, McpPanel, UtilityTurn {
   readonly id = 'qwen' as const;
   private readonly sessions = new Map<string, QwenSession>();
   private sdk: Promise<QwenSdk> | null = null;
@@ -191,8 +211,21 @@ export class QwenProvider implements SessionProvider {
     return this.d.service.status;
   }
 
+  /**
+   * The provider exists only when the endpoint is configured; the registry servers reach a session through the gateway of the agent (no gateway - no
+   * registry). MCP actions restart the session (S4): the servers of a query are fixed at its start, so the hub restarts it with `mcpDisabled`.
+   */
+  capabilities(): ReportedCapabilities {
+    return { utilityTurn: true, ...(this.d.gateway ? { mcpRegistry: true, mcpActions: 'restart' as const } : {}) };
+  }
+
+  /** provider-unification D4: a request of the agent to the endpoint, no SDK, no session. */
+  async utilityGenerate(m: UtilityCommand): Promise<{ text: string }> {
+    return { text: await this.d.service.chat(m.payload.model, m.payload.prompt) };
+  }
+
   onWelcome(): void {
-    void this.d.service.refresh(true).catch((err: unknown) => this.d.log.warn('qwen status refresh failed', { error: redactKey(String(err), this.d.config.apiKey) }));
+    void this.d.service.refresh(true).catch((err: unknown) => this.d.log.warn('qwen status refresh failed', { error: this.clean(err) }));
   }
 
   has(sessionId: string): boolean {
@@ -248,27 +281,80 @@ export class QwenProvider implements SessionProvider {
         return undefined;
       case 'session.fork':
         return this.fork(m.payload);
-      case 'mcp.status.get': {
-        const s = this.live(m.payload.sessionId);
-        return { snapshot: { servers: [], observedAt: this.clock(), projectRoot: projectRootOf(s.cwd) } };
-      }
+      case 'mcp.status.get':
       case 'mcp.registry.session-update':
+      case 'mcp.action':
+      case 'mcp.auth.start':
+      case 'mcp.auth.callback':
+      case 'mcp.auth.logout':
+        return this.mcpPanel(m);
+      default:
+        throw new CmdError('not_implemented', `${m.type} is not supported by Qwen sessions`);
+    }
+  }
+
+  async mcpPanel(m: McpPanelCommand): Promise<unknown> {
+    switch (m.type) {
+      case 'mcp.status.get':
+        return { snapshot: this.mcpSnapshot(this.live(m.payload.sessionId)) };
+      case 'mcp.registry.session-update':
+        // as with Codex: the set of servers of a running Qwen process cannot change (S4); the server comes with the next start of the session
         this.d.send('mcp.registry.session-update.ack', {
           sessionId: m.payload.sessionId,
           revision: m.payload.revision,
           activation: 'available-next-thread',
           applied: true,
-          error: 'Registry MCP servers are not connected to Qwen sessions yet.',
+          error: 'This server will appear after this Qwen session restarts or in a new session.',
         });
         return { activation: 'available-next-thread' };
       case 'mcp.action':
       case 'mcp.auth.start':
       case 'mcp.auth.callback':
       case 'mcp.auth.logout':
+        // sign-in of a registry server belongs to the hub, the gateway and the agent (mcp.oauth.*), not to the provider; as with Codex
         throw new CmdError('mcp_not_supported', 'The MCP panel of a Qwen session shows statuses only');
-      default:
-        throw new CmdError('not_implemented', `${m.type} is not supported by Qwen sessions`);
     }
+  }
+
+  // ---------- MCP status (provider-unification 7.2, S3) ----------
+
+  /**
+   * The servers of the registry in the form of the panel: `system/init` of the process says connected / connecting / disconnected (S3), the gateway says a
+   * sign-in is needed (upstream 401). `Query.mcpServerStatus()` sees SDK servers only and is not used. Before `init` every server is `pending`.
+   */
+  private mcpSnapshot(s: QwenSession): McpSnapshot {
+    const servers: McpServerSnapshot[] = s.registryServers.map(x => {
+      const init = s.mcpInit?.get(x.name);
+      const needsLogin = !!this.d.gateway?.needsLogin(x.id) && init !== 'connected';
+      const status: McpServerSnapshot['status'] = needsLogin
+        ? 'needs-auth'
+        : !s.mcpInit
+          ? 'pending'
+          : init === 'connected'
+            ? 'connected'
+            : init === 'connecting'
+              ? 'pending'
+              : init === 'disconnected'
+                ? 'failed'
+                : 'unknown';
+      return {
+        name: x.name,
+        status,
+        ...(status === 'failed' ? { error: 'The Qwen CLI could not connect to this server' } : {}),
+        ...(needsLogin ? { error: 'The server needs a sign-in in Agent Hub' } : {}),
+        transport: 'http' as const,
+        scope: 'user',
+        toolCount: 0,
+        ...(needsLogin ? { oauth: true } : {}),
+      };
+    });
+    return { servers: servers.slice(0, 100), observedAt: this.clock(), projectRoot: projectRootOf(s.cwd) };
+  }
+
+  /** The panel hears of the live process by itself, as with Codex and Claude Code (otherwise it keeps the sleeping state). */
+  private pushMcpStatus(s: QwenSession): void {
+    if (!s.registryMode || s.stopping) return;
+    this.d.send('mcp.status', { sessionId: s.id, snapshot: this.mcpSnapshot(s) });
   }
 
   private live(sessionId: string): QwenSession {
@@ -284,14 +370,7 @@ export class QwenProvider implements SessionProvider {
   }
 
   private systemAppend(peersOn: boolean, mode: PermissionMode, spawnOn: boolean, catalog: string, projectsOn: boolean, machine: string): string {
-    const parts = [HUB_SYSTEM_PROMPT_APPEND.replace('with the Read tool', 'by its path (read_file)')];
-    if (machine) parts.push(machine);
-    if (peersOn) parts.push(PEERS_SYSTEM_PROMPT_APPEND);
-    if (spawnOn) parts.push(SPAWN_SYSTEM_PROMPT_APPEND);
-    if (projectsOn) parts.push(PROJECTS_SYSTEM_PROMPT_APPEND);
-    if (mode === 'plan') parts.push(PLAN_INSTRUCTIONS);
-    if (catalog) parts.push(catalog);
-    return parts.join('\n\n');
+    return composeSystemAppend({ peersOn, spawnOn, projectsOn, catalog, machine, imageHint: 'by its path (read_file)', plan: mode === 'plan' });
   }
 
   private models(): QwenModel[] {
@@ -323,12 +402,12 @@ export class QwenProvider implements SessionProvider {
     const s = new QwenSession(p.sessionId, p.cwd, p.permissionMode, model);
     s.sdkSessionId = plan && !plan.fork ? plan.resume : s.id;
     s.mirror = new MirrorWriter(
+      QWEN_MIRROR,
       this.d.projectsDir,
       s.id,
       s.cwd,
       () => this.clock(),
       err => this.d.log.error('qwen mirror write failed', { sessionId: s.id, error: err.message }),
-      QWEN_MIRROR,
     );
     await mkdir(s.imageDir, { recursive: true });
     // the long form: the CLI compares @paths with its workspace directories after resolving them (Windows 8.3 names)
@@ -340,7 +419,21 @@ export class QwenProvider implements SessionProvider {
       const peersOn = !!this.d.peers && protocolAtLeast(this.d.hubProtocol?.() ?? null, PEERS_PROTOCOL);
       const spawnOn = peersOn && this.spawnOn();
       const projectsOn = peersOn && protocolAtLeast(this.d.hubProtocol?.() ?? null, PROJECT_TOOLS_PROTOCOL);
-      s.peers = peersOn ? peersToolDefs(s.id, this.d.peers!, { spawn: spawnOn, projects: projectsOn }) : [];
+      const registry = sessionRegistryServers({
+        registry: this.d.registry?.(),
+        hubProtocol: this.d.hubProtocol?.() ?? null,
+        gateway: this.d.gateway,
+        machineId: this.d.machineId?.(),
+        projectId: p.projectId,
+        sessionId: s.id,
+        disabled: p.mcpDisabled,
+      });
+      s.registryMode = registry.registryMode;
+      s.registryServers = registry.servers;
+      const machineId = this.d.machineId?.();
+      s.peers = peersOn
+        ? peersToolDefs(s.id, this.d.peers!, { spawn: spawnOn, projects: projectsOn, ...(registry.registryMode && this.d.mcpDraft && machineId ? { mcpDraft: this.d.mcpDraft, machineId } : {}) })
+        : [];
       const options = this.optionsOf(s, sdk, plan, this.systemAppend(peersOn, s.mode, spawnOn, renderProjectCatalog(p.projectCatalog), projectsOn, renderMachineContext(p.machineName)));
       s.query = sdk.query({ prompt: s.input, options });
       s.done = this.pump(s);
@@ -360,11 +453,16 @@ export class QwenProvider implements SessionProvider {
       s.input.close();
       this.sessions.delete(s.id);
       void s.query?.close().catch(() => undefined);
+      // the bearers were issued before the process; nothing else will revoke them, and the images folder has no owner any more
+      this.d.gateway?.revokeSession(s.id);
+      // awaited: a retry of the hub with the same id makes the folder again at once
+      await rm(s.imageDir, { recursive: true, force: true }).catch(() => undefined);
       throw new CmdError('start_failed', `Qwen did not start: ${message}`);
     }
     this.d.onSessionStarted?.(s.id, QWEN_MIRROR_DIR);
     if (p.prompt || images.length) await this.sendInput(s, p.prompt ?? '', p.promptUuid ?? randomUUID(), images);
     else this.sendState(s);
+    this.pushMcpStatus(s);
     return { models: this.models() };
   }
 
@@ -381,17 +479,19 @@ export class QwenProvider implements SessionProvider {
       timeout: { canUseTool: CAN_USE_TOOL_TIMEOUT_MS },
       includePartialMessages: true,
       abortController: s.abort,
-      stderr: line => this.d.log.debug('qwen cli', { sessionId: s.id, line: redactKey(line, this.d.config.apiKey).slice(0, 500) }),
+      stderr: line => this.d.log.debug('qwen cli', { sessionId: s.id, line: this.clean(line).slice(0, 500) }),
       includeDirectories: [s.imageDir],
     };
     if (s.model) options.model = s.model;
+    const mcpServers: Record<string, unknown> = { ...qwenMcpServers(s.registryServers) };
     if (s.peers.length)
-      options.mcpServers = {
-        [PEERS_SERVER_NAME]: sdk.mcpServer(
-          PEERS_SERVER_NAME,
-          s.peers.map(d => ({ name: d.name, description: d.description, shape: d.shape, run: (a: unknown) => runPeerTool(s.peers, d.name, a) })),
-        ),
-      };
+      mcpServers[PEERS_SERVER_NAME] = sdk.mcpServer(
+        PEERS_SERVER_NAME,
+        s.peers.map(d => ({ name: d.name, description: d.description, shape: d.shape, run: (a: unknown) => runPeerTool(s.peers, d.name, a) })),
+      );
+    if (Object.keys(mcpServers).length) options.mcpServers = mcpServers;
+    // registry mode: only the servers the agent passed - the MCP servers of the user's Qwen settings do not enter the session of the hub (and stay as they are)
+    if (s.registryMode) options.allowedMcpServerNames = Object.keys(mcpServers).length ? Object.keys(mcpServers) : [NO_MCP_SERVERS];
     if (plan) {
       options.resume = plan.resume;
       if (plan.fork) {
@@ -413,21 +513,13 @@ export class QwenProvider implements SessionProvider {
    * reads them as inline image parts. Base64 image blocks of the SDK message are turned into JSON text by the CLI.
    */
   private async imageRefs(s: QwenSession, images: Image[]): Promise<string[]> {
-    if (!images.length) return [];
-    await mkdir(s.imageDir, { recursive: true });
-    return Promise.all(
-      images.map(async i => {
-        const sub = i.mime.split('/')[1] ?? 'png';
-        const file = join(s.imageDir, `${++s.imageSeq}.${sub === 'jpeg' ? 'jpg' : sub}`);
-        await writeFile(file, i.data);
-        return '@' + file.replace(/\\/g, '/').replace(/ /g, '\\ ');
-      }),
-    );
+    const files = await stageImages(images, s.imageDir, (_i, ext) => `${++s.imageSeq}.${ext}`);
+    return files.map(file => '@' + file.replace(/\\/g, '/').replace(/ /g, '\\ '));
   }
 
   /** A user message: a new turn or more input of the running one; the SDK queues it itself. */
   private async sendInput(s: QwenSession, text: string, uuid: string, images: Image[]): Promise<unknown> {
-    s.mirror.user(text, uuid, images, /^<peer-message\b/.test(text.trim()) ? 'peer' : 'human');
+    recordUserInput(s.mirror, text, uuid, images);
     const refs = await this.imageRefs(s, images);
     const content = refs.length ? [...refs, text].filter(Boolean).join(' ') : text;
     if (s.outstanding === 0) {
@@ -460,6 +552,10 @@ export class QwenProvider implements SessionProvider {
     switch (msg.type) {
       case 'system':
         if (msg.subtype === 'init' && typeof msg.model === 'string' && !s.model) s.model = msg.model;
+        if (msg.subtype === 'init' && Array.isArray(msg.mcp_servers)) {
+          s.mcpInit = new Map(msg.mcp_servers.flatMap(x => (typeof x?.name === 'string' && typeof x.status === 'string' ? [[x.name, x.status] as [string, string]] : [])));
+          this.pushMcpStatus(s);
+        }
         return;
       case 'stream_event':
         this.onStreamEvent(s, msg);
@@ -503,24 +599,26 @@ export class QwenProvider implements SessionProvider {
     const failure = rawError ? failureOf(rawError) : undefined;
     if (failure) this.d.service.markRejected();
     if (rawError) s.mirror.system('api_error', rawError, `error-${s.seq++}`);
-    const resultText = !failed && !interrupted && s.lastText && this.spawnOn() ? s.lastText.slice(0, RESULT_TEXT_MAX) : undefined;
     const u = msg.usage;
-    this.d.send('session.result', {
-      sessionId: s.id,
-      subtype: failed ? 'error_during_execution' : interrupted ? 'interrupted' : 'success',
-      isError: failed,
-      durationMs: Math.max(0, msg.duration_ms ?? this.clock() - s.turnStartedAt),
-      costUsd: 0,
-      ...(rawError ? { errorText: rawError.slice(0, 4000) } : {}),
-      ...(resultText ? { resultText } : {}),
-      usage: {
-        inputTokens: u?.input_tokens ?? s.lastUsage?.input ?? 0,
-        outputTokens: u?.output_tokens ?? s.lastUsage?.output ?? 0,
-        cacheReadTokens: u?.cache_read_input_tokens ?? s.lastUsage?.cacheRead ?? 0,
-        cacheCreationTokens: u?.cache_creation_input_tokens ?? s.lastUsage?.cacheCreation ?? 0,
-      },
-      ...(failure ? { failure } : {}),
-    });
+    this.d.send(
+      'session.result',
+      buildTurnResult({
+        sessionId: s.id,
+        failed,
+        interrupted,
+        durationMs: msg.duration_ms ?? this.clock() - s.turnStartedAt,
+        errorText: rawError,
+        lastText: s.lastText,
+        reportOn: this.spawnOn(),
+        usage: {
+          inputTokens: u?.input_tokens ?? s.lastUsage?.input ?? 0,
+          outputTokens: u?.output_tokens ?? s.lastUsage?.output ?? 0,
+          cacheReadTokens: u?.cache_read_input_tokens ?? s.lastUsage?.cacheRead ?? 0,
+          cacheCreationTokens: u?.cache_creation_input_tokens ?? s.lastUsage?.cacheCreation ?? 0,
+        },
+        failure,
+      }),
+    );
     this.sendContext(s, msg);
     s.lastText = '';
     s.lastUsage = null;
@@ -588,14 +686,7 @@ export class QwenProvider implements SessionProvider {
     if (!plan) throw new CmdError('fork_failed', 'The history of a Qwen session exists only on the machine where it ran');
     try {
       const newSessionId = randomUUID();
-      const w = new MirrorWriter(
-        this.d.projectsDir,
-        newSessionId,
-        p.cwd,
-        () => this.clock(),
-        () => undefined,
-        QWEN_MIRROR,
-      );
+      const w = new MirrorWriter(QWEN_MIRROR, this.d.projectsDir, newSessionId, p.cwd, () => this.clock());
       // the chat of the CLI is forked at the first resume of the copy (the SDK forks only while resuming)
       w.copyFrom(await readLines(this.d.projectsDir, p.sourceSessionId, QWEN_MIRROR_DIR), newSessionId, { forkedFrom: plan.resume });
       if (p.title) w.system('custom-title', p.title);
@@ -634,7 +725,15 @@ export class QwenProvider implements SessionProvider {
   private onExit(s: QwenSession): void {
     for (const q of s.pending.values()) q.resolve({ behavior: 'deny' });
     s.pending.clear();
-    if (this.sessions.get(s.id) === s) this.sessions.delete(s.id);
+    // a process whose start failed ends late: if the hub has started the session again under the same id, the bearers, the images folder and
+    // the exit message belong to the new one
+    const current = this.sessions.get(s.id);
+    if (current !== undefined && current !== s) {
+      this.d.log.info('a qwen process of a replaced session ended', { sessionId: s.id });
+      return;
+    }
+    this.d.gateway?.revokeSession(s.id);
+    if (current === s) this.sessions.delete(s.id);
     void rm(s.imageDir, { recursive: true, force: true }).catch(() => undefined);
     const stopped = !!s.stopping;
     const errorText = stopped ? undefined : redactText(s.exitError ?? 'The Qwen process exited unexpectedly');

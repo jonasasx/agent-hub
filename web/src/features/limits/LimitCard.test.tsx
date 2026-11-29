@@ -17,6 +17,7 @@ import { LimitCard } from './LimitCard';
 import { LimitChip } from './LimitChip';
 import { limitsClock } from './parts';
 import { loadLimits, openLimitCard } from './actions';
+import { initLocale } from '../../i18n';
 import { limResponse, limView, win } from './fixtures';
 
 const at = (min: number) => new Date(Date.now() + min * 60_000).toISOString();
@@ -433,5 +434,42 @@ describe('store and reloads (task 6.2)', () => {
     handleServerMessage({ type: 'subscriptions.changed' });
     await vi.waitFor(() => expect(calls.filter(c => c.url === '/api/subscriptions/limits')).toHaveLength(2));
     await vi.waitFor(() => expect(useStore.getState().limits?.limits[0]?.subscriptionId).toBe(SUB_A));
+  });
+});
+
+// provider-unification 6.7: «Обновить» says what it does for the provider of the subscription, chosen by the way its limits are measured
+describe('the hint of «Обновить» follows the limits mechanism of the provider', () => {
+  beforeEach(resetStore);
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['claude', /Обновить делает короткий служебный запрос к модели Haiku под этой подпиской: тратит малую долю лимита подписки\./],
+    ['codex', /Обновить читает лимиты аккаунта у провайдера: лимит подписки не тратит\./],
+  ] as const)('%s', async (provider, text) => {
+    setup([subView({ provider })], [live()]);
+    mockFetch({});
+    block();
+    await userEvent.click(rowOf('Max личная'));
+    const card = screen.getByRole('dialog', { name: /Max личная/ });
+    expect(within(card).getByText(text)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['claude', /Refresh makes a short service request to a Haiku model under this subscription: it uses a small share of the subscription limit\./],
+    ['codex', /Refresh reads the account limits at the provider: it does not use the subscription limit\./],
+  ] as const)('%s in English', async (provider, text) => {
+    await act(() => initLocale('en'));
+    try {
+      setup([subView({ provider })], [live()]);
+      mockFetch({});
+      block();
+      await userEvent.click(rowOf('Max личная'));
+      expect(within(screen.getByRole('dialog', { name: /Max личная/ })).getByText(text)).toBeInTheDocument();
+    } finally {
+      await act(() => initLocale('ru'));
+    }
   });
 });

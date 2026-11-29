@@ -47,6 +47,8 @@ import type {
   SubscriptionsResponse,
   SwitchSubscriptionRequest,
   SwitchSubscriptionResponse,
+  BackgroundSessionRequest,
+  BackgroundSessionResponse,
   RestartSessionRequest,
   RestartSessionResponse,
   UploadResponse,
@@ -176,6 +178,9 @@ export interface HandoffDraft {
   text?: string | null;
   error?: string | null;
   errorI18n?: import('@agent-hub/shared').I18nText;
+  /** provider-unification D4: `utility_not_configured` | `utility_unavailable` when the utility model is the reason. */
+  errorCode?: string;
+  utilityOptions?: import('@agent-hub/shared').UtilityOption[];
 }
 
 export const api = {
@@ -230,20 +235,24 @@ export const api = {
   subagentEvents: (id: string, before: string | null, limit = 200) => request<EventsPage>(`/api/subagents/${enc(id)}/events?limit=${limit}${before ? `&before=${enc(before)}` : ''}`),
   createSession: (body: CreateSessionRequest & { attachments?: AttachmentRef[] }) => request<SessionView>('/api/sessions', json('POST', body)),
   /** M4b (D10, D14): a full copy on the same machine, or a handoff with an edited prompt on a chosen runner. */
-  fork: (id: string, body: { mode: 'copy' } | { mode: 'handoff'; prompt: string; runnerId: string; draftId?: string; subscriptionId?: string | null }) =>
+  fork: (id: string, body: { mode: 'copy' } | { mode: 'handoff'; prompt: string; runnerId: string; draftId?: string; subscriptionId?: string | null; provider?: Provider }) =>
     request<SessionView>(`/api/sessions/${enc(id)}/fork`, json('POST', body)),
   /** The hub writes the handoff prompt (202); the result comes as WS `handoff.draft` and from GET /api/handoff-drafts/:id. */
-  createHandoffDraft: (id: string, subscriptionId?: string) => request<HandoffDraft>(`/api/sessions/${enc(id)}/handoff-drafts`, json('POST', subscriptionId ? { subscriptionId } : {})),
+  createHandoffDraft: (id: string) => request<HandoffDraft>(`/api/sessions/${enc(id)}/handoff-drafts`, json('POST', {})),
   handoffDraft: (draftId: string) => request<HandoffDraft>(`/api/handoff-drafts/${enc(draftId)}`),
   /** «Показать изображение» for a local path in an assistant answer (D10, D19). */
   showImage: (id: string, path: string) => request<ShowImageResponse>(`/api/sessions/${enc(id)}/images`, json('POST', { path })),
   sendMessage: (id: string, text: string, clientUuid: string, force = false, attachments: AttachmentRef[] = []) =>
     request<{ session: SessionView }>(`/api/sessions/${enc(id)}/messages`, json('POST', { text, clientUuid, ...(force ? { force: true } : {}), ...(attachments.length ? { attachments } : {}) })),
   wake: (id: string, force = false) => request<{ session: SessionView }>(`/api/sessions/${enc(id)}/wake`, json('POST', force ? { force: true } : {})),
+  /** change background-foreground-command: move a running command (toolUseId) or every foreground task to the background. */
+  moveToBackground: (id: string, body: BackgroundSessionRequest) => request<BackgroundSessionResponse>(`/api/sessions/${enc(id)}/background`, json('POST', body)),
   interrupt: (id: string) => request<{ session: SessionView }>(`/api/sessions/${enc(id)}/interrupt`, json('POST', {})),
   /** «Усыпить сейчас»: 409 turn_running while a turn or background work runs (change session-sleep-controls). */
   sleepSession: (id: string) => request<{ session: SessionView }>(`/api/sessions/${enc(id)}/sleep`, json('POST', {})),
   patchSession: (id: string, body: PatchSessionRequest) => request<SessionView>(`/api/sessions/${enc(id)}`, json('PATCH', body)),
+  getUtilityPreferences: () => request<import('@agent-hub/shared').UtilityPreferences>('/api/preferences/utility'),
+  setUtilityPreferences: (choice: import('@agent-hub/shared').UtilityPreferencesRequest) => request<import('@agent-hub/shared').UtilityPreferences>('/api/preferences/utility', json('PUT', choice)),
   regenerateSessionTitle: (id: string) => request<SessionView>(`/api/sessions/${enc(id)}/title/regenerate`, json('POST', {})),
   /** `extra`: the answers of an AskUserQuestion card, the comment of «Продолжить планирование» (M4b contract). */
   decide: (id: string, requestId: string, decision: PermissionDecision, extra: DecideExtra = {}) =>
@@ -301,7 +310,8 @@ export const api = {
   // mcp-management: actions answer 202 with the view; results come as WS session.mcp / mcp.auth
   mcp: (id: string) => request<McpSessionView>(`/api/sessions/${enc(id)}/mcp`),
   mcpRefresh: (id: string) => request<McpSessionView>(`/api/sessions/${enc(id)}/mcp/refresh`, json('POST', {})),
-  mcpAction: (id: string, server: string, action: McpAction) => request<McpSessionView>(`/api/sessions/${enc(id)}/mcp/actions`, json('POST', { server, action })),
+  mcpAction: (id: string, server: string, action: McpAction, interrupt?: boolean) =>
+    request<McpSessionView>(`/api/sessions/${enc(id)}/mcp/actions`, json('POST', { server, action, ...(interrupt ? { interrupt: true } : {}) })),
   mcpAuth: (id: string, server: string) => request<McpSessionView>(`/api/sessions/${enc(id)}/mcp/auth`, json('POST', { server })),
   /** The paste fallback: the body carries the address with the code; the hub never logs it. */
   mcpAuthCallback: (id: string, server: string, callbackUrl: string) => request<McpSessionView>(`/api/sessions/${enc(id)}/mcp/auth/callback`, json('POST', { server, callbackUrl })),

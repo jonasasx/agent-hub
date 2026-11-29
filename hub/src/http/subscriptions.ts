@@ -20,6 +20,7 @@ import {
 } from '@agent-hub/shared';
 import { HttpError, type SessionService } from '../sessions/service.js';
 import type { SubscriptionService } from '../subscriptions/service.js';
+import { subscriptionAdapter } from '../subscriptions/adapters.js';
 import type { LimitsService } from '../subscriptions/limits.js';
 
 /** A body error: 422 with `code` when only the token is wrong (bad_token), else 400 as elsewhere. The value is never echoed. */
@@ -84,8 +85,8 @@ export function registerSubscriptionsApi(app: FastifyInstance, deps: { subscript
   app.put('/api/subscriptions/:id/token', async (req): Promise<SubscriptionView> => {
     if (!subscriptions.enabled) throw new HttpError(503, 'subscriptions_disabled', { key: 'hub.subscriptions.disabled' });
     const b = parseBody(putSubscriptionTokenRequestSchema, req.body, BAD_TOKEN);
-    // a Codex subscription is signed in again through codex-login, not by pasting a value
-    if ((await subscriptions.ownMeta(req.user!.id, idOf(req))).provider === 'codex') throw new HttpError(422, 'bad_token', { key: 'hub.subscriptions.codexReloginToken' });
+    // a credential that comes from a sign-in on a machine is made again through the sign-in, not by pasting a value
+    if (!subscriptionAdapter((await subscriptions.ownMeta(req.user!.id, idOf(req))).provider).pastedCredential) throw new HttpError(422, 'bad_token', { key: 'hub.subscriptions.codexReloginToken' });
     return subscriptions.replaceToken(req.user!.id, idOf(req), b.token);
   });
 

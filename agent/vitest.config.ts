@@ -18,7 +18,7 @@ export default defineProject({
     // The integration test runs a real hub against Postgres.
     globalSetup: ['../hub/src/test/globalSetup.ts'],
     // agents created without a stateDir must never touch the real ~/.agent-hub: its codex-homes hold live auth.json
-    env: { AGENT_STATE_DIR: mkdtempSync(join(tmpdir(), 'agent-hub-test-state-')) },
+    env: { AGENT_STATE_DIR: mkdtempSync(join(tmpdir(), 'agent-hub-test-state-')), AGENT_CLAUDE_MODELS: 'off' },
     testTimeout: 30_000,
     hookTimeout: 120_000,
   },

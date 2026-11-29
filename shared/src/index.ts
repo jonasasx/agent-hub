@@ -1,5 +1,6 @@
 export * from './protocol.js';
 export * from './api.js';
+export * from './providers.js';
 export * from './paths.js';
 export * from './folders.js';
 export * from './desktop.js';

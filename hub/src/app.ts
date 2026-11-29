@@ -23,6 +23,7 @@ import { TOKEN_CHANNEL } from './runners/repo.js';
 import { SessionService } from './sessions/service.js';
 import { registerApi } from './http/api.js';
 import { HandoffService } from './sessions/handoff.js';
+import { UtilityService } from './utility/service.js';
 import { deleteExpiredSessions } from './auth/sessions.js';
 import { expireHeldMeta } from './subagents/repo.js';
 import { createS3Client, S3Store, type ObjectStore } from './storage/objectStore.js';
@@ -106,6 +107,8 @@ export interface Hub {
   sessions: SessionService;
   projects: ProjectService;
   handoff: HandoffService;
+  /** provider-unification D4: the utility model of the user (title, handoff draft, project classifier). */
+  utility: UtilityService;
   /** subscription-limits: snapshots, probe turns, refresh. */
   limits: LimitsService;
   /** mcp-management: MCP snapshots, actions, sign-in, machine probe. */
@@ -249,16 +252,16 @@ export async function buildHub(deps: HubDeps): Promise<Hub> {
       await sessions.upsert(sessionId).catch(() => undefined);
     },
   });
-  // the classifier runs on the utility runner through the handoff one-shot; `handoff` is created further below
-  const handoffRef: { current?: HandoffService } = {};
+  // the classifier runs on the utility model of the user; `utility` is created further below
+  const utilityRef: { current?: UtilityService } = {};
   const classifier =
     deps.projects?.classifier ??
     new SubscriptionProjectClassifier(
       (userId, p) => {
-        if (!handoffRef.current) throw new Error('classifier_not_ready');
-        return handoffRef.current.oneShot(userId, p);
+        if (!utilityRef.current) throw new Error('classifier_not_ready');
+        return utilityRef.current.runUtility(userId, { ...p, purpose: 'background' }).then(r => r.text);
       },
-      { model: config.PROJECT_CLASSIFIER_MODEL, timeoutMs: config.PROJECT_CLASSIFIER_TIMEOUT_MS },
+      { timeoutMs: config.PROJECT_CLASSIFIER_TIMEOUT_MS },
     );
   const detection = new CatalogDetection({ db, config, projects, classifier, changed: id => sessions.upsert(id), log: app.log.child({ part: 'projects' }) });
   projects.setCatalogDetection(detection);
@@ -275,7 +278,7 @@ export async function buildHub(deps: HubDeps): Promise<Hub> {
     key: config.SUBSCRIPTION_TOKEN_KEY,
     connectorsHint: config.SUBSCRIPTION_CONNECTORS_HINT,
     ...(deps.sessions?.now ? { now: deps.sessions.now } : {}),
-    codexHomesChanged: (userId, forget) => void codexHomes.sync(userId, forget),
+    homesChanged: (userId, forget) => void codexHomes.sync(userId, forget),
   });
   // Web Push (change web-push-notifications D1/D2): off without the full VAPID set
   if (config.pushIncomplete) app.log.warn('push disabled: incomplete VAPID configuration');
@@ -346,20 +349,26 @@ export async function buildHub(deps: HubDeps): Promise<Hub> {
   });
 
   // Handoff drafts (D14): generated on the utility runner, sent over WS.
+  // The utility model of the user (D4): title, handoff draft and project classifier; the timeout is the one of the handoff draft.
+  const utility = new UtilityService({
+    db,
+    agents,
+    subscriptions,
+    log: app.log.child({ part: 'utility' }),
+    models: async (userId, provider) => (await sessions.listModels(userId, provider)).map(m => ({ value: m.value, displayName: m.displayName })),
+    ...(deps.handoffTimeoutMs ? { timeoutMs: deps.handoffTimeoutMs } : {}),
+  });
+  utilityRef.current = utility;
   const handoff = new HandoffService({
     db,
     store,
-    agents,
     ui,
-    subscriptions,
+    utility,
     log: app.log.child({ part: 'handoff' }),
-    model: config.HANDOFF_MODEL,
-    titleModel: config.PROJECT_CLASSIFIER_MODEL,
     titleTimeoutMs: config.SESSION_TITLE_TIMEOUT_MS,
     ...(deps.handoffTimeoutMs ? { timeoutMs: deps.handoffTimeoutMs } : {}),
   });
-  handoffRef.current = handoff;
-  registerApi(app, { db, sessions, handoff, agents, detection, latestAgent: () => agentBuild.latest?.version ?? null, ...(deps.files ? { files: deps.files } : {}) });
+  registerApi(app, { db, sessions, handoff, utility, agents, detection, latestAgent: () => agentBuild.latest?.version ?? null, ...(deps.files ? { files: deps.files } : {}) });
   // subscription-limits (L5): probe turns under subscription tokens and limits.event of sessions
   const limitsSvc = new LimitsService({
     db,
@@ -609,6 +618,7 @@ export async function buildHub(deps: HubDeps): Promise<Hub> {
     sessions,
     projects,
     handoff,
+    utility,
     limits: limitsSvc,
     mcp,
     mcpRegistry,

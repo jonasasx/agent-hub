@@ -67,12 +67,12 @@ export function turnText(resultText: string | undefined, t: TextOf): string {
 }
 
 /** A turn refused by its subscription (agent-hub-mvp 5.2a): what the note subscription_limit / subscription_auth says. */
-export type TurnFailure = { kind: 'limit'; name: string; time?: string } | { kind: 'auth'; name: string; codex: boolean };
+export type TurnFailure = { kind: 'limit'; name: string; time?: string } | { kind: 'auth'; name: string; key: 'hub.push.bodySubAuthToken' | 'hub.push.bodySubAuthDevice' };
 
 /** The reason of a refused turn instead of the answer: «лимит подписки <имя>» / «токен подписки <имя> отклонён». */
 export function failureText(f: TurnFailure, t: TextOf): string {
   const name = snippet(f.name, 40, 'head');
-  if (f.kind === 'auth') return t(f.codex ? 'hub.push.bodySubAuthCodex' : 'hub.push.bodySubAuth', { name });
+  if (f.kind === 'auth') return t(f.key, { name });
   return f.time ? t('hub.push.bodySubLimitReset', { name, time: f.time }) : t('hub.push.bodySubLimit', { name });
 }
 

@@ -41,6 +41,7 @@ const schema = z.object({
     .default('true')
     .transform(v => v === 'true'),
   SESSION_TITLE_TIMEOUT_MS: z.coerce.number().int().min(1).max(180_000).default(60_000),
+  /** Not a source of truth: the utility model is the user's choice (user_preferences); this value is the one migration 062 wrote for existing users. */
   PROJECT_CLASSIFIER_MODEL: z.string().min(1).default('claude-haiku-4-5-20251001'),
   PROJECT_CLASSIFIER_TIMEOUT_MS: z.coerce.number().int().min(1).max(180_000).default(90_000),
   PROJECT_CLASSIFIER_MAX_MESSAGES: z.coerce.number().int().min(1).max(5).default(5),
@@ -141,8 +142,6 @@ const schema = z.object({
   ALERT_HOST_LABEL: z.string().default('hub'),
   TELEGRAM_BOT_TOKEN: z.string().optional(),
   TELEGRAM_CHAT_ID: z.string().optional(),
-  /** The model of handoff.generate (D14; brief Q48: Sonnet until measured). */
-  HANDOFF_MODEL: z.string().min(1).default('sonnet'),
   /** import:drive (task 3.12, D16): Google OAuth token file (read-only) and the Drive folder of session exports. */
   DRIVE_TOKEN_FILE: z.string().optional(),
   DRIVE_FOLDER_NAME: z.string().default('vault-sessions'),

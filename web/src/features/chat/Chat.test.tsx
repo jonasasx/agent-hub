@@ -4,7 +4,7 @@ import { act, cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { HubEvent, SessionView } from '../../api/types';
 import { useStore } from '../../store';
-import { RUNNERS, mockFetch, resetStore, session } from '../../test/factories';
+import { RUNNERS, mockFetch, resetStore, runner, session, withRegistry } from '../../test/factories';
 import { handleServerMessage } from '../workspace/actions';
 import { Chat } from './Chat';
 import { RestartConfirm } from './RestartConfirm';
@@ -518,6 +518,44 @@ describe('Chat: banners, header and composer', () => {
     expect(within(mode).getByRole('option', { name: 'plan' })).toBeEnabled();
   });
 
+  // provider-unification 4.3/4.5: the effort chip follows the capability of the session's provider on its machine, not its name
+  it.each([
+    ['claude', { effort: true }, true],
+    ['codex', { effort: true }, true],
+    ['qwen', { effort: true }, true],
+    ['claude', {}, false],
+    ['codex', {}, false],
+    ['qwen', {}, false],
+  ] as const)('effort chip: %s with %j on the machine → shown: %s', (provider, caps, shown) => {
+    const s = session({ provider });
+    show(s, []);
+    act(() =>
+      useStore.setState({
+        runners: [withRegistry(runner(), [[provider, caps, { models: [{ value: 'opus', displayName: 'Opus 5.5', efforts: ['low', 'high'] } as never] }]])],
+        models: [{ value: 'opus', displayName: 'Opus 5.5', efforts: ['low', 'high'] }],
+      }),
+    );
+    expect(!!screen.queryByRole('combobox', { name: 'Effort' })).toBe(shown);
+  });
+
+  it.each(['claude', 'codex', 'qwen'] as const)('a %s session on a root machine: bypassPermissions is disabled in the mode switch', provider => {
+    show(session({ provider, permissionMode: 'acceptEdits' }), []);
+    act(() => useStore.setState({ runners: RUNNERS.map(r => (r.id === 'x1' ? { ...r, runsAsRoot: true } : r)) }));
+    const mode = screen.getByRole('combobox', { name: 'Режим прав' });
+    // disabled with the reason, for every provider alike: the label of the option and the title of the select say why
+    expect(within(mode).getByRole('option', { name: 'bypassPermissions — недоступен под root' })).toBeDisabled();
+    expect(mode).toHaveAttribute('title', 'Агент работает под root — bypassPermissions недоступен');
+  });
+
+  it.each(['claude', 'codex', 'qwen'] as const)('header of a %s session: the mark has the name of the provider in title and aria-label', provider => {
+    show(session({ provider }), []);
+    const label = { claude: 'Claude', codex: 'Codex', qwen: 'Qwen' }[provider];
+    const badge = document.querySelector('.chat-title .provider-badge')!;
+    expect(badge).toHaveAttribute('title', `Сессия ${label}`);
+    expect(badge.querySelector('svg')).toHaveAttribute('aria-label', label);
+    expect(badge.querySelector('svg')).toHaveAttribute('fill', 'currentColor');
+  });
+
   it('mode change sends PATCH; the model change toast says «со следующего хода»', async () => {
     const s = session();
     const calls = mockFetch({ 'PATCH /api/sessions/': init => ({ status: 200, body: { ...s, ...JSON.parse(String(init!.body)) } }) });
@@ -537,6 +575,7 @@ describe('Chat: banners, header and composer', () => {
     expect(screen.queryByRole('combobox', { name: 'Effort' })).not.toBeInTheDocument();
     act(() =>
       useStore.setState({
+        runners: [withRegistry(runner(), [['claude', { effort: true }]])],
         models: [
           { value: 'opus', displayName: 'Opus 5.5', efforts: ['low', 'high', 'max'] },
           { value: 'sonnet', displayName: 'Sonnet 5.5' },

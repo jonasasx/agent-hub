@@ -1,7 +1,8 @@
 // Session manager logic against a scripted SDK (fast; the real SDK is covered by manager.sdk.test.ts).
 import { randomUUID } from 'node:crypto';
-import { hostname } from 'node:os';
-import { readFileSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import type { CanUseTool, Options, PermissionResult, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { HubMessage, PayloadOf } from '@agent-hub/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -30,6 +31,10 @@ class FakeQuery {
   liveMcpServers: Record<string, unknown> = {};
   closed = false;
   setMcpServersFailure: Error | null = null;
+  interruptFailure: Error | null = null;
+  /** The answer of backgroundTasks (true — something moved) and an error it throws. */
+  backgroundResult = true;
+  backgroundFailure: Error | null = null;
   /** The answer of getContextUsage; an Error is thrown. */
   contextUsage: unknown = new Error('no context usage in this test');
   constructor(
@@ -78,7 +83,13 @@ class FakeQuery {
         ]),
       interrupt: async () => {
         this.calls.push('interrupt');
+        if (this.interruptFailure) throw this.interruptFailure;
         return undefined;
+      },
+      backgroundTasks: async (toolUseId?: string) => {
+        this.calls.push(`background:${toolUseId ?? '*'}`);
+        if (this.backgroundFailure) throw this.backgroundFailure;
+        return this.backgroundResult;
       },
       setPermissionMode: async (m: string) => void this.calls.push(`mode:${m}`),
       setModel: async (m?: string) => void this.calls.push(`model:${m}`),
@@ -211,6 +222,23 @@ describe('SessionManager', () => {
     expect(q.calls).toEqual(['effort:low', 'effort:null']);
   });
 
+  // change machine-login-subscriptions: the subscription of the last process outlives it (session.exited comes after)
+  it('subscriptionOf: the subscription of the last process, kept after the stop, cleared by a start without one', async () => {
+    const t = setup();
+    const sessionId = randomUUID();
+    const subId = randomUUID();
+    expect(t.mgr.subscriptionOf(sessionId)).toBeNull();
+    const start = (subscription?: { id: string; token: string }) =>
+      t.mgr.handle(cmd('session.start', { sessionId, cwd: CWD, permissionMode: 'default', model: 'haiku', prompt: '', promptUuid: randomUUID(), ...(subscription ? { subscription } : {}) }));
+    await start({ id: subId, token: 'sk-ant-oat01-test' });
+    expect(t.mgr.subscriptionOf(sessionId)).toBe(subId);
+    await t.mgr.handle(cmd('session.stop', { sessionId, reason: 'sleep' }));
+    expect(t.mgr.has(sessionId)).toBe(false);
+    expect(t.mgr.subscriptionOf(sessionId)).toBe(subId);
+    await start();
+    expect(t.mgr.subscriptionOf(sessionId)).toBeNull();
+  });
+
   it('keeps the 1.12 Claude path on legacy MCP settings', async () => {
     const t = setup({ extra: { peers: { request: vi.fn(async () => ({})) }, hubProtocol: () => '1.12' } });
     await t.mgr.handle(
@@ -320,6 +348,143 @@ describe('SessionManager', () => {
     expect(q.inputs.map(m => m.message.content)).toEqual(['hi', 'second']);
     expect(q.calls).toEqual(['interrupt', 'mode:plan', 'model:sonnet']);
     await expect(mgr.handle(cmd('session.send', { sessionId: randomUUID(), text: 'x', promptUuid: randomUUID() }))).rejects.toMatchObject({ code: 'not_running' });
+  });
+
+  // provider-unification 5C: the turn the agent interrupted ends as `interrupted`, as for Codex and Qwen
+  describe('the result of an interrupted turn', () => {
+    const errorResult = { type: 'result', subtype: 'error_during_execution', is_error: true, duration_ms: 5, total_cost_usd: 0.5, errors: ['Request was aborted'], usage: {} };
+
+    it('after interrupt: interrupted, isError false, no error text, no failure', async () => {
+      const { q, mgr, sent, sessionId } = await started();
+      await mgr.handle(cmd('session.interrupt', { sessionId }));
+      q.emit(errorResult);
+      await tick();
+      const r = sent.filter(m => m.type === 'session.result').at(-1)!.payload;
+      expect(r).toMatchObject({ sessionId, subtype: 'interrupted', isError: false, durationMs: 5, costUsd: 0.5 });
+      expect('errorText' in r).toBe(false);
+      expect('failure' in r).toBe(false);
+      expect('resultText' in r).toBe(false);
+    });
+
+    it('a real error without an interrupt stays error_during_execution with isError and its text', async () => {
+      const { q, sent } = await started();
+      q.emit(errorResult);
+      await tick();
+      expect(sent.filter(m => m.type === 'session.result').at(-1)!.payload).toMatchObject({ subtype: 'error_during_execution', isError: true, errorText: 'Request was aborted' });
+    });
+
+    it('the flag ends with the result: the next error is an error again', async () => {
+      const { q, mgr, sent, sessionId } = await started();
+      await mgr.handle(cmd('session.interrupt', { sessionId }));
+      q.emit(errorResult);
+      await tick();
+      await mgr.handle(cmd('session.send', { sessionId, text: 'again', promptUuid: randomUUID() }));
+      q.emit(errorResult);
+      await tick();
+      expect(sent.filter(m => m.type === 'session.result').map(m => m.payload.subtype)).toEqual(['interrupted', 'error_during_execution']);
+    });
+
+    it('interrupt of an idle session marks nothing: the next error is an error', async () => {
+      const { q, mgr, sent, sessionId } = await started();
+      q.emit({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1, total_cost_usd: 0, usage: {} });
+      await tick();
+      await mgr.handle(cmd('session.interrupt', { sessionId }));
+      await mgr.handle(cmd('session.send', { sessionId, text: 'next', promptUuid: randomUUID() }));
+      q.emit(errorResult);
+      await tick();
+      expect(sent.filter(m => m.type === 'session.result').at(-1)!.payload).toMatchObject({ subtype: 'error_during_execution', isError: true });
+    });
+
+    it('a turn that finished successfully despite the interrupt stays success', async () => {
+      const { q, mgr, sent, sessionId } = await started();
+      await mgr.handle(cmd('session.interrupt', { sessionId }));
+      q.emit({ type: 'result', subtype: 'success', is_error: false, result: 'done', duration_ms: 1, total_cost_usd: 0, usage: {} });
+      await tick();
+      expect(sent.filter(m => m.type === 'session.result').at(-1)!.payload).toMatchObject({ subtype: 'success', isError: false });
+    });
+    // provider-unification M1: the mark of an interrupt must not hide a real error
+    describe('an interrupt and a real error', () => {
+      const limitSignals = (q: FakeQuery) => {
+        q.emit({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_800_000_000, rateLimitType: 'five_hour' } });
+        q.emit({ type: 'assistant', error: 'rate_limit', parent_tool_use_id: null, message: { content: [{ type: 'text', text: "You've hit your limit" }] } });
+      };
+
+      it('A: the turn failed for a real reason (a limit) as the interrupt came: an error with its failure, not interrupted', async () => {
+        const { q, mgr, sent, sessionId } = await started();
+        limitSignals(q);
+        await mgr.handle(cmd('session.interrupt', { sessionId }));
+        q.emit(errorResult);
+        await tick();
+        const r = sent.filter(m => m.type === 'session.result').at(-1)!.payload;
+        expect(r).toMatchObject({ subtype: 'error_during_execution', isError: true, failure: { kind: 'subscription_limit' } });
+      });
+
+      it('A: a refused sign-in (401) is an error too', async () => {
+        const { q, mgr, sent, sessionId } = await started();
+        await mgr.handle(cmd('session.interrupt', { sessionId }));
+        q.emit({ ...errorResult, api_error_status: 401 });
+        await tick();
+        expect(sent.filter(m => m.type === 'session.result').at(-1)!.payload).toMatchObject({ isError: true, failure: { kind: 'auth_rejected' } });
+      });
+
+      it('only an error_during_execution result is an interrupted turn: another error subtype stays an error', async () => {
+        const { q, mgr, sent, sessionId } = await started();
+        await mgr.handle(cmd('session.interrupt', { sessionId }));
+        q.emit({ type: 'result', subtype: 'error_max_turns', is_error: true, duration_ms: 1, total_cost_usd: 0, errors: ['max turns'], usage: {} });
+        await tick();
+        expect(sent.filter(m => m.type === 'session.result').at(-1)!.payload).toMatchObject({ subtype: 'error_max_turns', isError: true });
+      });
+
+      it('B: an interrupt() the SDK rejected marks nothing: the error of the next turn is an error', async () => {
+        const { q, mgr, sent, sessionId } = await started();
+        q.interruptFailure = new Error('control request failed');
+        await expect(mgr.handle(cmd('session.interrupt', { sessionId }))).rejects.toThrow('control request failed');
+        q.emit(errorResult);
+        await tick();
+        expect(sent.filter(m => m.type === 'session.result').at(-1)!.payload).toMatchObject({ subtype: 'error_during_execution', isError: true, errorText: 'Request was aborted' });
+      });
+
+      it('B: an interrupt that ended no turn (no result, the session went idle) does not mark the next turn', async () => {
+        const { q, mgr, sent, sessionId } = await started();
+        await mgr.handle(cmd('session.interrupt', { sessionId }));
+        q.emit({ type: 'system', subtype: 'session_state_changed', state: 'idle' });
+        await tick();
+        await mgr.handle(cmd('session.send', { sessionId, text: 'next', promptUuid: randomUUID() }));
+        q.emit(errorResult);
+        await tick();
+        expect(sent.filter(m => m.type === 'session.result').at(-1)!.payload).toMatchObject({ subtype: 'error_during_execution', isError: true });
+      });
+
+      it('a message sent while the interrupted turn is still ending does not drop the mark', async () => {
+        const { q, mgr, sent, sessionId } = await started();
+        await mgr.handle(cmd('session.interrupt', { sessionId }));
+        await mgr.handle(cmd('session.send', { sessionId, text: 'queued', promptUuid: randomUUID() }));
+        q.emit(errorResult);
+        await tick();
+        expect(sent.filter(m => m.type === 'session.result').at(-1)!.payload).toMatchObject({ subtype: 'interrupted', isError: false });
+      });
+    });
+  });
+
+  // background-foreground-command D1: session.background is the SDK's Ctrl+B
+  it('session.background moves one call or every foreground task to the background', async () => {
+    const { q, mgr, sessionId } = await started();
+    await expect(mgr.handle(cmd('session.background', { sessionId, toolUseId: 'toolu_1' }))).resolves.toEqual({ backgrounded: true });
+    q.backgroundResult = false;
+    await expect(mgr.handle(cmd('session.background', { sessionId }))).resolves.toEqual({ backgrounded: false });
+    expect(q.calls).toEqual(['background:toolu_1', 'background:*']);
+    await expect(mgr.handle(cmd('session.background', { sessionId: randomUUID() }))).rejects.toMatchObject({ code: 'not_running' });
+  });
+
+  it('session.background reports turned-off background tasks as background_disabled', async () => {
+    const { q, mgr, sessionId } = await started();
+    q.backgroundFailure = new Error('Background tasks are disabled in this session.');
+    await expect(mgr.handle(cmd('session.background', { sessionId }))).rejects.toMatchObject({ code: 'background_disabled' });
+    // another SDK error that merely mentions «disabled» is not this one
+    q.backgroundFailure = new Error('The tool is disabled');
+    await expect(mgr.handle(cmd('session.background', { sessionId }))).rejects.toThrow('The tool is disabled');
+    q.backgroundFailure = new Error('something else');
+    await expect(mgr.handle(cmd('session.background', { sessionId }))).rejects.toThrow('something else');
   });
 
   it('permission: request → once allow; deny carries the message', async () => {
@@ -630,6 +795,26 @@ describe('SessionManager under a subscription (design P4)', () => {
     expect(t.oneShots[0]!.env!.CLAUDE_CODE_OAUTH_TOKEN).toBe(TOKEN);
     expect('ANTHROPIC_API_KEY' in t.oneShots[0]!.env!).toBe(false);
     for (const l of t.lines) expect(l).not.toContain(TOKEN.slice(-8));
+  });
+
+  // provider-unification L3: the token of a subscription is in the environment of the process, so an error that names it is redacted
+  it('an error of the one-shot process that carries the token reaches the hub without it', async () => {
+    const mgr = new SessionManager({
+      send: () => undefined,
+      log: createLogger({ level: 'error', write: () => undefined }),
+      queryFn: (() => undefined) as never,
+      oneShotFn: (() => {
+        throw new Error(`spawn failed: CLAUDE_CODE_OAUTH_TOKEN=${TOKEN} and ${TOKEN} again`);
+      }) as OneShotFn,
+    });
+    for (const type of ['utility.generate', 'handoff.generate'] as const) {
+      const payload = type === 'utility.generate' ? { provider: 'claude', model: 'haiku', prompt: 'p', subscription: SUB } : { transcript: 't', model: 'haiku', subscription: SUB };
+      const err = (await mgr.handle(cmd(type, payload as never)).catch((e: unknown) => e)) as Error & { code?: string };
+      expect(err.code).toBe('generation_failed');
+      expect(err.message).toContain('spawn failed');
+      expect(err.message).not.toContain(TOKEN.slice(-8));
+      expect(err.message).not.toContain(TOKEN.slice(0, 20));
+    }
   });
 
   it('subscriptionEnv builds on the base given (the tests pass extraOptions.env)', () => {
@@ -1166,6 +1351,50 @@ describe('agent-hub tools of a session (session-peers D1, D7)', () => {
       expect(configured).toEqual([['global'], ['global', 'project-disabled']]);
     } finally {
       await gateway.stop();
+    }
+  });
+
+  // mcp-needs-auth-cache: a same-named entry of Claude Code's needs-auth cache would keep a registry server unconnected
+  it('drops the needs-auth cache entries of the registry servers the session gets, before the session starts', async () => {
+    const machineId = randomUUID();
+    const projectId = randomUUID();
+    const disabledId = randomUUID();
+    const server = (id: string, name: string) => ({
+      id,
+      name,
+      enabled: true,
+      transport: 'stdio' as const,
+      mode: 'machine-shared' as const,
+      command: 'node',
+      machineScope: { allMachines: true, machineIds: [] },
+      projectIds: [],
+      revision: 1,
+      secrets: [],
+    });
+    const snapshot = {
+      protocol: '1.13' as const,
+      revision: 1,
+      generatedAt: 1,
+      registryEnabled: true,
+      servers: [server(disabledId, 'project-disabled'), server(randomUUID(), 'global')],
+      projectOverrides: [{ projectId, serverId: disabledId, enabled: false as const }],
+    };
+    const cfg = mkdtempSync(path.join(tmpdir(), 'needs-auth-mgr-'));
+    const cache = path.join(cfg, 'mcp-needs-auth-cache.json');
+    writeFileSync(cache, JSON.stringify({ global: { timestamp: 1 }, 'project-disabled': { timestamp: 2 }, 'claude.ai Gmail': { timestamp: 3 } }));
+    const gateway = new McpGateway(createLogger({ level: 'error', write: () => undefined }));
+    await gateway.start();
+    gateway.setRegistry(snapshot);
+    try {
+      const t = setup({
+        extra: { peers, hubProtocol: () => '1.13', registry: () => snapshot, gateway, machineId: () => machineId, extraOptions: { env: { CLAUDE_CONFIG_DIR: cfg } } },
+      });
+      await t.mgr.handle(cmd('session.start', { sessionId: randomUUID(), cwd: CWD, projectId, permissionMode: 'default', model: 'haiku', prompt: '', promptUuid: randomUUID() }));
+      expect(Object.keys(t.queries[0]!.options.mcpServers ?? {})).toContain('global');
+      expect(JSON.parse(readFileSync(cache, 'utf8'))).toEqual({ 'project-disabled': { timestamp: 2 }, 'claude.ai Gmail': { timestamp: 3 } });
+    } finally {
+      await gateway.stop();
+      rmSync(cfg, { recursive: true, force: true });
     }
   });
 

@@ -40,6 +40,8 @@ export interface QwenMessage {
   usage?: QwenUsage;
   modelUsage?: Record<string, { contextWindow?: number; inputTokens?: number }>;
   error?: { message?: string; type?: string };
+  /** `system/init`: the state of every MCP server of the session at the start of the process (S3: nothing later). */
+  mcp_servers?: Array<{ name?: string; status?: string }>;
 }
 
 export type QwenPermissionResult = { behavior: 'allow'; updatedInput: Record<string, unknown> } | { behavior: 'deny'; message: string; interrupt?: boolean };
@@ -63,6 +65,8 @@ export interface QwenQueryOptions {
   permissionMode?: QwenPermissionMode;
   canUseTool?: QwenCanUseTool;
   mcpServers?: Record<string, unknown>;
+  /** CLI `--allowed-mcp-server-names`: only these servers of any source (settings.json of the user included) are loaded. An empty list means no limit. */
+  allowedMcpServerNames?: string[];
   abortController?: AbortController;
   resume?: string;
   sessionId?: string;

@@ -134,10 +134,10 @@ describe('failureText (agent-hub-mvp 5.2a)', () => {
   });
 
   it('a rejected token of the subscription; Codex says the ChatGPT sign-in', () => {
-    expect(failureText({ kind: 'auth', name: 'Work', codex: false }, ru)).toBe('Токен подписки Work отклонён');
-    expect(failureText({ kind: 'auth', name: 'Work', codex: false }, en)).toBe('Subscription Work: token rejected');
-    expect(failureText({ kind: 'auth', name: 'Team', codex: true }, ru)).toBe('Вход ChatGPT подписки Team отклонён');
-    expect(failureText({ kind: 'auth', name: 'Team', codex: true }, en)).toBe('Subscription Team: ChatGPT sign-in rejected');
+    expect(failureText({ kind: 'auth', name: 'Work', key: 'hub.push.bodySubAuthToken' }, ru)).toBe('Токен подписки Work отклонён');
+    expect(failureText({ kind: 'auth', name: 'Work', key: 'hub.push.bodySubAuthToken' }, en)).toBe('Subscription Work: token rejected');
+    expect(failureText({ kind: 'auth', name: 'Team', key: 'hub.push.bodySubAuthDevice' }, ru)).toBe('Вход ChatGPT подписки Team отклонён');
+    expect(failureText({ kind: 'auth', name: 'Team', key: 'hub.push.bodySubAuthDevice' }, en)).toBe('Subscription Team: ChatGPT sign-in rejected');
   });
 
   it('a long name is cut, the reason stays within the body', () => {

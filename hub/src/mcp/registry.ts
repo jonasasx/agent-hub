@@ -1286,14 +1286,14 @@ export class McpRegistryService {
     await this.syncUser(userId);
     return { ok: true };
   }
-  async remove(userId: string, id: string, revision: number) {
+  async remove(userId: string, id: string, revision: number, actor = 'api') {
     if (!Number.isSafeInteger(revision) || revision < 0) throw new HttpError(400, 'invalid_request', 'revision is required');
     const owned = await this.o.db.selectFrom('mcp_registry_servers').select('id').where('user_id', '=', userId).where('id', '=', id).executeTakeFirst();
     if (!owned) throw new HttpError(404, 'mcp_server_not_found', 'MCP server not found');
     const deleted = await this.o.db.deleteFrom('mcp_registry_servers').where('user_id', '=', userId).where('id', '=', id).where('revision', '=', String(revision)).returning('id').executeTakeFirst();
     if (!deleted) throw new HttpError(409, 'revision_conflict', 'Registry revision changed');
     await this.bump(userId);
-    await this.audit(userId, 'api', 'server.delete', id);
+    await this.audit(userId, actor, 'server.delete', id);
     await this.syncUser(userId);
     return { ok: true };
   }
@@ -2236,6 +2236,12 @@ export class McpRegistryService {
             })),
           },
         });
+      }
+      if (req.op === 'remove') {
+        const target = await this.o.db.selectFrom('mcp_registry_servers').select(['id', 'name']).where('user_id', '=', session.user_id).where('id', '=', req.payload.serverId).executeTakeFirst();
+        if (!target) throw new HttpError(404, 'mcp_server_not_found', 'MCP server not found');
+        await this.remove(session.user_id, target.id, req.payload.revision, req.sessionId);
+        return send({ requestId: req.requestId, ok: true, result: { removed: { id: target.id, name: target.name }, message: `Removed MCP server "${target.name}"` } });
       }
       const draft =
         'serverId' in req.payload

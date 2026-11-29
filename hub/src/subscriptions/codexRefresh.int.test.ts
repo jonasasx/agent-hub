@@ -11,7 +11,7 @@ const T10 = '2026-10-31T10:00:00Z';
 const T11 = '2026-10-31T11:00:00Z';
 const T12 = '2026-10-31T12:00:00Z';
 
-describe('SubscriptionService.refreshCodex', () => {
+describe('SubscriptionService.refreshFromAgent', () => {
   let t: TestDb;
   let svc: SubscriptionService;
   let userId: string;
@@ -29,16 +29,16 @@ describe('SubscriptionService.refreshCodex', () => {
   };
 
   it('takes a newer rotation; refuses an older or equal one, another account, a retired subscription', async () => {
-    const id = (await svc.createCodex(userId, 'Codex 1', auth(T11))).id;
-    await svc.refreshCodex(id, auth(T12, 'acc-1111', 2));
+    const id = (await svc.createFromLogin(userId, 'Codex 1', auth(T11))).id;
+    await svc.refreshFromAgent(id, auth(T12, 'acc-1111', 2));
     expect(JSON.parse(await stored(id)).n).toBe(2);
-    await svc.refreshCodex(id, auth(T10, 'acc-1111', 3)); // stale write-back of an old process
-    await svc.refreshCodex(id, auth(T12, 'acc-1111', 4)); // equal
-    await svc.refreshCodex(id, auth(T12 + '', 'acc-2222', 5).replace('2026-10-31T12:00:00Z', '2026-10-31T13:00:00Z')); // another ChatGPT account
-    await svc.refreshCodex(id, JSON.stringify({ tokens: { account_id: 'acc-1111' }, n: 6 })); // no last_refresh
+    await svc.refreshFromAgent(id, auth(T10, 'acc-1111', 3)); // stale write-back of an old process
+    await svc.refreshFromAgent(id, auth(T12, 'acc-1111', 4)); // equal
+    await svc.refreshFromAgent(id, auth(T12 + '', 'acc-2222', 5).replace('2026-10-31T12:00:00Z', '2026-10-31T13:00:00Z')); // another ChatGPT account
+    await svc.refreshFromAgent(id, JSON.stringify({ tokens: { account_id: 'acc-1111' }, n: 6 })); // no last_refresh
     expect(JSON.parse(await stored(id)).n).toBe(2);
     await svc.patch(userId, id, { retired: true });
-    await svc.refreshCodex(id, auth('2026-10-31T14:00:00Z', 'acc-1111', 7));
+    await svc.refreshFromAgent(id, auth('2026-10-31T14:00:00Z', 'acc-1111', 7));
     expect(JSON.parse(await stored(id)).n).toBe(2);
   });
 });

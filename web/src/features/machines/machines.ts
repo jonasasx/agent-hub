@@ -2,7 +2,7 @@
  * Machines of the user (change `multi-user`, spec runner-enrollment): the OS guessed from the browser, the OS family of
  * a runner, the commands shown in the enrollment window and on «Машины» and copying to the clipboard.
  */
-import type { EnrollStage, MachineOs, RunnerView } from '../../api/types';
+import type { EnrollStage, MachineOs } from '../../api/types';
 import { fmt } from '../../i18n';
 
 export const OS_LABEL: Record<MachineOs, string> = { linux: 'Linux', macos: 'macOS', windows: 'Windows' };
@@ -31,12 +31,10 @@ export function osFamily(os: string | null | undefined): MachineOs {
   return 'linux';
 }
 
-/** Requirement: Экран «Машины» — scenario «Нет входа в Claude». */
-export function claudeLoginCommand(os: string | null | undefined): string {
+/** Requirement: Экран «Машины» — scenario «Нет входа»: the command that signs the machine's account in (the provider with a `machine-login`). */
+export function machineLoginCommand(os: string | null | undefined): string {
   return osFamily(os) === 'windows' ? 'agent-hub login' : '~/.agent-hub/bin/agent-hub login';
 }
-
-export const needsClaudeLogin = (r: RunnerView | undefined) => !!r && (r.claudeLogin === 'missing' || r.claudeLogin === 'rejected');
 
 /** The order of the enrollment stages for the progress list. */
 export const STAGE_INDEX: Record<EnrollStage, number> = { waiting: 0, code_used: 1, connected: 2, claude_checked: 3, ready: 4 };

@@ -60,7 +60,7 @@ export async function reclassifySessions(db: Db, o: { dryRun: boolean; log?: (s:
     if (!Object.keys(changes).length) continue;
     changed++;
     if (source !== s.source || origin !== s.origin_source)
-      o.log?.(`${s.id} ${s.claude_session_id} ${s.runner_id}: ${s.origin_source ?? s.source} -> ${origin}${source !== origin ? ` (now ${source})` : ''}`);
+      o.log?.(`${s.id} ${s.provider_session_id} ${s.runner_id}: ${s.origin_source ?? s.source} -> ${origin}${source !== origin ? ` (now ${source})` : ''}`);
     if (!o.dryRun) await db.updateTable('sessions').set(changes).where('id', '=', s.id).execute();
   }
   return { scanned: sessions.length, changed, bySource };

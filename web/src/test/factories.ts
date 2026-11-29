@@ -1,14 +1,47 @@
 // Test data builders for component tests.
 import { vi } from 'vitest';
 import type { McpImportPreviewResponse } from '../api/mcpRegistryTypes';
-import type { RunnerView, SessionView } from '../api/types';
+import { MACHINE_LOGIN_PROVIDER, legacyCapabilities, type Provider, type ProviderCapabilities, type RunnerProviderView, type RunnerView, type SessionView } from '../api/types';
 import { useStore } from '../store';
 import { resetWindowMirror } from '../features/workspace/windowState';
 import { resetAttachments } from '../features/images/attachments';
 import { cancelSidebarRefresh } from '../features/workspace/actions';
 import { useLightbox } from '../features/images/ImagePreview';
 
-export const runner = (over: Partial<RunnerView> = {}): RunnerView => ({
+/** A record of a provider in `RunnerView.providerRegistry`: signed in, no models, the capabilities given (none by default). */
+export const providerRecord = (id: Provider, over: Partial<RunnerProviderView> = {}): RunnerProviderView => ({ id, version: '1.0.0', login: 'ok', capabilities: {}, ...over });
+
+/**
+ * The registry the hub builds for a runner of the legacy fields (`runnerProviders`, hub/src/runners/providerRegistry.ts): the
+ * machine-login provider from `claudeLogin`, the others from `providers`, capabilities by the agent's protocol version.
+ */
+function registryOf(r: RunnerView): RunnerProviderView[] {
+  const out: RunnerProviderView[] = [];
+  if (r.claudeLogin) out.push({ id: MACHINE_LOGIN_PROVIDER, version: r.claudeVersion, login: r.claudeLogin, capabilities: legacyCapabilities(MACHINE_LOGIN_PROVIDER, r.protocolVersion) });
+  for (const p of r.providers ?? [])
+    out.push({
+      id: p.id,
+      version: p.version,
+      login: p.login,
+      ...(p.account ? { account: p.account } : {}),
+      ...(p.models ? { models: p.models } : {}),
+      capabilities: legacyCapabilities(p.id, r.protocolVersion),
+    });
+  return out;
+}
+
+/** A runner whose registry carries explicit records (and the given capabilities per record). */
+export const withRegistry = (r: RunnerView, records: Array<RunnerProviderView | [Provider, ProviderCapabilities, Partial<RunnerProviderView>?]>): RunnerView => ({
+  ...r,
+  providerRegistry: records.map(x => (Array.isArray(x) ? providerRecord(x[0], { capabilities: x[1], ...(x[2] ?? {}) }) : x)),
+});
+
+export const runner = (over: Partial<RunnerView> = {}): RunnerView => {
+  const r = runnerBase(over);
+  return over.providerRegistry ? r : { ...r, providerRegistry: registryOf(r) };
+};
+
+const runnerBase = (over: Partial<RunnerView> = {}): RunnerView => ({
   id: 'x1',
   name: 'X1',
   kind: 'machine',
@@ -36,6 +69,7 @@ export const session = (over: Partial<SessionView> = {}): SessionView => {
   return {
     id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
     title: `Сессия ${n}`,
+    provider: 'claude',
     runnerId: 'x1',
     cwd: 'C:\\Users\\alice\\vault',
     status: 'waiting',
@@ -99,6 +133,24 @@ export function mockFetch(routes: Record<string, Route>) {
     }),
   );
   return calls;
+}
+
+/** A signed-in user of the given id (what the per-user browser storage keys on). */
+export function signInAs(id: string) {
+  useStore.setState({
+    auth: {
+      kind: 'signed_in',
+      me: {
+        user: { id, email: `${id}@example.com`, role: 'user', name: null, provider: 'google' },
+        vapidPublicKey: null,
+        voiceInput: false,
+        voiceTalk: false,
+        locale: null,
+        accountUrl: null,
+        singleProvider: null,
+      },
+    },
+  });
 }
 
 export function resetStore() {

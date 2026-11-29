@@ -1,7 +1,7 @@
 /**
  * «Настройки → Машины» (change `multi-user`).
  * Requirement (runner-enrollment): Экран «Машины» — name, OS, status («в сети» / «не в сети с …»), agent version with
- * «устарела», Claude login («есть» / «нет входа»), last activity; «Переименовать», «Добавить машину», «Переподключить»,
+ * «устарела», one row per provider of the machine (version, sign-in), last activity; «Переименовать», «Добавить машину», «Переподключить»,
  * «Отключить» with the uninstall command. Scenarios «Отключение машины», «Нет входа в Claude».
  * Requirement: macOS — the warning about the full disk access. Requirement: Самообновление агента — «обновление не удалось».
  * API: GET /api/runners, PATCH /api/runners/:id, POST /api/runners/:id/disable (D10).
@@ -13,16 +13,17 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 import { ApiError, api } from '../../api/client';
 import type { McpGatewayLimitsView, McpRegistryAgentStatus } from '../../api/mcpRegistryTypes';
-import type { RunnerDetail, RunnerView } from '../../api/types';
+import { PROVIDERS, PROVIDER_LABELS, type RunnerDetail, type RunnerView } from '../../api/types';
 import { t, useT } from '../../i18n';
 import { useStore } from '../../store';
 import { MCP_GATEWAY_LIMIT_BOUNDS, MCP_GATEWAY_LIMITS_CAPABILITY, MCP_IMPORT_V2_CAPABILITY, type McpGatewayLimitsUpdate } from '@agent-hub/shared';
 import { formatLastSeen } from '../machines/runnerInfo';
 import { CommandBox, MacDiskWarning } from '../machines/EnrollModal';
-import { claudeLoginCommand, needsClaudeLogin, osFamily } from '../machines/machines';
+import { machineLoginCommand, osFamily } from '../machines/machines';
 import { useUnsavedInput } from '../update/unsaved';
-import { ProviderStatusRow } from '../machines/ProviderLogin';
+import { ProviderRow, providersNeedingLogin } from '../machines/ProviderLogin';
 import { McpImportDialog } from '../mcp/McpImportDialog';
+import { hasActive } from '../subscriptions/model';
 
 type Load = { kind: 'loading' } | { kind: 'error' } | { kind: 'ok'; runners: RunnerView[]; agentVersion: string | null };
 
@@ -100,6 +101,8 @@ function MachineCard({
   onMcpImported: () => void;
 }) {
   const tr = useT();
+  // change machine-login-subscriptions: with an active subscription of the provider only sessions without one need the login
+  const subs = useStore(st => st.subs);
   const [renaming, setRenaming] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -167,25 +170,25 @@ function MachineCard({
             {r.update && r.update.status !== 'failed' && <span className="tag">{tr('settings.machines.updatingTo', { version: r.update.version })}</span>}
           </dd>
         </div>
-        <div>
-          <dt>Claude</dt>
-          <dd>{r.claudeLogin === 'ok' ? tr('settings.machines.claudeOk') : needsClaudeLogin(r) ? <span className="tag bad">{tr('settings.machines.claudeNo')}</span> : '—'}</dd>
-        </div>
-        {!off && r.providers?.some(p => p.id === 'codex') && <ProviderStatusRow r={r} provider="codex" />}
-        {!off && r.providers?.some(p => p.id === 'qwen') && <ProviderStatusRow r={r} provider="qwen" />}
+        {/* provider-unification 4.4: one row of one kind per provider of the machine's registry */}
+        {!off && r.state !== 'pending' && PROVIDERS.map(p => <ProviderRow key={p} r={r} provider={p} />)}
         <div>
           <dt>{tr('settings.machines.factActivity')}</dt>
           <dd>{formatLastSeen(r.lastSeenAt) ?? tr('machines.tip.neverConnected')}</dd>
         </div>
       </dl>
-      {!off && needsClaudeLogin(r) && (
-        <div className="banner warn inline-warn" role="status">
-          <div className="b-text">
-            <b>{tr('machines.enroll.noLoginTitle')}</b> {tr('settings.machines.noLoginBody')}
-            <CommandBox command={claudeLoginCommand(r.os)} label={tr('settings.machines.loginCmdLabel', { name: r.name })} />
-          </div>
-        </div>
-      )}
+      {!off &&
+        providersNeedingLogin(r).map(p => {
+          const subsActive = hasActive(subs, p.id);
+          return (
+            <div key={p.id} className="banner warn inline-warn" role="status">
+              <div className="b-text">
+                <b>{tr('machines.enroll.noLoginTitle', { provider: PROVIDER_LABELS[p.id] })}</b> {tr(subsActive ? 'settings.machines.noLoginBodySubs' : 'settings.machines.noLoginBody')}
+                <CommandBox command={machineLoginCommand(r.os)} label={tr('settings.machines.loginCmdLabel', { provider: PROVIDER_LABELS[p.id], name: r.name })} />
+              </div>
+            </div>
+          );
+        })}
       {!off && isMac && r.protectedDirsOk === false && <MacDiskWarning />}
       {!off && r.runsAsRoot === true && (
         <div className="banner warn inline-warn" role="status">

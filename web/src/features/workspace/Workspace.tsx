@@ -124,6 +124,11 @@ function Tab({ sid, paneId, index, active, keyed, dropCls }: { sid: string; pane
       {s && st && tabNeedsGlyph(s, idx) && <Glyph status={st} unread={s.unread} label={statusText(s, st)} />}
       {subGlyph && subSt && <SubStatusDot status={subSt} />}
       {file ? <FileIcon kind={nameKind(file.path)} /> : <span className="pdot" />}
+      {s?.provider && (
+        <span className="provider-badge" title={t('chat.head.providerBadge', { provider: PROVIDER_LABELS[s.provider] })}>
+          <ProviderIcon provider={s.provider} size={16} />
+        </span>
+      )}
       <span className="t-title">
         {title}
         {fileHint ? <span className="fx-tab-hint"> {fileHint}</span> : null}
@@ -395,8 +400,8 @@ function PhoneBar() {
         ) : s && !sub ? (
           <>
             <SessionTitle sessionId={s.id} title={s.title} />
-            {/* the phone has no chat head: a session of another vendor than the default Claude shows its mark here */}
-            {s.provider && s.provider !== 'claude' && (
+            {/* the phone has no chat head: the mark of the session's provider is shown here */}
+            {s.provider && (
               <span className="provider-badge" title={t('chat.head.providerBadge', { provider: PROVIDER_LABELS[s.provider] })}>
                 <ProviderIcon provider={s.provider} size={16} />
               </span>

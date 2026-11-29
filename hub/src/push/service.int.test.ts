@@ -48,7 +48,7 @@ describe('push service (integration)', () => {
   ): Promise<{ id: string; cid: string }> {
     const cid = randomUUID();
     const r = await q(
-      `INSERT INTO sessions (user_id, runner_id, claude_session_id, source, status, title, cwd, is_hub_managed, process_alive, spawned_by, subscription_id) VALUES ($1, $2, $3, $4, 'working', $5, '/home/a/code', $6, true, $7, $8) RETURNING id`,
+      `INSERT INTO sessions (user_id, runner_id, provider_session_id, source, status, title, cwd, is_hub_managed, process_alive, spawned_by, subscription_id) VALUES ($1, $2, $3, $4, 'working', $5, '/home/a/code', $6, true, $7, $8) RETURNING id`,
       [userId, over.runner ?? 'x1', cid, over.source ?? 'hub', over.title ?? 'Рефакторинг модуля', over.managed ?? true, over.spawnedBy ?? null, over.subscriptionId ?? null],
     );
     return { id: r.rows[0].id, cid };

@@ -82,5 +82,20 @@ export function mcpDraftTools(sessionId: string, machineId: string, client: Pick
         }
       },
     },
+    {
+      name: 'mcp_remove',
+      description:
+        'Delete an MCP server from the registry immediately, without confirmation in the hub. Pass serverId and its current revision from mcp_list; ' +
+        'a stale revision is rejected with revision_conflict. Secrets and OAuth tokens of the server are deleted with it. Drafts are not removed by this tool.',
+      shape: { serverId: z.guid(), revision: z.number().int().nonnegative() },
+      readOnly: false,
+      run: async args => {
+        try {
+          return ok(await client.request({ sessionId, op: 'remove', payload: { serverId: String(args.serverId), revision: Number(args.revision) } } as Parameters<McpDraftClient['request']>[0]));
+        } catch {
+          return fail('MCP draft service is unavailable; no server was removed.');
+        }
+      },
+    },
   ];
 }

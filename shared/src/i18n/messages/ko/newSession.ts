@@ -36,6 +36,9 @@ export default {
   'newSession.chips': '실행 설정',
   'newSession.chip.machine': '머신',
   'newSession.chip.noMachine': '온라인 머신 없음',
-  'newSession.provider.qwenDown': '모델 엔드포인트가 응답하지 않습니다. agent.env를 확인하세요',
-  'newSession.provider.qwenSub': '자체 모델 엔드포인트',
+  'newSession.provider.endpointDown': '모델 엔드포인트가 응답하지 않습니다. agent.env를 확인하세요',
+  'newSession.provider.endpointSub': '자체 모델 엔드포인트',
+  'newSession.provider.loginRequired': '머신에서 {provider}에 로그인되어 있지 않음 — 구독을 추가하세요',
+  'newSession.subs.endpoint': '{provider}: 로그인은 머신의 엔드포인트이며 선택할 구독이 없습니다',
+  'newSession.subs.none': '{provider}에는 구독이 없습니다',
 } satisfies Dict;

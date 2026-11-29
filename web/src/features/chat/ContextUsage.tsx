@@ -12,6 +12,8 @@ import { api } from '../../api/client';
 import { useMenu } from '../ui/a11y';
 import { compactContext } from '../workspace/actions';
 import { useT } from '../../i18n';
+import { useStore } from '../../store';
+import { contextLevel, providerCan } from '../providers/providers';
 
 const WARN = 80;
 const DANGER = 95;
@@ -49,9 +51,9 @@ function colorOf(c: ContextCategory): string {
   return COLORS[c.id] ?? 'var(--g-none)';
 }
 
-function Bar({ ctx }: { ctx: SessionContextView }) {
+function Bar({ ctx }: { ctx: Pick<SessionContextView, 'categories' | 'usedTokens' | 'windowTokens'> }) {
   const cats = ctx.categories ?? [];
-  // without categories (Codex) the bar is used and free space only
+  // without categories (a provider that reports the fill only) the bar is used and free space only
   const parts = cats.length
     ? [...cats.filter(c => c.kind === 'used'), ...cats.filter(c => c.kind === 'buffer'), ...cats.filter(c => c.kind === 'free')]
     : [
@@ -99,9 +101,15 @@ function Breakdown({ s, busy }: { s: SessionView; busy: boolean }) {
   const t = useT();
   const [ctx, setCtx] = useState<SessionContextView | null | undefined>(undefined);
   const [failed, setFailed] = useState(false);
+  // spec session-context-usage + provider-registry: what the panel shows follows the capability of the session's provider on its
+  // machine: categories of the window (`breakdown`), the fill and the model (`summary`), or only the fill the session carries
+  const runner = useStore(st => st.runners.find(r => r.id === s.runnerId));
+  const level = contextLevel(runner, s.provider);
+  const compact = providerCan(runner, s.provider, 'contextCompact');
   // a new snapshot (SessionView.context changed) while the panel is open is fetched again
   const at = `${s.context?.usedTokens}/${s.context?.windowTokens}`;
   useEffect(() => {
+    if (!level) return;
     let live = true;
     api
       .sessionContext(s.id)
@@ -116,10 +124,9 @@ function Breakdown({ s, busy }: { s: SessionView; busy: boolean }) {
     return () => {
       live = false;
     };
-  }, [s.id, at]);
-  const claude = (s.provider ?? 'claude') === 'claude';
+  }, [s.id, at, level]);
   const summary = s.context;
-  const cats = ctx?.categories ?? [];
+  const cats = level === 'breakdown' ? (ctx?.categories ?? []) : [];
   const inWindow = cats.filter(c => c.kind !== 'deferred');
   const deferred = cats.filter(c => c.kind === 'deferred');
   return (
@@ -134,13 +141,14 @@ function Breakdown({ s, busy }: { s: SessionView; busy: boolean }) {
           </span>
         )}
       </div>
-      {ctx === undefined && !failed && <div className="hint">{t('chat.context.loading')}</div>}
-      {failed && (
+      {level && ctx === undefined && !failed && <div className="hint">{t('chat.context.loading')}</div>}
+      {!level && summary && <Bar ctx={summary} />}
+      {level && failed && (
         <div className="hint" role="alert">
           {t('chat.context.failed')}
         </div>
       )}
-      {ctx && (
+      {level && ctx && (
         <>
           <Bar ctx={ctx} />
           {inWindow.length > 0 && <Rows rows={inWindow.map(c => ({ key: c.id, name: c.name, tokens: c.tokens, color: colorOf(c), kind: c.kind }))} />}
@@ -165,7 +173,7 @@ function Breakdown({ s, busy }: { s: SessionView; busy: boolean }) {
           </Fold>
         </>
       )}
-      {claude && (
+      {compact && (
         <button type="button" className="btn ctx-compact" disabled={busy} title={busy ? t('chat.context.compactBusy') : undefined} onClick={() => void compactContext(s.id)}>
           {t('chat.context.compact')}
         </button>

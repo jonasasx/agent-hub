@@ -21,9 +21,12 @@ import { t as tNow, useT } from '../../i18n';
 import { useDialog } from '../ui/a11y';
 import { openFork } from '../workspace/actions';
 import { draftError, startDraft, stopDraftPolling, useDrafts } from './drafts';
-import { SubscriptionField, useSubscriptionChoice } from '../subscriptions/SubscriptionField';
-import { ProviderField, providerUnavailable } from '../newSession/ProviderField';
-import type { Provider } from '../../api/types';
+import { askUtilityChoice, draftUtilityProblem, utilityProblem, type UtilityProblem } from '../utility/utility';
+import { UtilityProblemText } from '../utility/UtilityNote';
+import { SubscriptionField, sendsSubscription, useSubscriptionChoice } from '../subscriptions/SubscriptionField';
+import { ProviderField } from '../newSession/ProviderField';
+import { resolveProvider } from '../providers/providers';
+import { UTILITY_NOT_CONFIGURED, type Provider } from '../../api/types';
 import { loadSubscriptions } from '../subscriptions/actions';
 
 /** Why «Полная копия» is unavailable (spec session-fork «Форма форка»), or null. */
@@ -80,20 +83,41 @@ export function ForkModal({ sessionId, initialMode, onClose }: { sessionId: stri
   useDialog(dialog, onClose);
   const runner = runners.find(r => r.id === runnerId);
   // agent-providers: the agent of the new session; the source's one when the machine has it
-  const [provider, setProvider] = useState<Provider>(s?.provider ?? 'claude');
+  const subs = useStore(st => st.subs);
+  const [chosen, setProvider] = useState<Provider | null>(s?.provider ?? null);
+  const provider = resolveProvider(runner, chosen, p => sendsSubscription(subs, runner, p));
   const sub = useSubscriptionChoice(runner, provider);
-  useEffect(() => {
-    if (provider !== 'claude' && providerUnavailable(runner, provider)) setProvider('claude');
-  }, [runner, provider]);
+
+  // provider-unification 6.6: the utility model is the reason the draft did not start (409 of the request) or did not come (the failed draft)
+  const [startProblem, setStartProblem] = useState<UtilityProblem | null>(null);
+  const [startSeq, setStartSeq] = useState(0);
+  const problem = startProblem ?? draftUtilityProblem(draft);
+  const problemKey = problem ? `${problem.code}:${draftId ?? ''}:${startSeq}` : null;
 
   const requestDraft = () => {
     setDraftFail(null);
     setDraftId(null);
     setEdited(false);
-    startDraft(sessionId, undefined, undefined, provider === 'claude' ? sub.picked : undefined).then(setDraftId, (err: unknown) =>
-      setDraftFail(err instanceof ApiError && err.serverMessage ? err.serverMessage : t('sessions.fork.draft.startFailed')),
-    );
+    setStartProblem(null);
+    setStartSeq(n => n + 1);
+    startDraft(sessionId).then(setDraftId, (err: unknown) => {
+      const p = utilityProblem(err);
+      if (p) setStartProblem(p);
+      else setDraftFail(err instanceof ApiError && err.serverMessage ? err.serverMessage : t('sessions.fork.draft.startFailed'));
+    });
   };
+  // no utility model chosen yet: the user chooses at once and the draft is requested again; cancel leaves the reason with «Повторить»
+  useEffect(() => {
+    if (problem?.code !== UTILITY_NOT_CONFIGURED) return;
+    let alive = true;
+    void askUtilityChoice(problem.options).then(chosenNow => {
+      if (alive && chosenNow) requestDraft();
+    });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [problemKey]);
   useEffect(() => stopDraftPolling, []);
   // the prompt is asked for when «Handoff» is first shown
   useEffect(() => {
@@ -106,8 +130,8 @@ export function ForkModal({ sessionId, initialMode, onClose }: { sessionId: stri
   }, [draft?.status, draft?.text, edited]);
 
   if (!s) return null;
-  const pending = mode === 'handoff' && !draftFail && (!draft || draft.status === 'pending');
-  const failed = mode === 'handoff' ? (draftFail ?? (draft?.status === 'error' ? (draftError(draft) ?? t('sessions.fork.draft.failed')) : null)) : null;
+  const pending = mode === 'handoff' && !draftFail && !startProblem && (!draft || draft.status === 'pending');
+  const failed = mode === 'handoff' ? (draftFail ?? (problem ? 'utility' : draft?.status === 'error' ? (draftError(draft) ?? t('sessions.fork.draft.failed')) : null)) : null;
 
   const submit = async (e: { preventDefault(): void }) => {
     e.preventDefault();
@@ -129,7 +153,7 @@ export function ForkModal({ sessionId, initialMode, onClose }: { sessionId: stri
               prompt: prompt.trim(),
               runnerId,
               ...(draftId ? { draftId } : {}),
-              ...(provider !== 'claude' ? { provider } : {}),
+              provider,
               ...(sub.send ? { subscriptionId: sub.send } : {}),
             });
       useStore.getState().upsertSessions([created]);
@@ -202,7 +226,7 @@ export function ForkModal({ sessionId, initialMode, onClose }: { sessionId: stri
                   )}
                   {failed && (
                     <span className="field-error draft-err" role="alert">
-                      {failed}{' '}
+                      {problem ? <UtilityProblemText problem={problem} /> : failed}{' '}
                       <button type="button" className="btn" onClick={requestDraft}>
                         {t('sessions.fork.prompt.retry')}
                       </button>

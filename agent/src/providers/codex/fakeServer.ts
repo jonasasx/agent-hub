@@ -25,6 +25,7 @@ export class FakeAppServer {
     }),
     'turn/start': () => ({ turn: { id: 'turn-1', items: [], status: 'inProgress' } }),
     'turn/steer': () => ({ turnId: 'turn-1' }),
+    'thread/settings/update': () => ({}),
     'turn/interrupt': () => ({}),
     'account/read': () => ({ account: { type: 'chatgpt', email: 'ivan@example.com', planType: 'pro' }, requiresOpenaiAuth: true }),
     'account/login/start': () => ({ type: 'chatgptDeviceCode', loginId: 'login-1', verificationUrl: 'https://auth.openai.com/codex/device', userCode: 'ABCD-1234' }),

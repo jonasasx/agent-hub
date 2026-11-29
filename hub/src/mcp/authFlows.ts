@@ -12,7 +12,7 @@ export interface McpAuthFlow {
   userId: string;
   sessionId: string;
   runnerId: string;
-  claudeSessionId: string;
+  providerSessionId: string;
   server: string;
   authUrl: string;
   redirect: 'hub' | 'localhost';

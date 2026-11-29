@@ -1,0 +1,142 @@
+{
+ "qwen|default": "default",
+ "codex|default|linux": {
+  "approvalPolicy": "untrusted",
+  "sandbox": "workspace-write",
+  "sandboxPolicy": {
+   "type": "workspaceWrite",
+   "writableRoots": [
+    "/w"
+   ],
+   "networkAccess": true,
+   "excludeTmpdirEnvVar": false,
+   "excludeSlashTmp": false
+  }
+ },
+ "codex|default|win32": {
+  "approvalPolicy": "untrusted",
+  "sandbox": "workspace-write",
+  "sandboxPolicy": {
+   "type": "workspaceWrite",
+   "writableRoots": [
+    "/w"
+   ],
+   "networkAccess": true,
+   "excludeTmpdirEnvVar": true,
+   "excludeSlashTmp": true
+  }
+ },
+ "qwen|acceptEdits": "auto-edit",
+ "codex|acceptEdits|linux": {
+  "approvalPolicy": "on-request",
+  "sandbox": "workspace-write",
+  "sandboxPolicy": {
+   "type": "workspaceWrite",
+   "writableRoots": [
+    "/w"
+   ],
+   "networkAccess": true,
+   "excludeTmpdirEnvVar": false,
+   "excludeSlashTmp": false
+  }
+ },
+ "codex|acceptEdits|win32": {
+  "approvalPolicy": "on-request",
+  "sandbox": "workspace-write",
+  "sandboxPolicy": {
+   "type": "workspaceWrite",
+   "writableRoots": [
+    "/w"
+   ],
+   "networkAccess": true,
+   "excludeTmpdirEnvVar": true,
+   "excludeSlashTmp": true
+  }
+ },
+ "qwen|bypassPermissions": "yolo",
+ "codex|bypassPermissions|linux": {
+  "approvalPolicy": "never",
+  "sandbox": "danger-full-access",
+  "sandboxPolicy": {
+   "type": "dangerFullAccess"
+  }
+ },
+ "codex|bypassPermissions|win32": {
+  "approvalPolicy": "never",
+  "sandbox": "danger-full-access",
+  "sandboxPolicy": {
+   "type": "dangerFullAccess"
+  }
+ },
+ "qwen|plan": "plan",
+ "codex|plan|linux": {
+  "approvalPolicy": "on-request",
+  "sandbox": "read-only",
+  "sandboxPolicy": {
+   "type": "readOnly",
+   "networkAccess": true
+  }
+ },
+ "codex|plan|win32": {
+  "approvalPolicy": "on-request",
+  "sandbox": "read-only",
+  "sandboxPolicy": {
+   "type": "readOnly",
+   "networkAccess": true
+  }
+ },
+ "qwen|dontAsk": "default",
+ "codex|dontAsk|linux": {
+  "approvalPolicy": "untrusted",
+  "sandbox": "workspace-write",
+  "sandboxPolicy": {
+   "type": "workspaceWrite",
+   "writableRoots": [
+    "/w"
+   ],
+   "networkAccess": true,
+   "excludeTmpdirEnvVar": false,
+   "excludeSlashTmp": false
+  }
+ },
+ "codex|dontAsk|win32": {
+  "approvalPolicy": "untrusted",
+  "sandbox": "workspace-write",
+  "sandboxPolicy": {
+   "type": "workspaceWrite",
+   "writableRoots": [
+    "/w"
+   ],
+   "networkAccess": true,
+   "excludeTmpdirEnvVar": true,
+   "excludeSlashTmp": true
+  }
+ },
+ "qwen|auto": "default",
+ "codex|auto|linux": {
+  "approvalPolicy": "untrusted",
+  "sandbox": "workspace-write",
+  "sandboxPolicy": {
+   "type": "workspaceWrite",
+   "writableRoots": [
+    "/w"
+   ],
+   "networkAccess": true,
+   "excludeTmpdirEnvVar": false,
+   "excludeSlashTmp": false
+  }
+ },
+ "codex|auto|win32": {
+  "approvalPolicy": "untrusted",
+  "sandbox": "workspace-write",
+  "sandboxPolicy": {
+   "type": "workspaceWrite",
+   "writableRoots": [
+    "/w"
+   ],
+   "networkAccess": true,
+   "excludeTmpdirEnvVar": true,
+   "excludeSlashTmp": true
+  }
+ }
+}

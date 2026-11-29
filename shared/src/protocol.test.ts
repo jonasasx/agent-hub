@@ -14,7 +14,11 @@ import {
   mcpAuthStartResultSchema,
   mcpProbeResultSchema,
   limitsProbeResultSchema,
+  BACKGROUND_COMMAND_PROTOCOL,
   EFFORT_PROTOCOL,
+  legacyCapabilities,
+  providerHas,
+  PROVIDERS,
   PROTOCOL_VERSION,
   PROVIDER_LABELS,
   QWEN_PROTOCOL,
@@ -118,6 +122,7 @@ const validAgent: Array<[string, unknown, { re?: string }?]> = [
     { importId: SID, servers: [], secretsCaptured: 1, warnings: [], secretValues: [{ serverName: 'sample', location: 'env', key: 'API_KEY', value: 'one-time-test-secret' }] },
   ],
   ['mcp.draft.request', { requestId: UUID2, sessionId: SID, op: 'list', payload: {} }],
+  ['mcp.draft.request', { requestId: UUID2, sessionId: SID, op: 'remove', payload: { serverId: UUID2, revision: 3 } }],
   ['mcp.registry.session-update.ack', { sessionId: SID, revision: 2, activation: 'connected-live', applied: true }],
   ['peers.request', { op: 'send', sessionId: SID, to: SID, text: 'hi' }, { id: 'p1' }],
   ['provider.login.done', { provider: 'codex', loginId: 'l1', ok: false, error: 'expired' }],
@@ -141,6 +146,8 @@ const validHub: Array<[string, unknown, { id?: string }?]> = [
   ['session.set_mode', { sessionId: SID, mode: 'plan' }, { id: 'c5' }],
   ['session.set_model', { sessionId: SID, model: 'haiku' }, { id: 'c6' }],
   ['session.set_effort', { sessionId: SID, effort: 'high' }, { id: 'c6e' }],
+  ['session.background', { sessionId: SID, toolUseId: 'toolu_1' }, { id: 'c6f' }],
+  ['session.background', { sessionId: SID }, { id: 'c6g' }],
   ['session.stop', { sessionId: SID, reason: 'sleep' }, { id: 'c7' }],
   ['permission.response', { requestId: UUID2, behavior: 'allow', scope: 'session' }],
   ['session.fork', { sourceSessionId: SID, cwd: '/x' }, { id: 'c8' }],
@@ -151,6 +158,7 @@ const validHub: Array<[string, unknown, { id?: string }?]> = [
   ['fs.read', { path: '/home/a/x.md', root: '/home/a' }, { id: 'c10d' }],
   ['fs.read_chunk', { path: '/home/a/x.mp4', root: '/home/a', offset: 0, length: 4194304 }, { id: 'c10e' }],
   ['handoff.generate', { transcript: 't', model: 'sonnet', systemPrompt: 's' }, { id: 'c11' }],
+  ['utility.generate', { provider: 'codex', model: 'gpt-5', prompt: 'p' }, { id: 'c11u' }],
   ['agent.update', { version: '0.2.0', sha256: SHA, url: '/agent/agent-0.2.0.tgz' }],
   ['limits.probe', { subscription: { id: '3a7c1e2d-5b4f-4a6e-9c8d-7e6f5a4b3c2d', token: 'sk-ant-oat01-' + 'Ab9_-'.repeat(16) }, model: 'haiku' }, { id: 'c14' }],
   ['mcp.status.get', { sessionId: SID }, { id: 'c15' }],
@@ -234,7 +242,7 @@ describe('protocol version', () => {
     expect(parseHubMessage(JSON.stringify(envelope('fs.read_chunk', { ...chunk, offset: -1 }, { id: 'c4' }))).ok).toBe(false);
   });
   it('is 1.15 with close codes 4401/4409/4426; subscriptions need 1.4, agent.update 1.5, limits 1.6, MCP 1.7, MCP sign-out 1.8, Codex subscriptions 1.11', () => {
-    expect(PROTOCOL_VERSION).toBe('1.22');
+    expect(PROTOCOL_VERSION).toBe('1.24');
     expect(isCompatibleProtocol('1.11')).toBe(true); // project launch adds only optional HTTP fields; agent commands remain 1.12-compatible
     expect(MCP_PROTOCOL).toBe('1.7');
     expect(MCP_AUTH_CONTROLS_PROTOCOL).toBe('1.8');
@@ -417,10 +425,34 @@ describe('1.4: subscriptions', () => {
     if (withSub.ok) expect((withSub.message.payload as { subscription?: unknown }).subscription).toEqual(sub);
   });
 
+  it('utility.generate (provider-unification D4) carries the provider, the model, the text and an optional subscription of that provider', () => {
+    const base = { provider: 'codex', model: 'gpt-5', prompt: 'p' };
+    expect(hub('utility.generate', base).ok).toBe(true);
+    const withSub = hub('utility.generate', { ...base, subscription: { ...sub, provider: 'claude' } });
+    expect(withSub.ok).toBe(true);
+    if (withSub.ok) expect((withSub.message.payload as { subscription?: unknown }).subscription).toMatchObject({ id: SUB_ID });
+    // the provider is one of the registry, the model and the text are given
+    expect(hub('utility.generate', { ...base, provider: 'gemini' }).ok).toBe(false);
+    expect(hub('utility.generate', { ...base, model: '' }).ok).toBe(false);
+    expect(hub('utility.generate', { provider: 'qwen', model: 'm' }).ok).toBe(false);
+    // the version of the protocol does not change with the command: the capability utilityTurn announces it
+    expect(PROTOCOL_VERSION).toBe('1.24');
+  });
+
   it('accepts an optional project id on session start and resume', () => {
     expect(hub('session.start', { ...start, projectId: SID }).ok).toBe(true);
     expect(hub('session.resume', { ...resume, projectId: SID }).ok).toBe(true);
     expect(hub('session.start', { ...start, projectId: 'not-a-guid' }).ok).toBe(false);
+  });
+
+  it('provider-unification 7.3: an optional list of switched-off MCP servers on session start and resume (names 1..200 characters, at most 200)', () => {
+    expect(hub('session.start', { ...start, mcpDisabled: ['git', 'fs'] }).ok).toBe(true);
+    expect(hub('session.resume', { ...resume, mcpDisabled: ['git'] }).ok).toBe(true);
+    expect(hub('session.resume', { ...resume }).ok).toBe(true);
+    expect(hub('session.resume', { ...resume, mcpDisabled: [''] }).ok).toBe(false);
+    expect(hub('session.start', { ...start, mcpDisabled: ['x'.repeat(201)] }).ok).toBe(false);
+    expect(hub('session.start', { ...start, mcpDisabled: Array.from({ length: 201 }, (_, i) => `s${i}`) }).ok).toBe(false);
+    expect(hub('session.start', { ...start, mcpDisabled: 'git' }).ok).toBe(false);
   });
 
   it('1.15: an optional project catalogue on session start and resume, at most 200 entries', () => {
@@ -844,5 +876,23 @@ describe('providers (agent-providers, protocol 1.10)', () => {
     expect(EFFORT_PROTOCOL).toBe('1.22');
     expect(protocolAtLeast('1.21', EFFORT_PROTOCOL)).toBe(false);
     expect(protocolAtLeast('1.22', EFFORT_PROTOCOL)).toBe(true);
+  });
+
+  // background-foreground-command D1, D2: session.background exists from 1.23; the ability is the provider's
+  it('takes session.background with an optional toolUseId, from 1.24', () => {
+    expect(parseHubMessage(JSON.stringify(envelope('session.background', { sessionId: SID }, { id: 'b1' }))).ok).toBe(true);
+    expect(parseHubMessage(JSON.stringify(envelope('session.background', { sessionId: SID, toolUseId: 'toolu_1' }, { id: 'b2' }))).ok).toBe(true);
+    expect(parseHubMessage(JSON.stringify(envelope('session.background', { sessionId: SID, toolUseId: '' }, { id: 'b3' }))).ok).toBe(false);
+    expect(parseHubMessage(JSON.stringify(envelope('session.background', { toolUseId: 'toolu_1' }, { id: 'b4' }))).ok).toBe(false);
+    expect(BACKGROUND_COMMAND_PROTOCOL).toBe('1.24');
+    expect(protocolAtLeast('1.23', BACKGROUND_COMMAND_PROTOCOL)).toBe(false);
+    expect(protocolAtLeast('1.24', BACKGROUND_COMMAND_PROTOCOL)).toBe(true);
+  });
+  it('only Claude has the capability backgroundCommand; an agent below 1.24 has it for no provider', () => {
+    expect(PROVIDERS.filter(p => providerHas(p, 'backgroundCommand'))).toEqual(['claude']);
+    for (const p of PROVIDERS) {
+      expect(legacyCapabilities(p, '1.23').backgroundCommand).toBeUndefined();
+      expect(legacyCapabilities(p, '1.24').backgroundCommand).toBe(p === 'claude' ? true : undefined);
+    }
   });
 });

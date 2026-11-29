@@ -3,8 +3,11 @@ import type { Dict } from '../../index.js';
 export default {
   'newSession.provider.label': 'Агент',
   'newSession.provider.missing': 'нет на машине — обновите агента',
-  'newSession.provider.qwenDown': 'эндпоинт модели не отвечает — проверьте agent.env',
-  'newSession.provider.qwenSub': 'свой эндпоинт модели',
+  'newSession.provider.endpointDown': 'эндпоинт модели не отвечает — проверьте agent.env',
+  'newSession.provider.endpointSub': 'свой эндпоинт модели',
+  'newSession.provider.loginRequired': 'нет входа в {provider} на машине — добавьте подписку',
+  'newSession.subs.endpoint': '{provider}: вход — эндпоинт машины, подписку выбирать не нужно',
+  'newSession.subs.none': 'У {provider} нет подписок',
   'newSession.title': 'Новая сессия',
   'newSession.firstMessage': 'Первое сообщение',
   'newSession.project': 'Проект',

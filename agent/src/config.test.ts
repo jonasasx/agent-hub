@@ -55,7 +55,7 @@ describe('logger', () => {
 describe('hello payload', () => {
   it('describes this machine with protocol and versions', () => {
     const h = buildHello({ vaultRoot: 'C:\\vault' });
-    expect(h.protocol).toBe('1.22');
+    expect(h.protocol).toBe('1.24');
     expect(h.capabilities).toContain('fs.list-dirs');
     expect(h.agentVersion).toMatch(/^\d+\.\d+\.\d+$/);
     expect(h.sdkVersion).toBe('0.3.310');
@@ -80,5 +80,23 @@ describe('hello payload', () => {
     const c = loadAgentConfig({ ...base, QWEN_OPENAI_BASE_URL: 'http://127.0.0.1:8080/v1/', QWEN_OPENAI_API_KEY: 'k', QWEN_MODEL: 'qwen3.8-flash-next' });
     expect(c.qwen).toEqual({ baseUrl: 'http://127.0.0.1:8080/v1', apiKey: 'k', model: 'qwen3.8-flash-next' });
     expect(qwenFromEnv({ QWEN_OPENAI_BASE_URL: ' http://h/v1 ', QWEN_OPENAI_API_KEY: ' k ' })).toEqual({ baseUrl: 'http://h/v1', apiKey: 'k', model: null });
+  });
+
+  // provider-unification L2: the address ends up in logs and errors of the endpoint; the key has its own variable
+  it('refuses a Qwen address with a user name or a password, without repeating it', () => {
+    for (const address of ['http://user:pass@host/v1', 'https://tok@host/v1', 'http://:secret-pw@host/v1']) {
+      const err = (() => {
+        try {
+          qwenFromEnv({ QWEN_OPENAI_BASE_URL: address, QWEN_OPENAI_API_KEY: 'k' });
+          return null;
+        } catch (e) {
+          return e as Error;
+        }
+      })();
+      expect(err?.message).toMatch(/QWEN_OPENAI_BASE_URL/);
+      expect(err?.message).not.toMatch(/user:pass|secret-pw|tok@/);
+    }
+    // a port, a path and a query-less address stay valid
+    expect(qwenFromEnv({ QWEN_OPENAI_BASE_URL: 'http://host:8080/v1', QWEN_OPENAI_API_KEY: 'k' })?.baseUrl).toBe('http://host:8080/v1');
   });
 });

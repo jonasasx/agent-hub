@@ -7,11 +7,10 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '../../log.js';
 import { PEERS_SERVER_NAME } from '@agent-hub/shared';
-import { ProviderRouter } from '../router.js';
-import type { SessionProvider } from '../types.js';
 import { FakeAppServer } from './fakeServer.js';
 import { CodexHomes } from './homes.js';
-import { mirrorPath } from './mirror.js';
+import { mirrorPath } from '../common/mirror.js';
+import { CODEX_MIRROR_DIR } from './mirror.js';
 import { CodexProvider, failureOf, policyOf } from './provider.js';
 
 interface Sent {
@@ -46,6 +45,8 @@ function setup(
     online?: () => boolean;
     homes?: unknown;
     loginTtlMs?: number;
+    /** The vendor's side of every session process, before the first request. */
+    onSession?: (s: FakeAppServer) => void;
   } = {},
 ) {
   if (!changedClaudeConfigDir) {
@@ -82,6 +83,7 @@ function setup(
     transport: () => {
       const s = new FakeAppServer();
       servers.push(s);
+      o.onSession?.(s);
       return s.transport();
     },
     serviceTransport: () => service.transport(),
@@ -92,7 +94,7 @@ function setup(
   providers.push(p);
   const tick = () => new Promise(r => setTimeout(r, 30));
   const lines = (sid: string) =>
-    readFileSync(mirrorPath(projectsDir, sid), 'utf8')
+    readFileSync(mirrorPath(projectsDir, sid, CODEX_MIRROR_DIR), 'utf8')
       .trim()
       .split('\n')
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- loose transcript lines in assertions
@@ -558,6 +560,13 @@ describe('CodexProvider', () => {
     expect(server.calls('turn/start').at(-1)).toMatchObject({ model: 'gpt-other', approvalPolicy: 'on-request', sandboxPolicy: { type: 'readOnly' } });
   });
 
+  // background-foreground-command D2: Codex 0.166 has no background terminals, the hub never sends the command
+  it('session.background is not supported', async () => {
+    const t = setup();
+    const { sessionId } = await started(t, 'default', 'x');
+    await expect(t.p.handle(cmd('session.background', { sessionId }))).rejects.toMatchObject({ code: 'not_implemented' });
+  });
+
   it('plan: the turn runs in the plan collaboration mode (the question tool), leaving plan sets default once', async () => {
     const t = setup();
     const { sessionId, server } = await started(t, 'default', 'x');
@@ -748,41 +757,130 @@ describe('CodexProvider', () => {
   });
 });
 
-describe('ProviderRouter (design D1)', () => {
-  const fake = (id: 'claude' | 'codex', live: string[] = [], requests: string[] = []) => {
-    const got: string[] = [];
-    const p: SessionProvider = {
-      id,
-      handle: async m => (got.push(m.type), id),
-      has: s => live.includes(s),
-      ownsRequest: r => requests.includes(r),
-      liveSessions: () => live.map(sessionId => ({ sessionId, state: 'waiting' as const })),
-      stopAll: async () => undefined,
-    };
-    return { p, got };
+// session-effort / provider-unification 9.1: the levels of the models, the level at the start, its change on a live session
+describe('CodexProvider effort', () => {
+  const finishTurn = async (t: ReturnType<typeof setup>, server: FakeAppServer) => {
+    server.notify('turn/completed', { threadId: 'thread-1', turn: { id: 'turn-1', status: 'completed', error: null, durationMs: 5 } });
+    await t.tick();
   };
-  it('routes by payload provider, by live session and by request; machine commands to Claude', async () => {
-    const claude = fake('claude', ['c1']);
-    const codex = fake('codex', ['x1'], ['r1']);
-    const r = new ProviderRouter(claude.p, [codex.p]);
-    expect(await r.handle(cmd('session.start', { provider: 'codex' }))).toBe('codex');
-    expect(await r.handle(cmd('session.start', {}))).toBe('claude');
-    expect(await r.handle(cmd('session.send', { sessionId: 'x1' }))).toBe('codex');
-    expect(await r.handle(cmd('session.send', { sessionId: 'c1' }))).toBe('claude');
-    expect(await r.handle(cmd('permission.response', { requestId: 'r1' }))).toBe('codex');
-    expect(await r.handle(cmd('permission.response', { requestId: 'r2' }))).toBe('claude');
-    expect(await r.handle(cmd('fs.stat', { path: '/' }))).toBe('claude');
-    expect(await r.handle(cmd('provider.login.start', { provider: 'codex' }))).toBe('codex');
-    expect(r.liveSessions().map(s => s.sessionId)).toEqual(['c1', 'x1']);
+  const startWith = async (t: ReturnType<typeof setup>, effort?: string) => {
+    const sessionId = randomUUID();
+    await t.p.handle(
+      cmd('session.start', { sessionId, cwd: t.cwd, permissionMode: 'bypassPermissions', model: 'gpt-test', prompt: '', promptUuid: randomUUID(), provider: 'codex', ...(effort ? { effort } : {}) }),
+    );
+    return { sessionId, server: t.servers.at(-1)! };
+  };
+  const say = (t: ReturnType<typeof setup>, sessionId: string, text: string) => t.p.handle(cmd('session.send', { sessionId, text, promptUuid: randomUUID() }));
+
+  it('reports the effort levels of model/list as they are, the ones the protocol lists; a model with an empty list has none, one without a list is not known', async () => {
+    const t = setup();
+    t.service.handlers['model/list'] = () => ({
+      data: [
+        {
+          model: 'gpt-a',
+          displayName: 'A',
+          hidden: false,
+          defaultReasoningEffort: 'medium',
+          supportedReasoningEfforts: [
+            { reasoningEffort: 'low', description: '' },
+            { reasoningEffort: 'medium', description: '' },
+            { reasoningEffort: 'ultra', description: '' },
+            { reasoningEffort: 'turbo', description: '' },
+          ],
+        },
+        { model: 'gpt-b', displayName: 'B', hidden: false, supportedReasoningEfforts: [] },
+        { model: 'gpt-c', displayName: 'C', hidden: false },
+      ],
+      nextCursor: null,
+    });
+    await t.p.handle(cmd('provider.logout', { provider: 'codex' }));
+    expect(t.p.status().models).toEqual([
+      { value: 'gpt-a', displayName: 'A', efforts: ['low', 'medium', 'ultra'] },
+      { value: 'gpt-b', displayName: 'B', efforts: [] },
+      { value: 'gpt-c', displayName: 'C' },
+    ]);
   });
-  it('a provider the machine does not have: provider_unavailable', async () => {
-    const r = new ProviderRouter(fake('claude').p);
-    await expect(r.handle(cmd('session.start', { provider: 'codex' }))).rejects.toMatchObject({ code: 'provider_unavailable' });
+
+  it('the level of the start goes with every turn/start; without one the field is not sent', async () => {
+    const t = setup();
+    const { sessionId, server } = await startWith(t, 'high');
+    await say(t, sessionId, 'one');
+    expect(server.calls('turn/start')[0]).toMatchObject({ effort: 'high' });
+    await finishTurn(t, server);
+    await say(t, sessionId, 'two');
+    expect(server.calls('turn/start')[1]).toMatchObject({ effort: 'high' });
+    expect(server.calls('thread/start')[0]).not.toHaveProperty('effort');
+    const t2 = setup();
+    const plain = await startWith(t2);
+    await say(t2, plain.sessionId, 'one');
+    expect(plain.server.calls('turn/start')[0]).not.toHaveProperty('effort');
   });
-  it('R3: credentials.sync on a machine without Codex is a no-op', async () => {
-    const claude = fake('claude');
-    const r = new ProviderRouter(claude.p);
-    expect(await r.handle(cmd('provider.credentials.sync', { provider: 'codex', keep: [] }))).toEqual({ removed: 0, deferred: 0 });
-    expect(claude.got).toEqual([]);
+
+  it('session.set_effort: thread/settings/update with the thread and the level, no turn; the next turn/start carries it; null goes back to the default', async () => {
+    const t = setup();
+    const { sessionId, server } = await startWith(t, 'high');
+    await t.p.handle(cmd('session.set_effort', { sessionId, effort: 'low' }));
+    expect(server.calls('thread/settings/update')).toEqual([{ threadId: 'thread-1', effort: 'low' }]);
+    expect(server.calls('turn/start')).toEqual([]);
+    await say(t, sessionId, 'one');
+    expect(server.calls('turn/start')[0]).toMatchObject({ effort: 'low' });
+    await finishTurn(t, server);
+    // no default known for the model: null clears the override on the thread and the turns stop carrying a level
+    await t.p.handle(cmd('session.set_effort', { sessionId, effort: null }));
+    expect(server.calls('thread/settings/update').at(-1)).toEqual({ threadId: 'thread-1', effort: null });
+    await say(t, sessionId, 'two');
+    expect(server.calls('turn/start')[1]).not.toHaveProperty('effort');
+  });
+
+  // provider-unification M7: a session of which no model is known has no default to go back to — null would leave the override on the thread
+  describe('null for a session without a known model', () => {
+    // thread/start answers without a model
+    const noModel = (s: FakeAppServer) => void (s.handlers['thread/start'] = () => ({ thread: { id: 'thread-1' } }));
+    const startNoModel = async (t: ReturnType<typeof setup>, effort?: string) => {
+      const sessionId = randomUUID();
+      await t.p.handle(cmd('session.start', { sessionId, cwd: t.cwd, permissionMode: 'bypassPermissions', prompt: '', promptUuid: randomUUID(), provider: 'codex', ...(effort ? { effort } : {}) }));
+      return { sessionId, server: t.servers.at(-1)! };
+    };
+
+    it('with a level chosen earlier: an error, nothing is sent, the level stays', async () => {
+      const t = setup({ onSession: noModel });
+      const { sessionId, server } = await startNoModel(t, 'high');
+      await expect(t.p.handle(cmd('session.set_effort', { sessionId, effort: null }))).rejects.toMatchObject({ code: 'effort_default_unknown' });
+      expect(server.calls('thread/settings/update')).toEqual([]);
+      await say(t, sessionId, 'one');
+      expect(server.calls('turn/start')[0]).toMatchObject({ effort: 'high' });
+    });
+
+    it('with none chosen there is nothing to reset: ok, nothing sent', async () => {
+      const t = setup({ onSession: noModel });
+      const { sessionId, server } = await startNoModel(t);
+      await t.p.handle(cmd('session.set_effort', { sessionId, effort: null }));
+      expect(server.calls('thread/settings/update')).toEqual([]);
+    });
+  });
+
+  it('null with a known default of the model sends that default (Codex holds an earlier override)', async () => {
+    const t = setup();
+    t.service.handlers['model/list'] = () => ({
+      data: [
+        {
+          model: 'gpt-test',
+          displayName: 'GPT Test',
+          hidden: false,
+          defaultReasoningEffort: 'medium',
+          supportedReasoningEfforts: [
+            { reasoningEffort: 'medium', description: '' },
+            { reasoningEffort: 'high', description: '' },
+          ],
+        },
+      ],
+      nextCursor: null,
+    });
+    await t.p.handle(cmd('provider.logout', { provider: 'codex' }));
+    const { sessionId, server } = await startWith(t, 'high');
+    await t.p.handle(cmd('session.set_effort', { sessionId, effort: null }));
+    expect(server.calls('thread/settings/update').at(-1)).toEqual({ threadId: 'thread-1', effort: 'medium' });
+    await say(t, sessionId, 'one');
+    expect(server.calls('turn/start')[0]).not.toHaveProperty('effort');
   });
 });
