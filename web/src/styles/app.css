@@ -35,15 +35,17 @@ body.side-resizing iframe { pointer-events: none; }
 .srow { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; border-radius: 7px; padding: 6px 8px; text-align: left; font-size: 13px; color: var(--fg); min-height: 32px; }
 .srow:hover { background: var(--raised); }
 .srow.active { background: var(--accent-soft); }
-.srow.active .provider-mark { color: var(--fg); }
 .srow .st { width: 16px; display: grid; place-items: center; flex: none; }
 .srow .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .srow.dim .title { color: var(--muted); }
 .rc-tag { font-family: var(--f-mono); font-size: 10.5px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; white-space: nowrap; }
-/* provider-parity: the marks of all providers are one colour, that of the text around — no brand colour for any of them */
-.provider-mark { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 16px; color: var(--muted); }
-.provider-icon { display: inline-block; flex: none; vertical-align: middle; color: currentColor; }
-.provider-badge { display: inline-flex; align-items: center; margin-left: 8px; vertical-align: -3px; color: var(--fg); }
+/* provider-parity: every provider has its own colour, the same in every list, tab and header (not tied to the state of the row or tab) */
+.provider-mark { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 16px; }
+.provider-icon { display: inline-block; flex: none; vertical-align: middle; }
+.provider-icon.claude { color: #d97757; }
+.provider-icon.codex { color: #10a37f; }
+.provider-icon.qwen { color: #615ced; }
+.provider-badge { display: inline-flex; align-items: center; margin-left: 8px; vertical-align: -3px; }
 .srow .meta { min-width: 5ch; text-align: right; }
 .srow .rn { min-width: 5.5ch; }
 .project-chip { display: inline-block; flex: none; white-space: nowrap; margin: 0 0 0 8px; padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted); font-size: 11px; vertical-align: 2px; }
@@ -134,8 +136,7 @@ body.side-resizing iframe { pointer-events: none; }
 .tab.hub-child.active { border-color: var(--line-strong); }
 .tab.hub-child .t-title::before { content: "↳ "; color: var(--info); font-weight: 700; }
 .tab .pdot { width: 7px; height: 7px; border-radius: 2px; background: var(--gc); flex: none; }
-.tab .provider-badge { margin-left: 0; vertical-align: baseline; flex: none; color: var(--muted); } /* --muted: 4.98:1 (light), 5.86:1 (dark) on the strip */
-.tab.active .provider-badge, .tab:hover .provider-badge { color: var(--fg); }
+.tab .provider-badge { margin-left: 0; vertical-align: baseline; flex: none; }
 /* room before the close button: the title ends with an ellipsis instead of a cut letter; the tab stays 170 px (spec tab-strip) */
 .tab .t-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; padding-right: 4px; }
 /* «×» is absolutely positioned (right: 4px, 20 px) over the end of the tab: the title of the active or hovered tab stops before it */

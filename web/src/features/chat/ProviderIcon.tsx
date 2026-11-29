@@ -1,8 +1,8 @@
 import type { CSSProperties } from 'react';
 import { PROVIDER_LABELS, type Provider } from '../../api/types';
 
-// provider-parity: the vendors' marks (Anthropic Claude spark, OpenAI blossom — Codex) from @lobehub/icons, 24×24, one colour: the
-// colour of the text around (currentColor), no brand colour for any provider. The glyph fills ~85% of the box for every provider.
+// provider-parity: the vendors' marks (Anthropic Claude spark, OpenAI blossom — Codex) from @lobehub/icons, 24×24, filled with currentColor; each
+// provider has its own colour in app.css (.provider-icon.<provider>), the same everywhere. The glyph fills ~85% of the box for every provider.
 const SCALE: Record<Provider, number> = { claude: 0.85, codex: 0.85, qwen: 1 };
 const MARKS: Record<Provider, string> = {
   claude:
