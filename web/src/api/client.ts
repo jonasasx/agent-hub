@@ -322,6 +322,7 @@ export const api = {
   mcpRegistry: () => request<McpRegistryResponse>('/api/mcp/registry'),
   mcpRegistryCreate: (body: McpRegistryCreateRequest) => request<McpRegistryDraftView>('/api/mcp/registry/drafts', json('POST', body)),
   mcpRegistryDraft: (id: string) => request<McpRegistryDraftView>(`/api/mcp/registry/drafts/${enc(id)}`),
+  mcpRegistryDiscardDraft: (id: string) => request<{ ok: true }>(`/api/mcp/registry/drafts/${enc(id)}`, { method: 'DELETE' }),
   mcpRegistryUpdate: (id: string, body: McpDraftUpdateRequest) => request<McpRegistryDraftView>(`/api/mcp/registry/drafts/${enc(id)}`, json('PATCH', body)),
   mcpRegistryValidate: (id: string, body: McpDraftValidateRequest) => request<McpRegistryDraftView>(`/api/mcp/registry/drafts/${enc(id)}/validate`, json('POST', body)),
   mcpRegistryConnect: (id: string, body: McpDraftConnectRequest) => request<McpRegistryPersistedDraftResponse>(`/api/mcp/registry/drafts/${enc(id)}/connect`, json('POST', body)),

@@ -16,6 +16,7 @@ import {
   type McpSessionView,
   type McpSnapshot,
 } from '@agent-hub/shared';
+import { sql } from 'kysely';
 import type { Db } from '../db/db.js';
 
 /** `failed` + `needs-auth`: the mark in the head and the sidebar; `disabled` is not a problem. */
@@ -214,6 +215,77 @@ export function toMachineMcpView(
   };
 }
 
+const LIVE_SESSION = sql`EXISTS (SELECT 1 FROM sessions s WHERE s.id = mcp_gateway_statuses.session_id AND s.process_alive AND s.status IN ('working', 'waiting', 'permission'))`;
+const TRANSIENT_OF_DEAD_SESSION = sql`(mcp_gateway_statuses.session_id IS NOT NULL AND mcp_gateway_statuses.status IN ('failed', 'starting') AND NOT ${LIVE_SESSION})`;
+
+/**
+ * mcp-status-actualization D1: `failed`/`starting` of a session that does not run is history, not state: it is neither shown nor counted.
+ * Machine rows (no session), `ready`, `stopped` and `needs-secret` pass.
+ */
+export const GATEWAY_ROW_VISIBLE = sql<boolean>`NOT ${TRANSIENT_OF_DEAD_SESSION}`;
+
+/** D2a: the session fell asleep or closed — its rows go. */
+export async function deleteSessionGatewayStatuses(db: Db, userId: string, sessionId: string): Promise<void> {
+  await db
+    .deleteFrom('mcp_gateway_statuses')
+    .where('session_id', '=', sessionId)
+    .where('server_id', 'in', db.selectFrom('mcp_registry_servers').select('id').where('user_id', '=', userId))
+    .execute();
+}
+
+/** D2b: the server was saved with a new revision — what the machines observed before the edit describes the old process. */
+export async function deleteServerGatewayStatuses(db: Db, userId: string, serverId: string, editedAt: Date): Promise<void> {
+  await db
+    .deleteFrom('mcp_gateway_statuses')
+    .where('server_id', '=', serverId)
+    .where('observed_at', '<=', editedAt)
+    .where('server_id', 'in', db.selectFrom('mcp_registry_servers').select('id').where('user_id', '=', userId))
+    .execute();
+}
+
+/**
+ * D3: the agent lists the rows it holds as current; the machine's other rows observed no later than the hello are the leftovers
+ * of processes that are gone. An agent that does not send the list (`rows` undefined) leaves the table as it was.
+ */
+export async function reconcileGatewayStatuses(
+  db: Db,
+  userId: string,
+  machineId: string,
+  rows: ReadonlyArray<{ serverId: string; sessionId?: string | undefined }> | undefined,
+  observedBefore: Date,
+): Promise<number> {
+  if (!rows) return 0;
+  const keys = new Set(rows.map(r => `${r.serverId}|${r.sessionId ?? ''}`));
+  const stored = await db
+    .selectFrom('mcp_gateway_statuses')
+    .select(['id', 'server_id', 'session_id'])
+    .where('machine_id', '=', machineId)
+    .where('observed_at', '<=', observedBefore)
+    .where('server_id', 'in', db.selectFrom('mcp_registry_servers').select('id').where('user_id', '=', userId))
+    .execute();
+  const gone = stored.filter(r => !keys.has(`${r.server_id}|${r.session_id ?? ''}`)).map(r => r.id);
+  if (gone.length) {
+    await db
+      .deleteFrom('mcp_gateway_statuses')
+      .where('id', 'in', gone)
+      .where('server_id', 'in', db.selectFrom('mcp_registry_servers').select('id').where('user_id', '=', userId))
+      .execute();
+  }
+  return gone.length;
+}
+
+/** D4: the hourly insurance — a transient row of a dead session older than a day, any row older than 30 days. */
+export async function expireGatewayStatuses(db: Db, now: Date = new Date()): Promise<number> {
+  const day = new Date(now.getTime() - 24 * 3_600_000);
+  const month = new Date(now.getTime() - 30 * 24 * 3_600_000);
+  const deleted = await db
+    .deleteFrom('mcp_gateway_statuses')
+    .where(eb => eb.or([eb('observed_at', '<', month), eb.and([eb('observed_at', '<', day), sql<boolean>`${TRANSIENT_OF_DEAD_SESSION}`])]))
+    .returning('id')
+    .execute();
+  return deleted.length;
+}
+
 /**
  * Причина ошибки сервера реестра в панели сессии: the freshest gateway status per registry server name on the session's
  * machine (the machine-wide process or this session's), kept only when it is `failed`/`needs-secret` — a newer `ready`
@@ -234,6 +306,7 @@ export async function gatewayIssues(db: Db, s: { id: string; user_id: string; ru
     ])
     .where('mcp_registry_servers.user_id', '=', s.user_id)
     .where('mcp_gateway_statuses.machine_id', '=', s.runner_id)
+    .where(GATEWAY_ROW_VISIBLE)
     .orderBy('mcp_gateway_statuses.observed_at', 'desc')
     .execute();
   // mcp-gateway-session-limits: a row of this session wins over the machine row — another session's process start must not hide its refusal.
@@ -252,6 +325,24 @@ export async function gatewayIssues(db: Db, s: { id: string; user_id: string; ru
       issue.busySessionIds = rows.filter(row => row.server_id === r.server_id && row.status === 'ready' && row.session_id && row.session_id !== s.id).map(row => row.session_id!);
     }
     issues.set(r.name, issue);
+  }
+  // mcp-claude-upstream-login: a server without a gateway row of its own (the gateway reports an upstream 401 once per change and the
+  // rows are cleaned) falls back to the machine's OAuth status. Only `refresh-error` (the agent reports a refresh the authorisation server refused) is
+  // an upstream 401; `expired` and `needs-login` also come from an abandoned or never started sign-in, with no 401 behind them.
+  const oauth = await db
+    .selectFrom('mcp_oauth_statuses')
+    .innerJoin('mcp_registry_servers', 'mcp_registry_servers.id', 'mcp_oauth_statuses.server_id')
+    .select(['mcp_registry_servers.name', 'mcp_oauth_statuses.server_id', 'mcp_oauth_statuses.error', 'mcp_oauth_statuses.updated_at'])
+    .where('mcp_registry_servers.user_id', '=', s.user_id)
+    .where('mcp_oauth_statuses.user_id', '=', s.user_id)
+    .where('mcp_oauth_statuses.machine_id', '=', s.runner_id)
+    .where('mcp_oauth_statuses.state', '=', 'refresh-error')
+    .execute();
+  // A `ready` row does not hide it: the gateway writes `ready` when it starts the server's process and the first request then gets the 401,
+  // so the machine row flaps between `ready` and `failed` while the token stays unusable.
+  for (const r of oauth) {
+    if (issues.has(r.name)) continue;
+    issues.set(r.name, { serverId: r.server_id, status: 'failed', error: r.error, reason: { kind: 'upstream', httpStatus: 401 }, observedAt: r.updated_at.toISOString() });
   }
   return issues;
 }

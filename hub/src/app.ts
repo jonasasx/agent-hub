@@ -47,6 +47,7 @@ import { CodexHomesSync } from './subscriptions/codexHomes.js';
 import { McpService } from './mcp/service.js';
 import { registerMcpApi } from './http/mcp.js';
 import { McpRegistryService, registerMcpRegistryApi } from './mcp/registry.js';
+import { expireGatewayStatuses } from './mcp/repo.js';
 import { PeersService, type PeersServiceOptions } from './peers/service.js';
 import { registerPeersApi } from './http/peers.js';
 import { registerPushRoutes } from './http/push.js';
@@ -603,6 +604,8 @@ export async function buildHub(deps: HubDeps): Promise<Hub> {
       void expireSecurityEvents(db).catch((err: unknown) => app.log.warn({ err }, 'security log cleanup failed'));
       // machines added but never installed (pending, code unused) for 24 h
       void deleteStalePendingRunners(db).catch((err: unknown) => app.log.warn({ err }, 'pending runner cleanup failed'));
+      // mcp-status-actualization D4: gateway rows of sessions that do not run and rows nobody refreshed
+      void expireGatewayStatuses(db).catch((err: unknown) => app.log.warn({ err }, 'mcp gateway status cleanup failed'));
       // a new agent build in the volume is picked up without a restart
       void agentBuild.refresh().catch(() => undefined);
     },

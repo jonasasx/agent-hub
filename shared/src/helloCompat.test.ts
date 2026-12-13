@@ -43,8 +43,8 @@ const oldHello = helloPayload.omit({ providerRegistry: true });
 const oldStatus = agentStatusPayload.omit({ providerRegistry: true });
 
 describe('hello and agent.status compatibility, 1.22 and 1.23', () => {
-  it('is 1.24 (the provider registry stays from 1.23)', () => {
-    expect(PROTOCOL_VERSION).toBe('1.24');
+  it('is 1.25 (the provider registry stays from 1.23)', () => {
+    expect(PROTOCOL_VERSION).toBe('1.25');
     expect(PROVIDER_REGISTRY_PROTOCOL).toBe('1.23');
   });
 
@@ -182,5 +182,30 @@ describe('a sloppy field of the registry costs the field or the entry, never the
       expect(r.data.providerRegistry).toHaveLength(1);
       expect(r.data.providerRegistry![0]!.models).toBeUndefined();
     }
+  });
+});
+
+describe('hello gatewayRows compatibility, 1.24 and 1.25 (mcp-status-actualization D3)', () => {
+  const rows = [{ serverId: 'a1' }, { serverId: 'a1', sessionId: 'b2' }];
+  const hello125 = { ...hello123, protocol: '1.25', gatewayRows: rows };
+
+  it('reads the hello of 1.25 with the schema of 1.24 (an old hub drops the list)', () => {
+    const r = helloPayload.omit({ gatewayRows: true }).safeParse(hello125);
+    expect(r.success).toBe(true);
+    if (r.success) expect(r.data).not.toHaveProperty('gatewayRows');
+  });
+
+  it('reads the hello of 1.24 with the schema of 1.25: no list', () => {
+    const r = helloPayload.safeParse(hello123);
+    expect(r.success).toBe(true);
+    if (r.success) expect(r.data.gatewayRows).toBeUndefined();
+  });
+
+  it('keeps the list, and drops a malformed one without failing the hello', () => {
+    const ok = helloPayload.safeParse(hello125);
+    expect(ok.success && ok.data.gatewayRows).toEqual(rows);
+    const bad = helloPayload.safeParse({ ...hello125, gatewayRows: [{ serverId: '' }] });
+    expect(bad.success).toBe(true);
+    if (bad.success) expect(bad.data.gatewayRows).toBeUndefined();
   });
 });

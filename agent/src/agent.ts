@@ -31,6 +31,7 @@ import { qwenPackageVersion, type QwenSdk } from './providers/qwen/sdk.js';
 import type { QwenConfig } from './config.js';
 import { RegistryCache, type RegistrySnapshot } from './mcp/registryCache.js';
 import { McpGateway } from './mcp/gateway.js';
+import { GatewayRows } from './mcp/gatewayRows.js';
 import { McpDraftClient } from './mcp/draftClient.js';
 import { McpImportPreviewer } from './mcp/importPreview.js';
 import { McpOAuthManager } from './mcp/oauth.js';
@@ -157,7 +158,12 @@ export function createAgent(o: AgentOptions): Agent {
   const registryQueue = new McpRegistryQueue();
   const registryCacheWriter = new RegistryCacheWriter(registryCache, log);
   let registry: RegistrySnapshot | null = null;
-  const gateway = new McpGateway(log, payload => (runnerId ? client.send('mcp.gateway.status', { ...(payload as Record<string, unknown>), machineId: runnerId }) : false));
+  // mcp-status-actualization D3: the rows sent to the hub, listed in the next hello
+  const gatewayRows = new GatewayRows();
+  const gateway = new McpGateway(log, payload => {
+    gatewayRows.note(payload);
+    return runnerId ? client.send('mcp.gateway.status', { ...(payload as Record<string, unknown>), machineId: runnerId }) : false;
+  });
   const mcpOAuth = new McpOAuthManager(
     () => registry,
     gateway,
@@ -286,10 +292,13 @@ export function createAgent(o: AgentOptions): Agent {
     hello: () => {
       const extra = providers.statuses();
       const registry = providers.registry(status.claude);
+      const hello = buildHello({ vaultRoot: o.vaultRoot, status });
+      const rows = gatewayRows.list();
       return {
-        ...buildHello({ vaultRoot: o.vaultRoot, status }),
+        ...hello,
         liveSessions: providers.liveSessions(),
         files: [],
+        ...(rows ? { gatewayRows: rows } : {}),
         ...(extra.length ? { providers: extra } : {}),
         ...(registry.length ? { providerRegistry: registry } : {}),
       };

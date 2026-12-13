@@ -126,6 +126,7 @@ describe('fs/list and fs/file (integration)', () => {
     expect(r.headers['content-disposition']).toBe('inline');
     expect(r.headers['x-file-kind']).toBe('text');
     expect(r.headers['x-file-size']).toBe(String(SECRET_TEXT.length));
+    expect(r.headers['x-file-mtime']).toBe('1');
   });
 
   /** The agent answers cmd.ok {binary: true} and sends the bytes in the next frame. */

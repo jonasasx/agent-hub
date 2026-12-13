@@ -58,6 +58,7 @@ import type { Database, Db } from '../db/db.js';
 import type { HubBus } from '../bus.js';
 import { CommandError, type AgentConnection, type AgentGateway } from '../runners/agentGateway.js';
 import { HttpError } from '../sessions/service.js';
+import { GATEWAY_ROW_VISIBLE, deleteServerGatewayStatuses, reconcileGatewayStatuses } from './repo.js';
 import { decryptToken, encryptToken, tokenKey } from '../subscriptions/crypto.js';
 
 const MIN = '1.13';
@@ -282,6 +283,10 @@ export class McpRegistryService {
   ) {
     o.bus.on('agent.hello', (runnerId, userId, hello) => {
       this.capabilities.set(runnerId, new Set(hello.capabilities ?? []));
+      // mcp-status-actualization D3: rows of the machine the agent no longer holds
+      void reconcileGatewayStatuses(this.o.db, userId, runnerId, hello.gatewayRows, new Date(hello.clockMs ?? Date.now()))
+        .then(removed => removed && this.o.log.info({ runnerId, removed }, 'MCP gateway statuses reconciled'))
+        .catch((error: unknown) => this.o.log.warn({ runnerId, errorClass: error instanceof Error ? error.name : 'unknown' }, 'MCP gateway status reconcile failed'));
       if (protocolAtLeast(hello.protocol, MIN)) {
         void this.syncRunner(runnerId, userId)
           .catch((error: unknown) => this.o.log.warn({ runnerId, errorClass: error instanceof Error ? error.name : 'unknown' }, 'MCP registry sync failed'))
@@ -1019,6 +1024,7 @@ export class McpRegistryService {
         ])
         .where('mcp_registry_servers.user_id', '=', userId)
         .where('runners.user_id', '=', userId)
+        .where(GATEWAY_ROW_VISIBLE)
         .orderBy('mcp_registry_servers.name')
         .orderBy('runners.name')
         .orderBy('mcp_gateway_statuses.observed_at', 'desc')
@@ -1157,10 +1163,11 @@ export class McpRegistryService {
     const scope = (server.config.machineScope ?? { allMachines: true, machineIds: [] }) as { allMachines: boolean; machineIds: string[] };
     const outside = !scope.allMachines && !scope.machineIds.includes(machineId);
     const machineScope = request.enabled === true && outside ? { ...scope, machineIds: [...scope.machineIds, machineId] } : scope;
+    const editedAt = new Date();
     await this.o.db.transaction().execute(async trx => {
       const updated = await trx
         .updateTable('mcp_registry_servers')
-        .set({ config: JSON.stringify({ ...server.config, machineScope, revision: revision + 1 }), revision: revision + 1, updated_at: new Date() })
+        .set({ config: JSON.stringify({ ...server.config, machineScope, revision: revision + 1 }), revision: revision + 1, updated_at: editedAt })
         .where('user_id', '=', userId)
         .where('id', '=', serverId)
         .where('revision', '=', String(revision))
@@ -1181,6 +1188,7 @@ export class McpRegistryService {
         .onConflict(conflict => conflict.columns(['server_id', 'runner_id']).doUpdateSet({ enabled, config: config ? JSON.stringify(config) : null, updated_at: new Date() }))
         .execute();
     });
+    await deleteServerGatewayStatuses(this.o.db, userId, serverId, editedAt);
     await this.bump(userId);
     await this.audit(userId, 'api', 'machine.override', serverId, undefined, { machineId, enabled: request.enabled ?? null, resetConfig: request.resetConfig === true });
     await this.syncUser(userId);
@@ -1206,6 +1214,7 @@ export class McpRegistryService {
     if (merged.oauthClientId === null) delete merged.oauthClientId;
     const resolved = await this.resolveConfigSecretBindings(userId, merged, secretWrites, new Map(), { serverId: id }, owned.config);
     const patch = parse(mcpServerConfigSchema, resolved.config) as Cfg & { name: string; enabled: boolean; secrets: Array<{ secretId: string; name: string; state: string }> };
+    const editedAt = new Date();
     const updated = await this.o.db
       .updateTable('mcp_registry_servers')
       .set({
@@ -1217,7 +1226,7 @@ export class McpRegistryService {
           secrets: patch.secrets.map(s => ({ secretId: s.secretId, name: s.name, state: s.state })),
         }),
         revision: revision + 1,
-        updated_at: new Date(),
+        updated_at: editedAt,
       })
       .where('user_id', '=', userId)
       .where('id', '=', id)
@@ -1227,6 +1236,7 @@ export class McpRegistryService {
     if (!updated) throw new HttpError(409, 'revision_conflict', 'Registry revision changed');
     await this.persistSecretWrites(userId, { serverId: id }, resolved.writes);
     await this.resetOAuthOnIdentityChange(userId, id, owned.config, patch);
+    await deleteServerGatewayStatuses(this.o.db, userId, id, editedAt);
     await this.bump(userId);
     await this.audit(userId, 'api', 'server.update', id);
     await this.syncUser(userId);
@@ -1296,6 +1306,19 @@ export class McpRegistryService {
     await this.audit(userId, actor, 'server.delete', id);
     await this.syncUser(userId);
     return { ok: true };
+  }
+  /** mcp-draft-discard D1: a draft that is not a connected server goes with its secrets (mcp_secrets.draft_id cascades). */
+  async discardDraft(userId: string, id: string, actor = 'api') {
+    const deleted = await this.o.db
+      .deleteFrom('mcp_registry_drafts')
+      .where('user_id', '=', userId)
+      .where('id', '=', id)
+      .where('state', 'not in', ['connected', 'saved-unchecked'])
+      .returning(['id', 'name'])
+      .executeTakeFirst();
+    if (!deleted) throw new HttpError(404, 'mcp_draft_not_found', 'MCP draft not found');
+    await this.audit(userId, actor, 'draft.discard', null, id);
+    return { ok: true, id: deleted.id, name: deleted.name };
   }
   async draft(userId: string, body: unknown, actor = 'api') {
     const prepared = prepareDraftUrlSecrets(body);
@@ -1608,6 +1631,7 @@ export class McpRegistryService {
     parse(mcpServerConfigSchema, config);
     const refs = [...new Set(((config.secrets ?? []) as Array<{ secretId?: string }>).map(secret => secret.secretId).filter((id): id is string => !!id))];
     const before = await this.o.db.selectFrom('mcp_registry_servers').select('config').where('user_id', '=', userId).where('id', '=', serverId).executeTakeFirst();
+    const editedAt = new Date();
     try {
       await this.o.db.transaction().execute(async trx => {
         const updated = await trx
@@ -1617,7 +1641,7 @@ export class McpRegistryService {
             enabled: config.enabled !== false,
             config: JSON.stringify(config),
             revision: baseRevision + 1,
-            updated_at: new Date(),
+            updated_at: editedAt,
           })
           .where('user_id', '=', userId)
           .where('id', '=', serverId)
@@ -1646,6 +1670,7 @@ export class McpRegistryService {
       throw error;
     }
     if (before) await this.resetOAuthOnIdentityChange(userId, serverId, before.config, config);
+    await deleteServerGatewayStatuses(this.o.db, userId, serverId, editedAt);
     if (needsAuth) {
       // Like a new OAuth server: every machine in scope waits for sign-in, the server stays out of snapshots until then.
       const scope = config.machineScope as { allMachines?: boolean; machineIds?: string[] } | undefined;
@@ -1972,6 +1997,9 @@ export class McpRegistryService {
       if ((error as { code?: string }).code === '23505') throw new HttpError(409, 'name_taken', 'An MCP server with this name already exists');
       throw error;
     }
+    const importedAt = new Date();
+    const createdIds = new Set(created.map(server => server.id));
+    for (const item of applied) if (!createdIds.has(item.serverId)) await deleteServerGatewayStatuses(this.o.db, userId, item.serverId, importedAt);
     if (applied.length) await this.bump(userId);
     await this.audit(userId, actor, 'import.commit', null, undefined, { machineId, servers: applied.map(item => ({ name: item.name, decision: item.decision })) });
     for (const server of created) {
@@ -2203,6 +2231,8 @@ export class McpRegistryService {
           draft: { ...currentDraft, server: safe(currentDraft.server) },
           validation,
           confirmationUrl: `/s/${encodeURIComponent(req.sessionId)}?mcp=1`,
+          // mcp-confirm-link: a link the feed makes clickable (session:<id>?panel=mcp opens the session with its MCP panel)
+          confirmationLink: `[Open MCP panel](session:${req.sessionId}?panel=mcp)`,
         };
       };
       if (req.op === 'add') {
@@ -2238,6 +2268,10 @@ export class McpRegistryService {
         });
       }
       if (req.op === 'remove') {
+        if ('draftId' in req.payload) {
+          const discarded = await this.discardDraft(session.user_id, req.payload.draftId, req.sessionId);
+          return send({ requestId: req.requestId, ok: true, result: { removed: { id: discarded.id, name: discarded.name }, message: `Removed MCP draft "${discarded.name}"` } });
+        }
         const target = await this.o.db.selectFrom('mcp_registry_servers').select(['id', 'name']).where('user_id', '=', session.user_id).where('id', '=', req.payload.serverId).executeTakeFirst();
         if (!target) throw new HttpError(404, 'mcp_server_not_found', 'MCP server not found');
         await this.remove(session.user_id, target.id, req.payload.revision, req.sessionId);
@@ -2724,6 +2758,7 @@ export function registerMcpRegistryApi(app: FastifyInstance, service: McpRegistr
     return reply.code(201).send(created);
   });
   app.get('/api/mcp/registry/drafts/:id', async req => service.getDraft(req.user!.id, (req.params as { id: string }).id));
+  app.delete('/api/mcp/registry/drafts/:id', async req => service.discardDraft(req.user!.id, (req.params as { id: string }).id));
   app.patch('/api/mcp/registry/drafts/:id', async req => service.updateDraft(req.user!.id, (req.params as { id: string }).id, req.body));
   app.post('/api/mcp/registry/drafts/:id/validate', async req => {
     const b = req.body as { machineId: string; revision: number };

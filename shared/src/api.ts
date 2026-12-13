@@ -1817,8 +1817,11 @@ export interface FsUnsupportedResponse {
   size: number;
   mime: string;
 }
-/** Headers of 200 of fs/file besides Content-Type: X-File-Kind is an FsFileKind, X-File-Size the size in bytes. */
-export const FS_FILE_HEADERS = { kind: 'x-file-kind', size: 'x-file-size' } as const;
+/**
+ * Headers of 200 of fs/file besides Content-Type: X-File-Kind is an FsFileKind, X-File-Size the size in bytes, X-File-Mtime the
+ * modification time (ms) of the file as the agent read it: the starting point of the live refresh (change file-live-refresh).
+ */
+export const FS_FILE_HEADERS = { kind: 'x-file-kind', size: 'x-file-size', mtime: 'x-file-mtime' } as const;
 
 /** Query of fs/download (file-download D4): `probe=1` answers FsDownloadProbe instead of the file. */
 export const fsDownloadQuerySchema = fsFileQuerySchema.extend({ probe: z.enum(['1']).optional() });
@@ -1826,6 +1829,12 @@ export type FsDownloadQuery = z.infer<typeof fsDownloadQuerySchema>;
 /** 200 of fs/download?probe=1: the file can be downloaded; `name` is the base name of its realpath. */
 export interface FsDownloadProbe {
   name: string;
+  size: number;
+  mtimeMs: number;
+}
+
+/** 200 of fs/stat (change file-live-refresh): the size and the modification time of a file, nothing else; needs `fs.download`. */
+export interface FsStatResponse {
   size: number;
   mtimeMs: number;
 }

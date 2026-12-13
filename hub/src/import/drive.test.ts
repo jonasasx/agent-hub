@@ -42,7 +42,7 @@ describe('import:drive (Postgres)', () => {
     store,
     agents: { get: () => undefined } as unknown as AgentGateway,
     ui: { sendToSubscribers: () => undefined } as unknown as UiGateway,
-    log: { warn: () => undefined, info: () => undefined, error: () => undefined } as unknown as FastifyBaseLogger,
+    log: { warn: () => undefined, info: () => undefined, debug: () => undefined, error: () => undefined } as unknown as FastifyBaseLogger,
     hooks: { upsert: async () => undefined, userLines: async () => undefined },
   });
   const drive = new FakeDrive();

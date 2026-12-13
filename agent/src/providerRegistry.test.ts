@@ -150,6 +150,8 @@ describe('hello of the agent', () => {
       // the fields of hubs below 1.23
       expect(hello.claude).toEqual(claudeStatus);
       expect(hello.providers?.map(p => p.id)).toEqual(['codex', 'qwen']);
+      // mcp-status-actualization D3: a fresh agent holds no gateway rows and says so, the hub drops what it kept for the machine
+      expect(hello.gatewayRows).toEqual([]);
     } finally {
       await agent.stop(100);
     }

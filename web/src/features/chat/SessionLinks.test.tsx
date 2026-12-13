@@ -59,6 +59,22 @@ describe('links to sessions in the feed', () => {
     await vi.waitFor(() => expect(tabs()).toContain(TARGET));
   });
 
+  it('mcp-confirm-link: [text](session:<uuid>?panel=mcp) opens the session and its MCP panel; the label is the written text', async () => {
+    hub(session({ id: TARGET, title: 'Причина падения', runnerId: 'hp' }));
+    show(session(), `Подтвердите: [Open MCP panel](session:${TARGET}?panel=mcp)`);
+    const link = await screen.findByRole('link', { name: 'Open MCP panel' });
+    await userEvent.click(link);
+    await vi.waitFor(() => expect(tabs()).toContain(TARGET));
+    expect(useStore.getState().mcpPanel).toBe(TARGET);
+  });
+
+  it('mcp-confirm-link: a panel link to an unknown session stays text', async () => {
+    hub(session({ id: TARGET, runnerId: 'hp' }));
+    show(session(), `[Open MCP panel](session:${UNKNOWN}?panel=mcp)`);
+    await vi.waitFor(() => expect(screen.getByText('Open MCP panel')).toBeInTheDocument());
+    expect(screen.queryByRole('link', { name: 'Open MCP panel' })).toBeNull();
+  });
+
   it('the label follows a rename of the session in the store', async () => {
     hub(session({ id: TARGET, title: 'Причина падения', runnerId: 'hp' }));
     show(session(), `См. ${TARGET}`);

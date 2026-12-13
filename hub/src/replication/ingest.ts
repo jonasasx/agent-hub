@@ -67,6 +67,8 @@ export const EXTERNAL_WRITE_MARGIN_MS = 120_000;
 
 /** One-time restore links (D3): lifetime and how many may be held in memory at once. */
 export const RESTORE_TTL_MS = 10 * 60_000;
+/** A repl.chunk handled longer than this is logged as a warning (change `replication-backpressure`). */
+export const SLOW_CHUNK_MS = 2000;
 export const RESTORE_LINKS = 20;
 
 type FileRow = Selectable<TranscriptFilesTable>;
@@ -319,10 +321,25 @@ export class Replication {
    * machine, read-only (`unknown_runner`); its source is still computed by D5.
    */
   async onChunk(runnerId: string, p: PayloadOf<AgentMessage, 'repl.chunk'>, o: { driveImport?: boolean; readOnly?: 'unknown_runner' } = {}): Promise<void> {
+    const startedAt = Date.now();
+    const fields = () => ({ runnerId, relPath: p.relPath, lines: p.lines.length, bytes: p.endByte - p.fromByte, ms: Date.now() - startedAt });
+    try {
+      await this.applyChunk(runnerId, p, o);
+    } catch (err) {
+      // The agent only sees a missing repl.ack and sends the chunk again: the reason has to be here.
+      this.o.log.warn({ ...fields(), err }, 'repl.chunk failed');
+      throw err;
+    }
+    const done = fields();
+    if (done.ms >= SLOW_CHUNK_MS) this.o.log.warn(done, 'slow repl.chunk');
+    else this.o.log.debug(done, 'repl.chunk applied');
+  }
+
+  private async applyChunk(runnerId: string, p: PayloadOf<AgentMessage, 'repl.chunk'>, o: { driveImport?: boolean; readOnly?: 'unknown_runner' }): Promise<void> {
     const conn = this.o.agents.get(runnerId);
     const ack = (generation: number, ackedLine: number, ackedByte: number) => conn?.send('repl.ack', { relPath: p.relPath, generation, ackedLine, ackedByte });
     const runner = await getRunner(this.o.db, runnerId);
-    if (!runner) return;
+    if (!runner) return void this.o.log.warn({ runnerId, relPath: p.relPath, reason: 'unknown_runner' }, 'repl.chunk not acked');
     const key = relKey(runner, p.relPath);
     let before = await this.o.db.selectFrom('transcript_files').selectAll().where('runner_id', '=', runnerId).where('rel_key', '=', key).executeTakeFirst();
     // A new main transcript key: decided under a lock of (runner, session) shared by the live path and import:drive
@@ -568,7 +585,11 @@ export class Replication {
       .where('generation', '=', applied.file.generation)
       .where('acked_line', '=', String(acked))
       .executeTakeFirst();
-    if (Number(moved.numUpdatedRows) !== 1) return;
+    if (Number(moved.numUpdatedRows) !== 1) {
+      // A parallel copy of the chunk moved the cursor first: this one is not acked, the agent learns the cursor from the other ack.
+      this.o.log.warn({ runnerId, relPath: p.relPath, reason: 'cursor_moved' }, 'repl.chunk not acked');
+      return;
+    }
     ack(applied.file.generation, line, p.endByte);
   }
 

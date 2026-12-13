@@ -186,6 +186,7 @@ export function McpPage() {
       await api.mcpRegistryDelete(serverId, revision);
       if (selectedId === serverId) select(null);
     });
+  const discardDraft = (next: McpRegistryDraftView) => quiet(() => api.mcpRegistryDiscardDraft(next.draftId));
   const machineOverride = (serverId: string, machineId: string, body: McpRegistryMachineOverrideRequest) => run(() => api.mcpRegistryMachineOverride(serverId, machineId, body)).then(() => undefined);
 
   const finishWizard = async (message?: string) => {
@@ -315,6 +316,7 @@ export function McpPage() {
           )}
           <DraftList
             drafts={registry.drafts}
+            onDiscard={discardDraft}
             onContinue={next => {
               setNotice('');
               setDraft(next);

@@ -18,6 +18,14 @@ export function sessionRefOf(href: string | undefined): string | null {
   return UUID_ONLY.test(v) ? v.toLowerCase() : null;
 }
 
+const PANEL_LINK = new RegExp(`^${SESSION_SCHEME}(${UUID})[?]panel=mcp$`);
+
+/** Change mcp-confirm-link: the session whose MCP panel `session:<uuid>?panel=mcp` opens; null for any other address. */
+export function sessionPanelOf(href: string | undefined): string | null {
+  const m = href ? PANEL_LINK.exec(href) : null;
+  return m ? m[1]!.toLowerCase() : null;
+}
+
 interface MdNode {
   type: string;
   value?: string;

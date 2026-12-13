@@ -18,6 +18,7 @@ import { useFiles } from './filesStore';
 import { baseName } from './paths';
 import { runnerSupportsDownload } from './source';
 import { useFileContent } from './useFileContent';
+import { useFileWatch } from './useFileWatch';
 import { useLastSessionId } from './useSource';
 
 const PdfView = lazy(() => import('./PdfView'));
@@ -46,7 +47,19 @@ function Viewer({ tabId, runnerId, path }: { tabId: string; runnerId: string; pa
   const lastSession = useLastSessionId();
   const target = useStore(st => (lastSession ? st.sessions[lastSession]?.title : undefined));
   const online = !!runner?.online;
-  const { state, reload, imageFailed } = useFileContent(runnerId, path, sessionId, online);
+  const { state, reload, refresh, version, mtimeMs, stale, imageFailed } = useFileContent(runnerId, path, sessionId, online);
+  // the file changed on the machine: show the new content in place (change file-live-refresh)
+  const watching = online && state.status !== 'loading' && state.status !== 'offline';
+  useFileWatch({
+    runnerId,
+    path,
+    sessionId,
+    enabled: watching && runner !== undefined && runnerSupportsDownload(runner, { [runnerId]: outdated }),
+    baseline: mtimeMs,
+    changeOnFirst: state.status === 'error',
+    stale,
+    onChange: refresh,
+  });
   const [md, setMd] = useState<'r' | 's'>('r');
   const [zoom, setZoom] = useState<ImageZoom>('fit');
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
@@ -183,7 +196,7 @@ function Viewer({ tabId, runnerId, path }: { tabId: string; runnerId: string; pa
           />
         );
       case 'image':
-        return <ImageView runnerId={runnerId} path={path} sessionId={sessionId} name={name} zoom={zoom} natural={natural} onNatural={setNatural} onError={imageFailed} />;
+        return <ImageView key={version} runnerId={runnerId} path={path} sessionId={sessionId} name={name} zoom={zoom} natural={natural} onNatural={setNatural} onError={imageFailed} />;
       case 'pdf':
         return (
           <Suspense fallback={<div className="fx-note-center">{t('files.loading')}</div>}>

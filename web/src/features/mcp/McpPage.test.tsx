@@ -290,6 +290,23 @@ describe('MCP registry wizard', () => {
     expect(await screen.findByRole('region', { name: /Черновики/ })).not.toHaveTextContent('·');
   });
 
+  it('mcp-draft-discard: «Удалить» у черновика шлёт DELETE и убирает строку из списка', async () => {
+    let drafts = [draft('validation-failed')];
+    const calls = mockFetch({
+      'GET /api/mcp/registry': () => ({ status: 200, body: { ...blank, drafts } }),
+      'GET /api/mcp/registry/status': reply({}),
+      'GET /api/catalog/projects': reply([]),
+      [`DELETE /api/mcp/registry/drafts/${id}`]: () => {
+        drafts = [];
+        return { status: 200, body: { ok: true } };
+      },
+    });
+    render(<McpRegistry onClose={() => undefined} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Удалить' }));
+    await waitFor(() => expect(screen.queryByRole('region', { name: /Черновики/ })).toBeNull());
+    expect(calls.some(call => call.method === 'DELETE' && call.url.endsWith(`/drafts/${id}`))).toBe(true);
+  });
+
   it('maps legacy project drafts to the selected machines scope', async () => {
     const resumedDraft = draft();
     resumedDraft.server.machineScope = { allMachines: true, machineIds: ['vm'] };
@@ -976,7 +993,7 @@ describe('MCP registry wizard', () => {
           revision: 1,
           agents: [{ machineId: id, machineName: 'X1', online: true, protocolVersion: '1.13', capabilities: ['mcp.oauth.v1'] }],
           gateways: [],
-          oauth: statusReads === 1 ? [] : [{ serverId: id, machineId: id, state: 'pending' }],
+          oauth: [{ serverId: id, machineId: id, state: statusReads === 1 ? 'needs-login' : 'pending' }],
         })();
       },
       [`POST /api/mcp/registry/servers/${id}/oauth/start`]: reply(
@@ -999,6 +1016,49 @@ describe('MCP registry wizard', () => {
     expect(authWindow.location.href).toBe('https://auth.example.test/login?state=private');
     await waitFor(() => expect(document.querySelector('article.mcp-row')).not.toBeNull());
     expect(await card().findByText('Ожидает входа')).toBeInTheDocument();
+  });
+
+  describe('sign-in block visibility', () => {
+    const httpServer = (over: Record<string, unknown> = {}) => ({ ...draft().server, transport: 'http' as const, mode: 'remote' as const, url: 'http://localhost:8931/mcp', ...over });
+    const agents = [{ machineId: id, machineName: 'X1', online: true, protocolVersion: '1.13', capabilities: ['mcp.oauth.v1'] }];
+    const open = async (server: ReturnType<typeof httpServer>, extra: Record<string, unknown> = {}) => {
+      mockFetch({
+        'GET /api/mcp/registry': reply({ revision: 1, servers: [server], drafts: [] }),
+        'GET /api/mcp/registry/status': reply({ revision: 1, agents, gateways: [], oauth: [], ...extra }),
+      });
+      render(<McpRegistry onClose={() => undefined} />);
+      await screen.findByRole('region', { name: server.name });
+    };
+
+    it('hides the sign-in block of an open HTTP server and offers «Показать вход»', async () => {
+      await open(httpServer());
+      expect(screen.queryByText('Машина для входа')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Войти' })).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: 'Показать вход' }));
+      expect(screen.getByText('Машина для входа')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Войти' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Показать вход' })).toBeNull();
+    });
+
+    it('shows the block for a server with a pre-registered client', async () => {
+      await open(httpServer({ oauthClientId: 'client-1' }));
+      expect(screen.getByRole('button', { name: 'Войти' })).toBeInTheDocument();
+    });
+
+    it('shows the block for a DCR server whose upstream answered 401', async () => {
+      await open(httpServer(), { gateways: [{ serverId: id, machineId: id, status: 'failed', reason: { kind: 'upstream', httpStatus: 401 }, observedAt: 1 }] });
+      expect(screen.getByRole('button', { name: 'Войти' })).toBeInTheDocument();
+    });
+
+    it('keeps the block hidden after an upstream 503', async () => {
+      await open(httpServer(), { gateways: [{ serverId: id, machineId: id, status: 'failed', reason: { kind: 'upstream', httpStatus: 503 }, observedAt: 1 }] });
+      expect(screen.queryByRole('button', { name: 'Войти' })).toBeNull();
+    });
+
+    it('shows the block for a DCR server with a stored sign-in status', async () => {
+      await open(httpServer(), { oauth: [{ serverId: id, machineId: id, state: 'needs-login' }] });
+      expect(screen.getByRole('button', { name: 'Войти' })).toBeInTheDocument();
+    });
   });
 
   it('shows the pasted-address field after a reload when the hub marks a pending sign-in as manual', async () => {
@@ -1282,7 +1342,7 @@ describe('MCP registry wizard', () => {
         revision: 1,
         agents: [{ machineId: id, machineName: 'X1', online: true, protocolVersion: '1.13', capabilities: ['mcp.oauth.v1'] }],
         gateways: [],
-        oauth: [],
+        oauth: [{ serverId: id, machineId: id, state: 'needs-login' }],
       }),
       [`POST /api/mcp/registry/servers/${id}/oauth/start`]: reply({ error: 'oauth_registration_rejected', message: 'raw' }, 502),
     });

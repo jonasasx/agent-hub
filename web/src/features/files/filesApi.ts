@@ -4,7 +4,18 @@
  * Routes: GET /api/runners/:runnerId/fs/list, …/fs/file and …/fs/download (change file-download). The browser never sends a root:
  * the hub takes the cwd of `sessionId` or the home folder of the machine.
  */
-import { FS_ERROR_STATUS, FS_FILE_HEADERS, FS_MEDIA_MAX, FS_TEXT_MAX, type FsDownloadProbe, type FsErrorCode, type FsFileKind, type FsListResponse, type MessageKey } from '@agent-hub/shared';
+import {
+  FS_ERROR_STATUS,
+  FS_FILE_HEADERS,
+  FS_MEDIA_MAX,
+  FS_TEXT_MAX,
+  type FsDownloadProbe,
+  type FsErrorCode,
+  type FsFileKind,
+  type FsListResponse,
+  type FsStatResponse,
+  type MessageKey,
+} from '@agent-hub/shared';
 import { t } from '../../i18n';
 
 /** A client-side failure that has no hub code: the network is down, the answer is not what the contract says. */
@@ -90,6 +101,13 @@ export function fsHtmlUrl(runnerId: string, path: string, sessionId?: string): s
   return `/api/runners/${enc(runnerId)}/fs/html?${params.toString()}`;
 }
 
+/** The URL of the size and mtime of a file, polled by the viewer to see a change (change file-live-refresh). */
+export function fsStatUrl(runnerId: string, path: string, sessionId?: string): string {
+  const params = new URLSearchParams({ path });
+  if (sessionId) params.set('sessionId', sessionId);
+  return `/api/runners/${enc(runnerId)}/fs/stat?${params.toString()}`;
+}
+
 /** The URL of the download of a file: `Content-Disposition: attachment`, any class and size (change file-download, D4). */
 export function fsDownloadUrl(runnerId: string, path: string, sessionId?: string, probe = false): string {
   const params = new URLSearchParams({ path });
@@ -162,6 +180,8 @@ export interface FsFile {
   kind: FsFileKind;
   size: number;
   mime: string;
+  /** Modification time of the file as the agent read it; null when the hub did not say (the live refresh starts from the first poll). */
+  mtimeMs: number | null;
   response: Response;
 }
 
@@ -193,7 +213,9 @@ export async function fsOpenFile(runnerId: string, path: string, sessionId?: str
   if (!FILE_KINDS.has(kind)) throw new FsError('bad_response', res.status);
   const size = Number(res.headers.get(FS_FILE_HEADERS.size));
   const mime = (res.headers.get('content-type') ?? '').split(';')[0]!.trim();
-  return { kind: kind as FsFileKind, size: Number.isFinite(size) ? size : 0, mime, response: res };
+  const mtimeRaw = res.headers.get(FS_FILE_HEADERS.mtime);
+  const mtimeMs = mtimeRaw === null ? NaN : Number(mtimeRaw);
+  return { kind: kind as FsFileKind, size: Number.isFinite(size) ? size : 0, mime, mtimeMs: Number.isFinite(mtimeMs) ? mtimeMs : null, response: res };
 }
 
 export function isUnsupported(f: FsFile | FsUnsupported): f is FsUnsupported {
@@ -219,4 +241,18 @@ export async function fsDownloadProbe(runnerId: string, path: string, sessionId?
   }
   if (!raw || typeof raw.name !== 'string' || typeof raw.size !== 'number' || typeof raw.mtimeMs !== 'number') throw new FsError('bad_response');
   return { name: raw.name, size: raw.size, mtimeMs: raw.mtimeMs };
+}
+
+/** Size and modification time of a file: one cheap command of the agent, no content (change file-live-refresh). */
+export async function fsStat(runnerId: string, path: string, sessionId?: string, signal?: AbortSignal): Promise<FsStatResponse> {
+  const res = await send(fsStatUrl(runnerId, path, sessionId), LIST_TIMEOUT_MS, signal);
+  if (!res.ok) throw await failure(res);
+  let raw: Partial<FsStatResponse> | null;
+  try {
+    raw = (await res.json()) as Partial<FsStatResponse> | null;
+  } catch {
+    throw new FsError('bad_response');
+  }
+  if (!raw || typeof raw.size !== 'number' || typeof raw.mtimeMs !== 'number') throw new FsError('bad_response');
+  return { size: raw.size, mtimeMs: raw.mtimeMs };
 }

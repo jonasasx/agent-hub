@@ -5,6 +5,7 @@ import { agentSend, autoReply, connectFakeAgent, PUBLIC_URL, startTestHub, waitF
 import { decryptToken, tokenKey } from '../subscriptions/crypto.js';
 import { upsertUser } from '../auth/sessions.js';
 import { addRunner } from '../runners/repo.js';
+import { expireGatewayStatuses, gatewayIssues } from './repo.js';
 
 describe('MCP registry draft tools', () => {
   let t: TestHub;
@@ -160,6 +161,7 @@ describe('MCP registry draft tools', () => {
         draft: { state: 'checked', server: { name } },
         validation: { ok: true, status: 'checked', tools: [] },
         confirmationUrl: `/s/${sessionId}?mcp=1`,
+        confirmationLink: `[Open MCP panel](session:${sessionId}?panel=mcp)`,
       },
     });
     const draftId = (added.payload as { result: { draft: { draftId: string } } }).result.draft.draftId;
@@ -265,6 +267,39 @@ describe('MCP registry draft tools', () => {
 
     const foreign = await request('remove', { serverId, revision: server!.revision }, randomUUID());
     expect(foreign.payload).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+  });
+
+  it('mcp-draft-discard: a draft is deleted by its owner over REST and by the session tool; a connected server and a foreign draft are not', async () => {
+    const draftIdOf = (added: { payload: unknown }) => (added.payload as { result: { draft: { draftId: string } } }).result.draft.draftId;
+    const countDrafts = async (id: string) => (await t.tdb.pool.query(`select 1 from mcp_registry_drafts where id=$1`, [id])).rowCount;
+    const viaRest = async (id: string) => t.hub.app.inject({ method: 'DELETE', url: `/api/mcp/registry/drafts/${id}`, cookies: { ah_session: cookie }, headers: { origin: PUBLIC_URL } });
+
+    const first = draftIdOf(await request('add', candidate(`registry_discard_rest_${randomUUID().slice(0, 8)}`)));
+    expect(await countDrafts(first)).toBe(1);
+    expect((await viaRest(first)).statusCode).toBe(200);
+    expect(await countDrafts(first)).toBe(0);
+    expect((await viaRest(first)).statusCode).toBe(404);
+
+    const name = `registry_discard_tool_${randomUUID().slice(0, 8)}`;
+    const second = draftIdOf(await request('add', candidate(name)));
+    const foreign = await request('remove', { draftId: second }, randomUUID());
+    expect(foreign.payload).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(await countDrafts(second)).toBe(1);
+    const removed = await request('remove', { draftId: second });
+    expect(removed.payload).toMatchObject({ ok: true, result: { removed: { id: second, name }, message: `Removed MCP draft "${name}"` } });
+    expect(await countDrafts(second)).toBe(0);
+
+    const connectedDraft = draftIdOf(await request('add', candidate(`registry_discard_connected_${randomUUID().slice(0, 8)}`)));
+    const connected = await t.hub.app.inject({
+      method: 'POST',
+      url: `/api/mcp/registry/drafts/${connectedDraft}/connect`,
+      cookies: { ah_session: cookie },
+      headers: { origin: PUBLIC_URL },
+      payload: { revision: 1, userConfirmed: true },
+    });
+    expect(connected.statusCode, connected.body).toBe(200);
+    expect((await viaRest(connectedDraft)).statusCode).toBe(404);
+    expect(await countDrafts(connectedDraft)).toBe(1);
   });
 
   it('binds secret-name inputs through validation and delivers the bound value after connect', async () => {
@@ -1344,6 +1379,175 @@ describe('MCP registry draft tools', () => {
     expect(server?.gateway).toMatchObject({ serverId, status: 'failed', reason: { kind: 'server-limit', limit: 4, inUse: 4 }, busySessionIds: [busy] });
   });
 
+  describe('mcp-status-actualization', () => {
+    const createServer = async (prefix: string) => {
+      const name = `${prefix}_${randomUUID().slice(0, 8)}`;
+      const created = await t.hub.app.inject({
+        method: 'POST',
+        url: '/api/mcp/registry',
+        cookies: { ah_session: cookie },
+        headers: { origin: PUBLIC_URL },
+        payload: { server: candidate(name).server },
+      });
+      expect(created.statusCode, created.body).toBe(201);
+      return { name, serverId: (created.json() as { id: string }).id };
+    };
+    const insertRow = (serverId: string, machineId: string, session: string | null, status: string, error: string | null, ageMs = 0) =>
+      t.tdb.pool.query(`insert into mcp_gateway_statuses(server_id,machine_id,session_id,status,error,observed_at) values($1,$2,$3,$4,$5,$6)`, [
+        serverId,
+        machineId,
+        session,
+        status,
+        error,
+        new Date(Date.now() - ageMs),
+      ]);
+    const rowsOf = async (serverId: string, machineId = runnerId) =>
+      (await t.tdb.pool.query<{ session_id: string | null; status: string }>(`select session_id, status from mcp_gateway_statuses where server_id=$1 and machine_id=$2`, [serverId, machineId])).rows;
+    const DAY = 24 * 3_600_000;
+
+    it('D1: failed and starting rows of sessions that do not run are not shown, in the status or in the session panel', async () => {
+      const { name, serverId } = await createServer('registry_status_hidden');
+      const deadFailed = randomUUID();
+      const deadStarting = randomUUID();
+      const deadReady = randomUUID();
+      await insertRow(serverId, runnerId, null, 'failed', 'machine row');
+      await insertRow(serverId, runnerId, deadFailed, 'failed', 'dead session refusal');
+      await insertRow(serverId, runnerId, deadStarting, 'starting', null);
+      await insertRow(serverId, runnerId, deadReady, 'ready', null);
+      await insertRow(serverId, runnerId, sessionId, 'failed', 'live session refusal');
+      const response = await t.hub.app.inject({ method: 'GET', url: '/api/mcp/registry/status', cookies: { ah_session: cookie } });
+      const shown = (response.json() as { gateways: Array<{ serverId: string; sessionId?: string; status: string }> }).gateways.filter(row => row.serverId === serverId);
+      expect(shown.map(row => `${row.sessionId ?? 'machine'}:${row.status}`).sort()).toEqual(['machine:failed', `${deadReady}:ready`, `${sessionId}:failed`].sort());
+      // the panel of a session that does not run: its own refusal is history, the machine row is not
+      const asleep = await gatewayIssues(t.tdb.db, { id: deadFailed, user_id: userId, runner_id: runnerId });
+      expect(asleep.get(name)).toMatchObject({ serverId, status: 'failed', error: 'machine row' });
+      const running = await gatewayIssues(t.tdb.db, { id: sessionId, user_id: userId, runner_id: runnerId });
+      expect(running.get(name)).toMatchObject({ error: 'live session refusal' });
+    });
+
+    it('mcp-claude-upstream-login: no gateway row — the OAuth status of the session machine gives the upstream 401; a failed gateway row wins and a ready one does not hide it; another machine and the other states give nothing', async () => {
+      const { name, serverId } = await createServer('registry_oauth_reason');
+      const otherMachine = randomUUID();
+      await t.addRunner(otherMachine, `oauth_reason_${otherMachine.slice(0, 8)}`);
+      const setOauth = (machineId: string, state: string, error: string | null) =>
+        t.tdb.pool.query(
+          `insert into mcp_oauth_statuses(user_id,server_id,machine_id,state,validation_state,registry_ready,error) values($1,$2,$3,$4,'checked',true,$5)
+           on conflict (user_id,server_id,machine_id) do update set state=excluded.state, error=excluded.error`,
+          [userId, serverId, machineId, state, error],
+        );
+      const issueOf = async () => (await gatewayIssues(t.tdb.db, { id: sessionId, user_id: userId, runner_id: runnerId })).get(name);
+      await setOauth(otherMachine, 'refresh-error', 'OAuth token refresh failed');
+      expect(await issueOf()).toBeUndefined();
+      for (const state of ['signed-in', 'expired', 'needs-login', 'pending', 'failed']) {
+        await setOauth(runnerId, state, null);
+        expect(await issueOf(), state).toBeUndefined();
+      }
+      await setOauth(runnerId, 'refresh-error', 'OAuth token refresh failed');
+      expect(await issueOf()).toMatchObject({ serverId, status: 'failed', error: 'OAuth token refresh failed', reason: { kind: 'upstream', httpStatus: 401 } });
+      await insertRow(serverId, runnerId, null, 'failed', 'upstream HTTP 503');
+      expect(await issueOf()).toMatchObject({ error: 'upstream HTTP 503' });
+      await t.tdb.pool.query(`delete from mcp_gateway_statuses where server_id=$1`, [serverId]);
+      await insertRow(serverId, runnerId, null, 'ready', null);
+      expect(await issueOf()).toMatchObject({ error: 'OAuth token refresh failed', reason: { kind: 'upstream', httpStatus: 401 } });
+      await setOauth(runnerId, 'signed-in', null);
+      expect(await issueOf()).toBeUndefined();
+    });
+
+    it('D2a: a session that falls asleep loses its gateway rows, the machine row and other sessions stay', async () => {
+      const { serverId } = await createServer('registry_status_sleep');
+      const started = await t.hub.app.inject({
+        method: 'POST',
+        url: '/api/sessions',
+        cookies: { ah_session: cookie },
+        headers: { origin: PUBLIC_URL },
+        payload: { runnerId, cwd: 'C:/work', model: 'haiku', prompt: 'status cleanup', projectId: catalogProjectId },
+      });
+      expect(started.statusCode, started.body).toBe(201);
+      const sleeper = (started.json() as SessionView).id;
+      await t.tdb.pool.query(`update sessions set status='waiting' where id=$1`, [sleeper]);
+      await insertRow(serverId, runnerId, null, 'ready', null);
+      await insertRow(serverId, runnerId, sleeper, 'failed', 'refused');
+      await insertRow(serverId, runnerId, sessionId, 'ready', null);
+      const slept = await t.hub.app.inject({ method: 'POST', url: `/api/sessions/${sleeper}/sleep`, cookies: { ah_session: cookie }, headers: { origin: PUBLIC_URL } });
+      expect(slept.statusCode, slept.body).toBe(202);
+      const left = await rowsOf(serverId);
+      expect(left.map(row => row.session_id).sort()).toEqual([null, sessionId].sort());
+    });
+
+    it('D2b: saving the server with a new mode drops what the machines observed before, and keeps what they report after', async () => {
+      const { serverId } = await createServer('registry_status_edit');
+      const other = await createServer('registry_status_edit_other');
+      await insertRow(serverId, runnerId, null, 'ready', null);
+      await insertRow(serverId, runnerId, sessionId, 'ready', null);
+      await insertRow(other.serverId, runnerId, null, 'ready', null);
+      const revision = Number((await t.tdb.pool.query<{ revision: string }>(`select revision from mcp_registry_servers where id=$1`, [serverId])).rows[0]!.revision);
+      const patched = await t.hub.app.inject({
+        method: 'PATCH',
+        url: `/api/mcp/registry/servers/${serverId}`,
+        cookies: { ah_session: cookie },
+        headers: { origin: PUBLIC_URL },
+        payload: { revision, server: { mode: 'machine-shared' } },
+      });
+      expect(patched.statusCode, patched.body).toBe(200);
+      expect(await rowsOf(serverId)).toEqual([]);
+      expect(await rowsOf(other.serverId)).toHaveLength(1);
+      agentSend(agent, 'mcp.gateway.status', { serverId, machineId: runnerId, status: 'ready', endpoint: 'http://127.0.0.1:8765/mcp', observedAt: Date.now() });
+      await waitFor(async () => (await rowsOf(serverId)).length === 1);
+      expect(await rowsOf(serverId)).toEqual([{ session_id: null, status: 'ready' }]);
+    });
+
+    it('D3: hello of an agent with gatewayRows drops the machine rows it does not hold, an older hello and newer rows stay', async () => {
+      const { serverId } = await createServer('registry_status_hello');
+      const kept = randomUUID();
+      const gone = randomUUID();
+      const newer = randomUUID();
+      const seed = async (machineId: string) => {
+        await insertRow(serverId, machineId, null, 'ready', null, 60_000);
+        await insertRow(serverId, machineId, kept, 'ready', null, 60_000);
+        await insertRow(serverId, machineId, gone, 'ready', null, 60_000);
+        await insertRow(serverId, machineId, newer, 'ready', null, -3_600_000);
+      };
+      const oldMachine = randomUUID();
+      const oldToken = await t.addRunner(oldMachine, `mcp_status_old_${oldMachine.slice(0, 8)}`);
+      await seed(oldMachine);
+      const oldAgent = connectAgent(oldToken, { protocol: '1.24', capabilities: [...MCP_REGISTRY_CAPABILITIES] });
+      await oldAgent.next('welcome');
+      const newMachine = randomUUID();
+      const newToken = await t.addRunner(newMachine, `mcp_status_new_${newMachine.slice(0, 8)}`);
+      await seed(newMachine);
+      const newAgent = connectAgent(newToken, {
+        protocol: '1.25',
+        capabilities: [...MCP_REGISTRY_CAPABILITIES],
+        clockMs: Date.now(),
+        gatewayRows: [{ serverId }, { serverId, sessionId: kept }],
+      });
+      await newAgent.next('welcome');
+      await waitFor(async () => (await rowsOf(serverId, newMachine)).length === 3);
+      expect((await rowsOf(serverId, newMachine)).map(row => row.session_id).sort()).toEqual([null, kept, newer].sort());
+      expect(await rowsOf(serverId, oldMachine)).toHaveLength(4);
+    });
+
+    it('D4: the hourly cleanup drops failed and starting of dead sessions after a day and any row after 30 days', async () => {
+      const { serverId } = await createServer('registry_status_expire');
+      const { serverId: liveServerId } = await createServer('registry_status_expire_live');
+      const staleFailed = randomUUID();
+      const staleStarting = randomUUID();
+      const freshFailed = randomUUID();
+      const staleReady = randomUUID();
+      const ancient = randomUUID();
+      await insertRow(serverId, runnerId, staleFailed, 'failed', null, DAY + 3_600_000);
+      await insertRow(serverId, runnerId, staleStarting, 'starting', null, 2 * DAY);
+      await insertRow(serverId, runnerId, freshFailed, 'failed', null, 3_600_000);
+      await insertRow(serverId, runnerId, staleReady, 'ready', null, 2 * DAY);
+      await insertRow(serverId, runnerId, ancient, 'ready', null, 31 * DAY);
+      await insertRow(serverId, runnerId, null, 'failed', null, 2 * DAY);
+      await insertRow(liveServerId, runnerId, sessionId, 'failed', null, 2 * DAY);
+      await expireGatewayStatuses(t.tdb.db);
+      expect((await rowsOf(serverId)).map(row => row.session_id).sort()).toEqual([null, freshFailed, staleReady].sort());
+      expect(await rowsOf(liveServerId)).toHaveLength(1);
+    });
+  });
+
   it('mcp-remote-upstream-errors: an upstream refusal of the machine reaches the panel of a session with a failed remote server', async () => {
     const name = `registry_gateway_upstream_${randomUUID().slice(0, 8)}`;
     const created = await t.hub.app.inject({
@@ -1577,6 +1781,7 @@ describe('MCP registry draft tools', () => {
         draftId: expect.any(String),
         validation: { ok: true, status: 'checked', tools: [{ name: 'qa.echo' }] },
         confirmationUrl: `/s/${sessionId}?mcp=1`,
+        confirmationLink: `[Open MCP panel](session:${sessionId}?panel=mcp)`,
       },
     });
   });
@@ -1742,6 +1947,7 @@ describe('MCP registry draft tools', () => {
         draftId: expect.any(String),
         validation: { ok: true, status: 'checked' },
         confirmationUrl: `/s/${sessionId}?mcp=1`,
+        confirmationLink: `[Open MCP panel](session:${sessionId}?panel=mcp)`,
       },
     });
     const draftId = (edited.payload as { result: { draftId: string } }).result.draftId;

@@ -61,11 +61,14 @@ import { PROVIDERS, deviceLoginProviderSchema, extraProviderSchema, providerDesc
  * design D4: command `utility.generate` (a one-off turn of any provider), announced by the capability `utilityTurn`, the version does not change.
  * 1.24 (change `background-foreground-command`, design D1): command session.background — move a running command (or all) to the background,
  * announced by the capability `backgroundCommand`.
+ * 1.25 (change `mcp-status-actualization`, design D3): `gatewayRows` in hello — the MCP gateway status rows the agent holds as current.
  * Minor versions talk to each other (D3); images need 1.2 on the agent, subscriptions 1.4, self-update 1.5, limits 1.6,
  * MCP management 1.7, MCP sign-out 1.8, session peers 1.9, providers other than Claude 1.10, negotiated fs.list-dirs 1.13, fs.browse 1.14,
  * the project catalogue in the session context 1.15, file download 1.16.
  */
-export const PROTOCOL_VERSION = '1.24';
+export const PROTOCOL_VERSION = '1.25';
+/** The first protocol version whose agents list their current MCP gateway status rows in hello (mcp-status-actualization D3). */
+export const GATEWAY_ROWS_PROTOCOL = '1.25';
 /** The first protocol version whose agents take session.background and report the capability `backgroundCommand` (background-foreground-command D1). */
 export const BACKGROUND_COMMAND_PROTOCOL = '1.24';
 /** The first protocol version whose agents send `providerRegistry` in hello and agent.status (provider-unification D3). */
@@ -304,6 +307,9 @@ export const agentUpdateResultPayload = z.object({
   error: z.string().max(500).optional(),
 });
 
+/** The most rows hello lists; an agent holding more sends none and the hub reconciles nothing. */
+export const GATEWAY_ROWS_MAX = 2000;
+
 export const helloPayload = z.object({
   protocol: z.string().regex(/^\d+\.\d+$/),
   agentVersion: nonEmpty,
@@ -334,6 +340,12 @@ export const helloPayload = z.object({
   providerRegistry: providerRegistrySchema.optional().catch(undefined),
   /** Registry and gateway features supported by this agent. */
   capabilities: z.array(z.string().min(1).max(100)).max(100).optional(),
+  /** 1.25: the keys of the MCP gateway status rows the agent holds as current; the hub drops the machine's other older rows. Absent — an older agent. */
+  gatewayRows: z
+    .array(z.object({ serverId: z.string().min(1).max(100), sessionId: z.string().min(1).max(100).optional() }))
+    .max(GATEWAY_ROWS_MAX)
+    .optional()
+    .catch(undefined),
 });
 
 export const sessionStatePayload = z.object({

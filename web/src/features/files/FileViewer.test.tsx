@@ -1,6 +1,6 @@
 // Component tests of the file viewer. Requirements (file-explorer): Просмотрщик; Крошки и действия над файлом; Машина не в сети и ошибки; Скачивание файла.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useStore } from '../../store';
 import { resetStore, runner } from '../../test/factories';
@@ -180,5 +180,178 @@ describe('FileViewer', () => {
   it('a broken tab id is «Файл не найден»', () => {
     render(<FileViewer tabId="file:x" />);
     expect(screen.getByText('Файл не найден')).toBeInTheDocument();
+  });
+
+  // change `file-live-refresh`: the viewer asks fs/stat every 2 s and loads the file again in place when it changed
+  describe('live refresh', () => {
+    type Files = Parameters<typeof stubFs>[0]['files'];
+    const tick = async (ms = 2000) => {
+      await act(() => vi.advanceTimersByTimeAsync(ms));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+    };
+    beforeEach(() => {
+      setRunner({ protocolVersion: '1.24' });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it('shows the new text after the file changed, without «Загрузка» and with the mode kept', async () => {
+      const files: Files = { '/home/u/a.md': { kind: 'markdown', body: '# One', mtimeMs: 10 } };
+      const calls = stubFs({ list: {}, files });
+      render(<FileViewer tabId={tab('/home/u/a.md')} />);
+      await tick(0);
+      expect(screen.getByRole('heading', { name: 'One' })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Исходник' }));
+      expect(screen.getByText('# One')).toBeInTheDocument();
+      await tick();
+      const reads = () => calls.filter(c => c.includes('/fs/file')).length;
+      expect(reads()).toBe(1);
+      files['/home/u/a.md'] = { kind: 'markdown', body: '# Two', mtimeMs: 20 };
+      await tick();
+      expect(screen.getByText('# Two')).toBeInTheDocument();
+      expect(screen.queryByText('Загрузка…')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Исходник' })).toHaveAttribute('aria-pressed', 'true');
+      expect(reads()).toBe(2);
+      // nothing changed: no more reads
+      await tick(6000);
+      expect(reads()).toBe(2);
+    });
+
+    it('a change between the load and the first poll is not lost (the mtime of the load is the baseline)', async () => {
+      // the load saw mtime 10, the first answer of stat already says 11: the file changed in between
+      let reads = 0;
+      const files: Files = {
+        '/home/u/a.txt': {
+          kind: 'text',
+          get body() {
+            reads += 1;
+            return reads === 1 ? 'old' : 'new';
+          },
+          mtimeMs: 10,
+          stat: { status: 200, json: { size: 3, mtimeMs: 11 } },
+        },
+      };
+      stubFs({ list: {}, files });
+      render(<FileViewer tabId={tab('/home/u/a.txt')} />);
+      await tick(0);
+      expect(screen.getByTestId('text-view')).toHaveTextContent('new');
+      await tick(6000);
+      expect(reads).toBe(2);
+    });
+
+    it('a picture gets a new <img> when the file changed', async () => {
+      const files: Files = { '/home/u/p.png': { kind: 'image', body: 'x', mtimeMs: 10 } };
+      stubFs({ list: { '/home/u': dir('/home/u', [{ name: 'p.png' }]) }, files });
+      render(<FileViewer tabId={tab('/home/u/p.png')} />);
+      await tick(0);
+      const first = screen.getByRole('img');
+      await tick();
+      expect(screen.getByRole('img')).toBe(first);
+      files['/home/u/p.png'] = { kind: 'image', body: 'xy', mtimeMs: 20 };
+      await tick();
+      expect(screen.getByRole('img')).not.toBe(first);
+    });
+
+    it('a file that was deleted becomes «Файл не найден», and comes back by itself', async () => {
+      const files: Files = { '/home/u/a.txt': { kind: 'text', body: 'one', mtimeMs: 10 } };
+      stubFs({ list: {}, files });
+      render(<FileViewer tabId={tab('/home/u/a.txt')} />);
+      await tick(0);
+      await tick();
+      delete files['/home/u/a.txt'];
+      await tick();
+      expect(screen.getByText('Файл не найден')).toBeInTheDocument();
+      files['/home/u/a.txt'] = { kind: 'text', body: 'again', mtimeMs: 30 };
+      await tick(8000);
+      expect(screen.getByTestId('text-view')).toHaveTextContent('again');
+    });
+
+    it('a failed refresh keeps the content that is shown', async () => {
+      const files: Files = { '/home/u/a.txt': { kind: 'text', body: 'one', mtimeMs: 10 } };
+      stubFs({ list: {}, files });
+      render(<FileViewer tabId={tab('/home/u/a.txt')} />);
+      await tick(0);
+      files['/home/u/a.txt'] = { kind: 'text', body: 'two', mtimeMs: 20, status: 500, json: { error: 'io_error' } };
+      await tick();
+      expect(screen.getByTestId('text-view')).toHaveTextContent('one');
+      // the machine recovers: the next polls read the new version although the file did not change again
+      files['/home/u/a.txt'] = { kind: 'text', body: 'two', mtimeMs: 20 };
+      await tick(8000);
+      expect(screen.getByTestId('text-view')).toHaveTextContent('two');
+    });
+
+    it('a file that changes all the time is read once per poll, not back to back', async () => {
+      let mtime = 10;
+      const files: Files = {
+        '/home/u/a.txt': {
+          kind: 'text',
+          get body() {
+            return `v${mtime}`;
+          },
+          get mtimeMs() {
+            return mtime;
+          },
+        },
+      };
+      const calls = stubFs({ list: {}, files });
+      render(<FileViewer tabId={tab('/home/u/a.txt')} />);
+      await tick(0);
+      for (let i = 0; i < 3; i += 1) {
+        mtime += 1;
+        await tick();
+      }
+      // 1 load + at most one read per poll
+      expect(calls.filter(c => c.includes('/fs/file')).length).toBeLessThanOrEqual(5);
+      expect(screen.getByTestId('text-view')).toHaveTextContent('v13');
+    });
+
+    it('a stop of the polling stays after the page is shown again', async () => {
+      const stat = { status: 409, json: { error: 'capability_unavailable' } };
+      const calls = stubFs({ list: {}, files: { '/home/u/a.txt': { kind: 'text', body: 'one', mtimeMs: 10, stat } } });
+      render(<FileViewer tabId={tab('/home/u/a.txt')} />);
+      await tick(0);
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(calls.filter(c => c.includes('/fs/stat'))).toHaveLength(1);
+    });
+
+    it('an agent without fs.download is not polled', async () => {
+      setRunner({ protocolVersion: '1.15' });
+      const calls = stubFs({ list: {}, files: { '/home/u/a.txt': { kind: 'text', body: 'one', mtimeMs: 10 } } });
+      render(<FileViewer tabId={tab('/home/u/a.txt')} />);
+      await tick(0);
+      await tick(6000);
+      expect(calls.filter(c => c.includes('/fs/stat'))).toHaveLength(0);
+    });
+
+    it('stops polling when the machine says it cannot', async () => {
+      const stat = { status: 409, json: { error: 'capability_unavailable' } };
+      const calls = stubFs({ list: {}, files: { '/home/u/a.txt': { kind: 'text', body: 'one', mtimeMs: 10, stat } } });
+      render(<FileViewer tabId={tab('/home/u/a.txt')} />);
+      await tick(0);
+      await tick(10_000);
+      expect(calls.filter(c => c.includes('/fs/stat'))).toHaveLength(1);
+    });
+
+    it('does not ask while the page is hidden, and asks at once when it is back', async () => {
+      const files: Files = { '/home/u/a.txt': { kind: 'text', body: 'one', mtimeMs: 10 } };
+      const calls = stubFs({ list: {}, files });
+      render(<FileViewer tabId={tab('/home/u/a.txt')} />);
+      await tick(0);
+      const stats = () => calls.filter(c => c.includes('/fs/stat')).length;
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      await tick(6000);
+      expect(stats()).toBe(1);
+      files['/home/u/a.txt'] = { kind: 'text', body: 'two', mtimeMs: 20 };
+      visibility.mockReturnValue('visible');
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByTestId('text-view')).toHaveTextContent('two');
+      visibility.mockRestore();
+    });
   });
 });

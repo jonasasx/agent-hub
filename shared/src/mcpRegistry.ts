@@ -250,7 +250,12 @@ export const mcpDraftRequestPayload = z.discriminatedUnion('op', [
     op: z.literal('update'),
     payload: z.union([z.object({ draftId: id, update: mcpDraftUpdateSchema }), z.object({ serverId: id, update: mcpDraftUpdateSchema })]),
   }),
-  z.object({ requestId: id, sessionId: id, op: z.literal('remove'), payload: z.object({ serverId: id, revision: z.number().int().nonnegative() }) }),
+  z.object({
+    requestId: id,
+    sessionId: id,
+    op: z.literal('remove'),
+    payload: z.union([z.object({ serverId: id, revision: z.number().int().nonnegative() }), z.object({ draftId: id })]),
+  }),
 ]);
 export const mcpDraftValidationResultSchema = z.object({
   ok: z.boolean(),
@@ -269,6 +274,7 @@ export const mcpDraftResultSchema = z
     revision: z.number().int().nonnegative().optional(),
     validation: mcpDraftValidationResultSchema.optional(),
     confirmationUrl: z.string().max(2048).optional(),
+    confirmationLink: z.string().max(2048).optional(),
     removed: z.object({ id, name }).optional(),
     message: safeText.optional(),
   })

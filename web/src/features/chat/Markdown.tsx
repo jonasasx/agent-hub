@@ -14,7 +14,8 @@ import { isNameWithLine, withoutDriveSlash, type FileLinkResolver } from '../fil
 import { openFileLink } from '../files/fileActions';
 import { useStore } from '../../store';
 import { openSession } from '../workspace/actions';
-import { remarkSessionRefs, sessionRefOf, useSessionRef } from '../sessions/sessionLinks';
+import { remarkSessionRefs, sessionPanelOf, sessionRefOf, useSessionRef } from '../sessions/sessionLinks';
+import { openMcpPanel } from '../mcp/actions';
 
 /** The session the text belongs to: «Показать изображение» asks the hub for a file of its machine. */
 export interface ImageSource {
@@ -132,8 +133,26 @@ export function SessionLink({ id, children }: { id: string; children?: ReactNode
   );
 }
 
+/** Change mcp-confirm-link: `[text](session:<uuid>?panel=mcp)` opens the session and its MCP panel; for a session that is not the user's the text stays. */
+function McpPanelLink({ id, children }: { id: string; children?: ReactNode }) {
+  const ref = useSessionRef(id);
+  if (!ref) return <>{children}</>;
+  const open = (e: MouseEvent) => {
+    e.preventDefault();
+    void openSession(ref.id);
+    openMcpPanel(ref.id);
+  };
+  return (
+    <a href={`/s/${ref.id}?mcp=1`} className="md-session-link" onClick={open}>
+      {children}
+    </a>
+  );
+}
+
 function MdLink({ href, children }: { href?: string; children?: ReactNode }) {
   const resolve = useContext(FileLinkContext);
+  const panelOf = sessionPanelOf(href);
+  if (panelOf) return <McpPanelLink id={panelOf}>{children}</McpPanelLink>;
   const sessionRef = sessionRefOf(href);
   if (sessionRef) return <SessionLink id={sessionRef}>{children}</SessionLink>;
   const file = resolve ? resolve(decodePath(href ?? '')) : null;
@@ -190,7 +209,7 @@ export function protectWindowsPaths(text: string): string {
 function urlTransform(url: string, key: string): string {
   if ((key === 'src' || key === 'href') && isAbsoluteLocalPath(decodePath(url))) return url;
   if (key === 'href' && (/^file:/i.test(url) || isNameWithLine(url))) return url;
-  if (key === 'href' && sessionRefOf(url)) return url;
+  if (key === 'href' && (sessionRefOf(url) || sessionPanelOf(url))) return url;
   return defaultUrlTransform(url);
 }
 

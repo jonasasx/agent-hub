@@ -6,7 +6,8 @@ export function encodeCwd(cwd: string): string {
 }
 
 export const CHUNK_MAX_LINES = 500;
-export const CHUNK_MAX_BYTES = 4 * 1024 * 1024;
+/** 512 KiB: on a lossy link (110 kbit/s seen) a 4 MiB chunk sat in the shared TCP queue for minutes in front of command replies and pongs (change `replication-backpressure`). */
+export const CHUNK_MAX_BYTES = 512 * 1024;
 /** Line rules shared with the hub's Drive import (a longer line becomes a marker; the largest seen is 1.4 MB). */
 export { LINE_HARD_LIMIT, SKIPPED_LINE_TYPE } from '@agent-hub/shared';
 import { LINE_HARD_LIMIT, SKIPPED_LINE_TYPE } from '@agent-hub/shared';

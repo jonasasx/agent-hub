@@ -23,6 +23,7 @@ import {
   type FsErrorCode,
   type FsFileKind,
   type FsListResponse,
+  type FsStatResponse,
   type FsReadChunkResult,
   type FsUnsupportedResponse,
 } from '@agent-hub/shared';
@@ -39,11 +40,13 @@ export interface FsRouteOptions {
   queue: number;
   /** fs.* requests of one user per minute. */
   ratePerMinute: number;
+  /** fs/stat requests of one user per minute: the viewers poll it, so it has a budget of its own (change file-live-refresh). */
+  statRatePerMinute: number;
   listTimeoutMs: number;
   readTimeoutMs: number;
 }
 
-export const FS_ROUTE_DEFAULTS: FsRouteOptions = { concurrency: 4, queue: 10, ratePerMinute: 60, listTimeoutMs: 8000, readTimeoutMs: 30_000 };
+export const FS_ROUTE_DEFAULTS: FsRouteOptions = { concurrency: 4, queue: 10, ratePerMinute: 60, statRatePerMinute: 300, listTimeoutMs: 8000, readTimeoutMs: 30_000 };
 
 /** At most `limit` holders per key; the next `queue` wait, the rest are refused. */
 export class KeyedGate {
@@ -182,10 +185,14 @@ export function registerFileRoutes(app: FastifyInstance, deps: { db: Db; agents:
   const o: FsRouteOptions = { ...FS_ROUTE_DEFAULTS, ...deps.options };
   const gate = new KeyedGate(o.concurrency, o.queue);
   const rate = new RateLimiter(o.ratePerMinute);
-  app.addHook('onClose', async () => rate.stop());
+  const statRate = new RateLimiter(o.statRatePerMinute);
+  app.addHook('onClose', async () => {
+    rate.stop();
+    statRate.stop();
+  });
 
   /** Ownership, root, path syntax, rate limit, machine state: everything before the agent hears about the request. */
-  async function prepare(req: FastifyRequest, params: unknown, sessionId: string | undefined, path: string | undefined, capability = 'fs.browse') {
+  async function prepare(req: FastifyRequest, params: unknown, sessionId: string | undefined, path: string | undefined, capability = 'fs.browse', limiter = rate) {
     const { runnerId } = parse(z.object({ runnerId: z.string().min(1).max(200) }), params);
     const userId = req.user!.id;
     const runner = await getOwnedRunner(db, userId, runnerId);
@@ -193,7 +200,7 @@ export function registerFileRoutes(app: FastifyInstance, deps: { db: Db; agents:
     const root = await rootOf(db, userId, runner, sessionId, agents.get(runnerId) !== undefined);
     const target = path ?? root;
     if (!pathFitsPlatform(target, platformOfHome(runner.home_dir)) || target.split(/[\\/]+/).includes('..')) throw fail('invalid_path');
-    if (!rate.hit(userId)) throw fail('too_many_requests');
+    if (!limiter.hit(userId)) throw fail('too_many_requests');
     const connection = agents.get(runnerId);
     if (!connection) throw fail('runner_offline');
     if (!connection.capabilities.includes(capability)) throw fail('capability_unavailable');
@@ -269,6 +276,7 @@ export function registerFileRoutes(app: FastifyInstance, deps: { db: Db; agents:
     reply.header('Content-Disposition', 'inline');
     reply.header(FS_FILE_HEADERS.kind, kind);
     reply.header(FS_FILE_HEADERS.size, String(body.length));
+    reply.header(FS_FILE_HEADERS.mtime, String(r.mtimeMs));
     return reply.type(type).send(body);
   });
 
@@ -299,6 +307,21 @@ export function registerFileRoutes(app: FastifyInstance, deps: { db: Db; agents:
     reply.header('Referrer-Policy', 'no-referrer');
     reply.header('Content-Disposition', 'inline');
     return reply.type('text/html; charset=utf-8').send(body);
+  });
+
+  // Requirement: Просмотрщик — живое обновление (change `file-live-refresh`): the size and mtime of the open file, no content.
+  // The same agent command as the probe of a download (fs.read_chunk with length 0), its own rate budget: the viewers poll this route.
+  app.get('/api/runners/:runnerId/fs/stat', async (req, reply: FastifyReply): Promise<FsStatResponse> => {
+    const q = parse(fsFileQuerySchema, req.query);
+    const { runnerId, root, target, connection } = await prepare(req, req.params, q.sessionId, q.path, 'fs.download', statRate);
+    const raw = await run(req, connection, runnerId, () => connection.request('fs.read_chunk', { path: target, root, offset: 0, length: 0 }, o.listTimeoutMs));
+    const parsed = fsReadChunkResultSchema.safeParse(raw);
+    if (!parsed.success) {
+      req.log.warn({ runnerId }, 'fs.stat: malformed agent answer');
+      throw fail('io_error');
+    }
+    reply.header('Cache-Control', 'private, no-store');
+    return { size: parsed.data.size, mtimeMs: parsed.data.mtimeMs };
   });
 
   // Requirement: Скачивание файла — any class and size, read from the machine in pieces of FS_CHUNK_MAX (D1-D5).

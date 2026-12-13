@@ -40,6 +40,10 @@ interface FileState {
   cursor: Cursor;
   inflight: boolean;
   inflightAt: number;
+  /** Size of the chunk sent and not acked yet. */
+  inflightBytes: number;
+  /** Chunks of this file that got no repl.ack in time since the last ack. */
+  misses: number;
   metaSent: boolean;
 }
 
@@ -70,6 +74,15 @@ export interface ReplicatorDeps {
 /** Side file retries without side.ack: 60 s doubling up to 30 min. */
 export const SIDE_RETRY_MIN_MS = 60_000;
 export const SIDE_RETRY_MAX_MS = 30 * 60_000;
+
+/** Slowest link a chunk is expected to cross (bytes/s): the retry time of an unacked chunk grows with its size. */
+export const REPL_MIN_RATE = 16 * 1024;
+/** Ceiling of the retry time of an unacked chunk after repeated misses. */
+export const REPL_RETRY_MAX_MS = 10 * 60_000;
+/** Unacked replication bytes per connection: command replies and pongs share the TCP queue with them. */
+export const REPL_MAX_INFLIGHT_BYTES = 1024 * 1024;
+/** Misses counted per file: the retry time is capped by then anyway, the bound keeps `2 ** misses` finite. */
+const REPL_MAX_MISSES = 10;
 
 const SESSION_FILE = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$/;
 const SESSION_DIR = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
@@ -107,6 +120,10 @@ export class Replicator {
   private timers: NodeJS.Timeout[] = [];
   private watcher: FSWatcher | null = null;
   private busy = false;
+  /** Bytes of chunks sent and not acked yet, all files: command replies and pongs share their TCP queue. */
+  private unackedBytes = 0;
+  /** Set by pump when the unacked ceiling stopped it: the rest of the pass would only read files in vain. */
+  private capped = false;
   private tokens: number;
   private lastRefill: number;
   private walked = false;
@@ -165,7 +182,7 @@ export class Replicator {
     for (const c of cursors) this.cursors.set(this.key(c.relPath), { generation: c.generation, ackedLine: c.ackedLine, ackedByte: c.ackedByte });
     for (const [k, f] of this.files) {
       f.cursor = this.cursors.get(k) ?? { generation: 0, ackedLine: 0, ackedByte: 0 };
-      f.inflight = false;
+      this.clearInflight(f);
     }
     this.filesListSent = false;
     if (this.walked) this.sendFilesList();
@@ -214,7 +231,7 @@ export class Replicator {
 
   onDisconnected(): void {
     this.connected = false;
-    for (const f of this.files.values()) f.inflight = false;
+    for (const f of this.files.values()) this.clearInflight(f);
   }
 
   onAck(a: { relPath: string } & Cursor): void {
@@ -224,7 +241,21 @@ export class Replicator {
     const f = this.files.get(k);
     if (!f) return;
     f.cursor = c;
+    this.clearInflight(f);
+  }
+
+  /** The chunk is settled (acked) or void (reconnect): no bytes in flight, the retry time starts over. */
+  private clearInflight(f: FileState): void {
+    if (f.inflight) this.unackedBytes -= f.inflightBytes;
     f.inflight = false;
+    f.inflightBytes = 0;
+    f.misses = 0;
+  }
+
+  /** When an unacked chunk is sent again: base + size at the slowest expected rate, doubled per miss, capped. */
+  private retryDelayMs(f: FileState): number {
+    const base = (this.d.ackTimeoutMs ?? 30_000) + (f.inflightBytes / REPL_MIN_RATE) * 1000;
+    return Math.min(REPL_RETRY_MAX_MS, base * 2 ** f.misses);
   }
 
   /** D4: the list of transcripts in pages of ≤5000 after welcome (hello.files stays empty). */
@@ -288,6 +319,8 @@ export class Replicator {
         cursor: this.cursors.get(k) ?? { generation: 0, ackedLine: 0, ackedByte: 0 },
         inflight: false,
         inflightAt: 0,
+        inflightBytes: 0,
+        misses: 0,
         metaSent: false,
       };
       this.files.set(k, f);
@@ -385,23 +418,31 @@ export class Replicator {
     this.busy = true;
     try {
       const now = this.now();
+      this.capped = false;
       this.refill(now);
       for (const [sid, until] of this.priority) if (until !== null && now > until) this.priority.delete(sid);
       const live = [...this.files.values()].filter(f => this.priority.has(f.sessionId));
       for (const f of live) await this.refresh(f);
       for (const f of this.files.values()) {
-        if (f.inflight && now - f.inflightAt > (this.d.ackTimeoutMs ?? 30_000)) {
-          this.d.log.warn('no repl.ack, sending the chunk again', { relPath: f.relPath });
+        if (f.inflight && now - f.inflightAt > this.retryDelayMs(f)) {
+          this.d.log.warn('no repl.ack, sending the chunk again', { relPath: f.relPath, bytes: f.inflightBytes, misses: f.misses + 1 });
+          // The old copy may still sit in a queue below: it is no longer counted, the new one is.
+          this.unackedBytes -= f.inflightBytes;
           f.inflight = false;
+          f.inflightBytes = 0;
+          f.misses = Math.min(f.misses + 1, REPL_MAX_MISSES);
         }
       }
       const pending = (f: FileState) => !f.inflight && f.size >= 0 && f.size !== f.cursor.ackedByte;
-      for (const f of live.filter(pending)) await this.pump(f, now, false);
+      for (const f of live.filter(pending)) {
+        if (this.capped) break;
+        await this.pump(f, now, false);
+      }
       // History: freshest first, a few files at a time, within the byte budget.
       let inflight = [...this.files.values()].filter(f => f.inflight && !this.priority.has(f.sessionId)).length;
       const history = [...this.files.values()].filter(f => !this.priority.has(f.sessionId) && pending(f)).sort((a, b) => b.mtimeMs - a.mtimeMs);
       for (const f of history) {
-        if (inflight >= (this.d.maxInflight ?? 8) || this.tokens <= 0) break;
+        if (inflight >= (this.d.maxInflight ?? 8) || this.tokens <= 0 || this.capped) break;
         if (await this.pump(f, now, true)) inflight++;
       }
     } catch (err) {
@@ -419,36 +460,46 @@ export class Replicator {
 
   /** Sends the next chunk of a file; true if something was sent. */
   private async pump(f: FileState, now: number, limited: boolean): Promise<boolean> {
-    let rewrite = false;
-    if (f.size < f.cursor.ackedByte) {
-      // Truncated or replaced: the hub drops the previous generation.
-      f.cursor = { generation: f.cursor.generation + 1, ackedLine: 0, ackedByte: 0 };
-      rewrite = true;
+    // Command replies and pongs wait in the same TCP queue: no new chunk while enough is unacked (a lone chunk always goes).
+    if (this.unackedBytes >= REPL_MAX_INFLIGHT_BYTES) {
+      this.capped = true;
+      return false;
     }
+    // Truncated or replaced: the hub drops the previous generation. The cursor changes only once the chunk is sent.
+    const rewrite = f.size < f.cursor.ackedByte;
+    const cursor = rewrite ? { generation: f.cursor.generation + 1, ackedLine: 0, ackedByte: 0 } : f.cursor;
     let chunk;
     try {
-      chunk = await readLines(f.abs, f.cursor.ackedByte, f.size);
+      chunk = await readLines(f.abs, cursor.ackedByte, f.size);
     } catch {
       return false;
     }
     if (!chunk || (chunk.lines.length === 0 && !rewrite)) return false;
+    const chunkBytes = chunk.endByte - cursor.ackedByte;
+    if (this.unackedBytes > 0 && this.unackedBytes + chunkBytes > REPL_MAX_INFLIGHT_BYTES) {
+      this.capped = true;
+      return false;
+    }
     if (chunk.skipped) this.d.log.warn('line longer than the limit replaced by a marker', { relPath: f.relPath, bytes: chunk.skipped });
     const sent = this.d.send('repl.chunk', {
       relPath: f.relPath,
       kind: f.kind,
       sessionId: f.sessionId,
       ...(f.agentId ? { agentId: f.agentId } : {}),
-      generation: f.cursor.generation,
-      fromLine: f.cursor.ackedLine,
-      fromByte: f.cursor.ackedByte,
+      generation: cursor.generation,
+      fromLine: cursor.ackedLine,
+      fromByte: cursor.ackedByte,
       lines: chunk.lines,
       endByte: chunk.endByte,
       ...(rewrite ? { rewrite: true } : {}),
     });
     if (!sent) return false;
+    f.cursor = cursor;
     f.inflight = true;
     f.inflightAt = now;
-    if (limited) this.tokens -= chunk.endByte - f.cursor.ackedByte;
+    f.inflightBytes = chunkBytes;
+    this.unackedBytes += chunkBytes;
+    if (limited) this.tokens -= chunkBytes;
     if (f.kind === 'main' && !f.metaSent) void this.sendMeta(f, chunk.lines);
     return true;
   }

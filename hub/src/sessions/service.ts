@@ -66,7 +66,7 @@ import type { HubBus } from '../bus.js';
 import { CommandError, type AgentConnection, type AgentGateway } from '../runners/agentGateway.js';
 import type { UiGateway } from '../ui/uiGateway.js';
 import { getRunner, type RunnerRow } from '../runners/repo.js';
-import { listDisabledServers } from '../mcp/repo.js';
+import { deleteSessionGatewayStatuses, listDisabledServers } from '../mcp/repo.js';
 import { runnerCapabilities, runnerProvider, runnerProviders, type ProviderSource } from '../runners/providerRegistry.js';
 import {
   addNote,
@@ -2585,6 +2585,9 @@ export class SessionService {
     if (!r) throw new HttpError(404, 'not_found');
     const view = this.view(r);
     this.o.ui.broadcast(r.user_id, { type: 'session.upsert', session: view, activeVisible: this.o.ui.isActiveVisible(r.user_id, id) });
+    // mcp-status-actualization D2a: a session without a process (asleep, closed, crashed) holds no MCP gateway rows
+    if (!r.process_alive)
+      await deleteSessionGatewayStatuses(this.o.db, r.user_id, id).catch((err: unknown) => this.o.log.warn({ err: (err as Error).message, sessionId: id }, 'mcp gateway statuses cleanup failed'));
     try {
       this.o.push?.observe(r, view);
     } catch (err) {

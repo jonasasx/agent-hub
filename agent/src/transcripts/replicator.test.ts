@@ -1,6 +1,6 @@
 // Task 3.3 (agent side): discovery, transcript list, one key for C--/c-- directories, priority and rate limit,
 // rewrite, ack timeout; integration: catch-up after a disconnect without duplicates.
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -206,6 +206,163 @@ describe('Replicator', () => {
     await r.tick();
     expect(chunks(sent)[2]).toMatchObject({ generation: 1, fromLine: 0, lines: [line(sid, 7)] });
     appendFileSync(f, ''); // keep the file
+  });
+
+  it('replication-backpressure: the retry time of an unacked chunk grows with its size, doubles per miss and starts over after repl.ack', async () => {
+    const { r, sent, projects, advance } = setup('retry-adaptive');
+    mkdirSync(join(projects, 'p'));
+    const sid = randomUUID();
+    const f = join(projects, 'p', `${sid}.jsonl`);
+    writeFileSync(
+      f,
+      `${'x'.repeat(400 * 1024)}
+`,
+    );
+    await r.walk();
+    r.onWelcome([]);
+    await r.tick();
+    expect(chunks(sent)).toHaveLength(1);
+    // 30 s + 400 KiB at 16 KiB/s = 55 s: nothing is sent again at 30 s
+    advance(30_000);
+    await r.tick();
+    expect(chunks(sent)).toHaveLength(1);
+    advance(26_000);
+    await r.tick();
+    expect(chunks(sent)).toHaveLength(2);
+    // one miss: the time doubles to 110 s
+    advance(100_000);
+    await r.tick();
+    expect(chunks(sent)).toHaveLength(2);
+    advance(11_000);
+    await r.tick();
+    expect(chunks(sent)).toHaveLength(3);
+    // an ack starts the time over: a small chunk is sent again after the base 30 s
+    const c = chunks(sent)[2]!;
+    r.onAck({ relPath: c.relPath as string, generation: 0, ackedLine: 1, ackedByte: c.endByte as number });
+    appendFileSync(
+      f,
+      `${line(sid, 1)}
+`,
+    );
+    await r.walk();
+    await r.tick();
+    expect(chunks(sent)).toHaveLength(4);
+    advance(31_000);
+    await r.tick();
+    expect(chunks(sent)).toHaveLength(5);
+  });
+
+  it('replication-backpressure: unacked chunks are capped at 1 MiB per connection; a lone oversized chunk still goes', async () => {
+    const { r, sent, projects } = setup('inflight-cap');
+    mkdirSync(join(projects, 'p'));
+    for (let i = 0; i < 3; i++)
+      writeFileSync(
+        join(projects, 'p', `${randomUUID()}.jsonl`),
+        `${'x'.repeat(600 * 1024)}
+`,
+      );
+    await r.walk();
+    r.onWelcome([]);
+    await r.tick();
+    // 600 KiB in flight, the next 600 KiB would pass 1 MiB: it waits
+    expect(chunks(sent)).toHaveLength(1);
+    const c = chunks(sent)[0]!;
+    r.onAck({ relPath: c.relPath as string, generation: 0, ackedLine: 1, ackedByte: c.endByte as number });
+    await r.tick();
+    expect(chunks(sent)).toHaveLength(2);
+
+    const lone = setup('inflight-lone');
+    mkdirSync(join(lone.projects, 'p'));
+    writeFileSync(
+      join(lone.projects, 'p', `${randomUUID()}.jsonl`),
+      `${'y'.repeat(1536 * 1024)}
+`,
+    );
+    await lone.r.walk();
+    lone.r.onWelcome([]);
+    await lone.r.tick();
+    expect(chunks(lone.sent)).toHaveLength(1); // 1.5 MiB with nothing in flight
+  });
+
+  it('replication-backpressure: a chunk sent again is counted once; its ack frees the ceiling for the others', async () => {
+    const { r, sent, projects, advance } = setup('inflight-retry');
+    mkdirSync(join(projects, 'p'));
+    for (let i = 0; i < 2; i++)
+      writeFileSync(
+        join(projects, 'p', `${randomUUID()}.jsonl`),
+        `${'x'.repeat(600 * 1024)}
+`,
+      );
+    await r.walk();
+    r.onWelcome([]);
+    await r.tick();
+    expect(chunks(sent)).toHaveLength(1);
+    advance(68_000); // 30 s + 600 KiB at 16 KiB/s = 67.5 s
+    await r.tick();
+    expect(chunks(sent)).toHaveLength(2); // the same chunk again, the other file still waits
+    expect(chunks(sent)[1]!.relPath).toBe(chunks(sent)[0]!.relPath);
+    const c = chunks(sent)[1]!;
+    r.onAck({ relPath: c.relPath as string, generation: 0, ackedLine: 1, ackedByte: c.endByte as number });
+    await r.tick();
+    expect(chunks(sent)).toHaveLength(3); // a leak in the count would keep it back
+    expect(chunks(sent)[2]!.relPath).not.toBe(c.relPath);
+  });
+
+  it('replication-backpressure: a reconnect clears the unacked count', async () => {
+    const { r, sent, projects } = setup('inflight-reconnect');
+    mkdirSync(join(projects, 'p'));
+    for (let i = 0; i < 3; i++)
+      writeFileSync(
+        join(projects, 'p', `${randomUUID()}.jsonl`),
+        `${'x'.repeat(400 * 1024)}
+`,
+      );
+    await r.walk();
+    r.onWelcome([]);
+    await r.tick();
+    expect(chunks(sent)).toHaveLength(2); // 2 × 400 KiB, the third would pass 1 MiB
+    r.onDisconnected();
+    r.onWelcome([]);
+    await r.tick();
+    expect(chunks(sent)).toHaveLength(4); // a count kept over the reconnect would send nothing
+  });
+
+  it('replication-backpressure: a truncated file blocked by the ceiling is still sent as a rewrite afterwards', async () => {
+    const { r, sent, projects } = setup('inflight-rewrite');
+    mkdirSync(join(projects, 'p'));
+    const sid = randomUUID();
+    const f = join(projects, 'p', `${sid}.jsonl`);
+    writeFileSync(
+      f,
+      `${line(sid, 1)}
+${line(sid, 2)}
+${line(sid, 3)}
+`,
+    );
+    await r.walk();
+    r.onWelcome([]);
+    await r.tick();
+    const first = chunks(sent)[0]!;
+    r.onAck({ relPath: first.relPath as string, generation: 0, ackedLine: 3, ackedByte: first.endByte as number });
+    writeFileSync(
+      f,
+      `${line(sid, 9)}
+`,
+    );
+    const big = join(projects, 'p', `${randomUUID()}.jsonl`);
+    writeFileSync(
+      big,
+      `${'y'.repeat(1536 * 1024)}
+`,
+    );
+    utimesSync(big, new Date(Date.now() + 60_000), new Date(Date.now() + 60_000)); // the newest: goes first
+    await r.walk();
+    await r.tick();
+    expect(chunks(sent)).toHaveLength(2); // the lone 1.5 MiB chunk holds the ceiling, the truncated file waits
+    const bigChunk = chunks(sent)[1]!;
+    r.onAck({ relPath: bigChunk.relPath as string, generation: 0, ackedLine: 1, ackedByte: bigChunk.endByte as number });
+    await r.tick();
+    expect(chunks(sent)[2]).toMatchObject({ generation: 1, fromLine: 0, fromByte: 0, rewrite: true, lines: [line(sid, 9)] });
   });
 
   it('side files: retries without side.ack back off 60 s → 2 min → … ≤30 min; side.reject stops them until the file changes', async () => {

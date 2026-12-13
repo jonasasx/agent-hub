@@ -17,6 +17,7 @@ const USER_TABLES = [
   'mcp_registry_audit',
 ];
 const ALLOWED: Array<[file: string, fragment: string, reason: string]> = [
+  ['repo.ts', "observed_at', '<', month", 'the hourly cleanup of stale gateway rows runs over all users by age and by the liveness of the session (mcp-status-actualization D4)'],
   ['registry.ts', "deleteFrom('mcp_gateway_statuses')", 'the server and runner are checked against the authenticated owner before deleting the scoped status'],
 ];
 

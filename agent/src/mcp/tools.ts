@@ -1,4 +1,4 @@
-import { mcpDraftCreateSchema, mcpDraftUpdateSchema, mcpMachineScopeInputSchema, mcpSecretInputSchema } from '@agent-hub/shared';
+import { mcpDraftCreateSchema, mcpDraftUpdateSchema, mcpMachineScopeInputSchema, mcpSecretInputSchema, type McpDraftResult } from '@agent-hub/shared';
 import { z } from 'zod';
 import type { PeerToolDef, ToolResult } from '../peers/tools.js';
 import type { McpDraftClient } from './draftClient.js';
@@ -8,6 +8,13 @@ const ok = (value: unknown, secrets: string[] = []): ToolResult => {
   for (const secret of secrets) if (secret.length >= 1) text = text.split(secret).join('[redacted]');
   return { content: [{ type: 'text', text }] };
 };
+/** mcp-confirm-link: the model gets the clickable `confirmationLink` and not the bare hub path, which it would print as plain text. */
+const withLink = (payload: McpDraftResult): McpDraftResult => {
+  if (!payload.result?.confirmationLink) return payload;
+  const { confirmationUrl: _bare, ...result } = payload.result;
+  return { ...payload, result };
+};
+const LINK_NOTE = 'Put confirmationLink into your reply verbatim, as it is, not in backticks and without any hub path like /s/…; the user clicks it to confirm. ';
 const fail = (message: string): ToolResult => ({ content: [{ type: 'text', text: message }], isError: true });
 
 /** Owner-scoped registry draft tools exposed by the in-process agent-hub MCP server. */
@@ -19,6 +26,7 @@ export function mcpDraftTools(sessionId: string, machineId: string, client: Pick
       description:
         'Create and immediately validate an MCP registry draft. Return the tools or a safe validation status, draftId, and confirmation link. ' +
         'This does not connect or publish the server; the user must confirm in the hub. ' +
+        LINK_NOTE +
         'Pass secret values as secrets:[{name,value}], and reference them in env or headers with {kind:"secret-name",name}. ' +
         'Use urlSecretName for URL credentials. machineScope is optional; by default the server is available only on this machine. ' +
         'Set allMachines:true with machineIds:[] to share it, or set allMachines:false and include at least one machineId. ' +
@@ -38,7 +46,7 @@ export function mcpDraftTools(sessionId: string, machineId: string, client: Pick
         };
         try {
           return ok(
-            await client.request({ sessionId, op: 'add', payload: { server: scopedServer, ...(args.secrets ? { secrets: args.secrets } : {}) } } as Parameters<McpDraftClient['request']>[0]),
+            withLink(await client.request({ sessionId, op: 'add', payload: { server: scopedServer, ...(args.secrets ? { secrets: args.secrets } : {}) } } as Parameters<McpDraftClient['request']>[0])),
             secrets,
           );
         } catch {
@@ -64,6 +72,7 @@ export function mcpDraftTools(sessionId: string, machineId: string, client: Pick
       description:
         'Edit an existing registry draft with draftId, or create a revision-bound candidate for a connected server with serverId. ' +
         'Provide exactly one id and its current revision. The candidate is immediately validated and remains unpublished until hub confirmation. ' +
+        LINK_NOTE +
         'Pass secret values in update.secrets:[{name,value}], and reference them in env or headers with {kind:"secret-name",name}. ' +
         'Use urlSecretName for URL credentials. For machineScope, set allMachines:true with machineIds:[], or include at least one machineId when false. Never invent secretIds.',
       shape: { draftId: z.guid().optional(), serverId: z.guid().optional(), update: mcpDraftUpdateSchema },
@@ -76,7 +85,7 @@ export function mcpDraftTools(sessionId: string, machineId: string, client: Pick
         }
         try {
           const target = typeof args.draftId === 'string' ? { draftId: args.draftId } : { serverId: String(args.serverId) };
-          return ok(await client.request({ sessionId, op: 'update', payload: { ...target, update } } as Parameters<McpDraftClient['request']>[0]), secrets);
+          return ok(withLink(await client.request({ sessionId, op: 'update', payload: { ...target, update } } as Parameters<McpDraftClient['request']>[0])), secrets);
         } catch {
           return fail('MCP draft service is unavailable; no changes were applied.');
         }
@@ -86,14 +95,21 @@ export function mcpDraftTools(sessionId: string, machineId: string, client: Pick
       name: 'mcp_remove',
       description:
         'Delete an MCP server from the registry immediately, without confirmation in the hub. Pass serverId and its current revision from mcp_list; ' +
-        'a stale revision is rejected with revision_conflict. Secrets and OAuth tokens of the server are deleted with it. Drafts are not removed by this tool.',
-      shape: { serverId: z.guid(), revision: z.number().int().nonnegative() },
+        'a stale revision is rejected with revision_conflict. Secrets and OAuth tokens of the server are deleted with it. ' +
+        'To discard a draft that was never connected (draftId from mcp_list), pass draftId alone.',
+      shape: { serverId: z.guid().optional(), revision: z.number().int().nonnegative().optional(), draftId: z.guid().optional() },
       readOnly: false,
       run: async args => {
+        const byServer = typeof args.serverId === 'string' && typeof args.revision === 'number';
+        const byDraft = typeof args.draftId === 'string';
+        if (byServer === byDraft || (typeof args.serverId === 'string') !== (typeof args.revision === 'number')) {
+          return fail('Provide either serverId with its revision, or draftId alone.');
+        }
         try {
-          return ok(await client.request({ sessionId, op: 'remove', payload: { serverId: String(args.serverId), revision: Number(args.revision) } } as Parameters<McpDraftClient['request']>[0]));
+          const payload = byDraft ? { draftId: String(args.draftId) } : { serverId: String(args.serverId), revision: Number(args.revision) };
+          return ok(await client.request({ sessionId, op: 'remove', payload } as Parameters<McpDraftClient['request']>[0]));
         } catch {
-          return fail('MCP draft service is unavailable; no server was removed.');
+          return fail('MCP draft service is unavailable; nothing was removed.');
         }
       },
     },

@@ -163,4 +163,35 @@ describe('fs/download (integration)', () => {
     expect(bad.statusCode).toBe(400);
     expect(bad.json()).toMatchObject({ error: 'invalid_path' });
   });
+
+  // change `file-live-refresh`: fs/stat is what the viewer polls to see a change
+  it('answers the size and mtime of a file with one command of length 0 and no content', async () => {
+    const f = put('/home/test/live.md', 321, 7777);
+    const before = chunks().length;
+    const r = await get(`/api/runners/vm/fs/stat?path=${enc(f.path)}`);
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toEqual({ size: 321, mtimeMs: 7777 });
+    expect(r.headers['cache-control']).toBe('private, no-store');
+    const sent = chunks().slice(before);
+    expect(sent.map(c => [c.payload.offset, c.payload.length])).toEqual([[0, 0]]);
+    f.mtimeMs = 8888;
+    expect((await get(`/api/runners/vm/fs/stat?path=${enc(f.path)}`)).json()).toEqual({ size: 321, mtimeMs: 8888 });
+  });
+
+  it('refuses stat of a secret and of a missing file, and for an agent without fs.download sends nothing', async () => {
+    expect((await get(`/api/runners/vm/fs/stat?path=${enc('/home/test/.ssh/id_rsa')}`)).json()).toMatchObject({ error: 'restricted' });
+    expect((await get(`/api/runners/vm/fs/stat?path=${enc('/home/test/nothing.md')}`)).json()).toMatchObject({ error: 'not_found' });
+    const before = commands.length;
+    const old = await get(`/api/runners/hp/fs/stat?path=${enc('/home/old/a.md')}`);
+    expect(old.statusCode).toBe(409);
+    expect(old.json()).toMatchObject({ error: 'capability_unavailable' });
+    expect(commands.length).toBe(before);
+  });
+
+  it('polls of stat have their own budget: they do not eat the 60 requests per minute of the tree and the viewer', async () => {
+    const f = put('/home/test/poll.md', 5);
+    for (let i = 0; i < 70; i += 1) expect((await get(`/api/runners/vm/fs/stat?path=${enc(f.path)}`)).statusCode).toBe(200);
+    // the scripted agent answers fs.list with nothing useful (502): what matters is that the budget of the tree is not spent
+    expect((await get(`/api/runners/vm/fs/list`)).statusCode).not.toBe(429);
+  });
 });

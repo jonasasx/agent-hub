@@ -57,6 +57,17 @@ export function ImportSection({ machines, onImported }: { machines: MachineOptio
   );
 }
 
+/**
+ * The sign-in block belongs to servers that really need authorization: a pre-registered client, a sign-in status the hub already keeps
+ * (a check that answered 401 at connect time, a past sign-in, an imported OAuth client) or a gateway that got 401 from the upstream.
+ * An open HTTP server has none of them, so the block (and a DCR attempt it would start) stays hidden; «Показать вход» is the way out of a miss.
+ */
+export function needsOAuthControl(server: McpRegistryResponse['servers'][number], status: McpRegistryStatus): boolean {
+  if (server.oauthClientId) return true;
+  if (status.oauth?.some(item => item.serverId === server.id && item.state !== 'not-required')) return true;
+  return status.gateways.some(row => row.serverId === server.id && row.reason?.kind === 'upstream' && row.reason.httpStatus === 401);
+}
+
 export function ServerRow({
   server,
   status,
@@ -91,6 +102,8 @@ export function ServerRow({
 }) {
   const t = useT();
   const ref = useRef<HTMLElement>(null);
+  const [loginRevealed, setLoginRevealed] = useState(false);
+  const showLogin = server.transport === 'http' && (loginRevealed || needsOAuthControl(server, status));
   useEffect(() => {
     if (!focused) return;
     ref.current?.scrollIntoView?.({ block: 'center' });
@@ -123,7 +136,7 @@ export function ServerRow({
       </p>
       {server.url && <code className="mcp-target">{server.url}</code>}
       <SecretList secrets={server.secrets} />
-      {server.transport === 'http' && <RegistryOAuthControl server={server} status={status} onRefreshStatus={onRefreshStatus} />}
+      {showLogin && <RegistryOAuthControl server={server} status={status} onRefreshStatus={onRefreshStatus} />}
       <GatewayList serverId={server.id} serverName={server.name} status={status} rows={gatewayRows} />
       <ServerMachineList server={server} machines={machines} onOverride={onMachineOverride} />
       <ServerConfigEditor server={server} machines={machines} onSave={onUpdate} />
@@ -132,6 +145,11 @@ export function ServerRow({
         <button className="btn ghost" onClick={() => onToggle(server.id, { revision: server.revision, enabled: !server.enabled })}>
           {server.enabled ? t('mcp.list.server.disableAll') : t('mcp.list.server.enableAll')}
         </button>
+        {server.transport === 'http' && !showLogin && (
+          <button className="btn ghost" onClick={() => setLoginRevealed(true)}>
+            {t('mcp.list.server.showLogin')}
+          </button>
+        )}
         <button className="btn ghost" onClick={rename}>
           {t('mcp.list.server.rename')}
         </button>
@@ -606,7 +624,15 @@ function GatewayList({ serverId, serverName, status, rows: showRows }: { serverI
   );
 }
 
-export function DraftList({ drafts, onContinue }: { drafts: McpRegistryResponse['drafts']; onContinue: (draft: McpRegistryDraftView) => void }) {
+export function DraftList({
+  drafts,
+  onContinue,
+  onDiscard,
+}: {
+  drafts: McpRegistryResponse['drafts'];
+  onContinue: (draft: McpRegistryDraftView) => void;
+  onDiscard: (draft: McpRegistryDraftView) => void;
+}) {
   const t = useT();
   if (drafts.length === 0) return null;
   return (
@@ -620,6 +646,9 @@ export function DraftList({ drafts, onContinue }: { drafts: McpRegistryResponse[
           </div>
           <button className="btn" onClick={() => onContinue(draft)}>
             {t('mcp.list.drafts.continue')}
+          </button>
+          <button className="btn" onClick={() => onDiscard(draft)}>
+            {t('mcp.list.drafts.discard')}
           </button>
         </div>
       ))}

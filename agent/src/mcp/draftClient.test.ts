@@ -22,6 +22,29 @@ describe('McpDraftClient and MCP registry tools', () => {
     await expect(pending).rejects.toThrow('hub connection lost');
   });
 
+  it('mcp_add hands the model the clickable confirmationLink and not the bare hub path', async () => {
+    const sessionId = '00000000-0000-4000-8000-000000000001';
+    const request = vi.fn(async () => ({
+      requestId: '00000000-0000-4000-8000-000000000004',
+      ok: true as const,
+      result: {
+        draftId: '00000000-0000-4000-8000-000000000006',
+        revision: 1,
+        validation: { ok: true, status: 'checked' as const, tools: [], oauthRequired: false },
+        confirmationUrl: `/s/${sessionId}?mcp=1`,
+        confirmationLink: `[Open MCP panel](session:${sessionId}?panel=mcp)`,
+      },
+    }));
+    const tools = mcpDraftTools(sessionId, 'vm', { request });
+    const result = await runPeerTool(tools, 'mcp_add', {
+      server: { name: 'sample', enabled: true, transport: 'http', mode: 'remote', url: 'https://mcp.example.test/mcp', machineScope: { allMachines: true, machineIds: [] }, projectIds: [] },
+    });
+    const text = result.content[0]?.text ?? '';
+    expect(text).toContain(`[Open MCP panel](session:${sessionId}?panel=mcp)`);
+    expect(text).not.toContain('confirmationUrl');
+    expect(text).not.toContain('/s/');
+  });
+
   it('scopes mcp_add to the caller session and redacts write-only secret values from results', async () => {
     const request = vi.fn(async (input: Parameters<McpDraftClient['request']>[0]) => {
       if (input.op !== 'add') throw new Error('expected add draft request');
@@ -93,6 +116,19 @@ describe('McpDraftClient and MCP registry tools', () => {
     expect(JSON.stringify(conflict)).toContain('revision_conflict');
     const unavailable = await runPeerTool(tools, 'mcp_remove', { serverId, revision: 3 });
     expect(unavailable).toMatchObject({ isError: true });
+  });
+
+  it('mcp_remove with draftId discards a draft; serverId without revision, or both ids, are refused before the hub is asked', async () => {
+    const sessionId = '00000000-0000-4000-8000-000000000001';
+    const draftId = '00000000-0000-4000-8000-000000000007';
+    const request = vi.fn().mockResolvedValue({ requestId: '00000000-0000-4000-8000-000000000008', ok: true, result: { removed: { id: draftId, name: 'zz' }, message: 'Removed MCP draft "zz"' } });
+    const tools = mcpDraftTools(sessionId, 'vm', { request });
+    const removed = await runPeerTool(tools, 'mcp_remove', { draftId });
+    expect(request).toHaveBeenCalledWith({ sessionId, op: 'remove', payload: { draftId } });
+    expect(JSON.stringify(removed)).toContain('Removed MCP draft');
+    expect(await runPeerTool(tools, 'mcp_remove', { serverId: draftId })).toMatchObject({ isError: true });
+    expect(await runPeerTool(tools, 'mcp_remove', { draftId, serverId: draftId, revision: 1 })).toMatchObject({ isError: true });
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it('scopes mcp_list and mcp_update to the caller and redacts update secrets', async () => {
