@@ -71,7 +71,7 @@ body.side-resizing iframe { pointer-events: none; }
 /* status glyphs */
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; display: inline-block; }
 .dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); } .dot.warn { background: var(--warn); }
-.g-work { width: 11px; height: 11px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--info) 30%, transparent); border-top-color: var(--info); animation: spin .9s linear infinite; }
+.g-work { display: inline-block; flex: none; width: 11px; height: 11px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--info) 30%, transparent); border-top-color: var(--info); animation: spin .9s linear infinite; }
 .g-perm { width: 16px; height: 16px; border-radius: 5px; background: var(--warn); color: var(--accent-fg); font-size: 11px; font-weight: 700; display: grid; place-items: center; }
 .g-unread { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 .g-sleep { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--faint); }
