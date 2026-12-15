@@ -76,6 +76,9 @@ COPY --from=build /src/agent/release agent-release
 # install.sh / install.ps1 templates (__HUB_URL__ is substituted when served)
 COPY deploy/agent installers
 COPY --from=desktop-feed /feed desktop-updates
+# The hub runs node directly; the npm bundled in the base image carries its own copies of dependencies (cross-spawn) that the
+# image scan reports, and nothing here calls npm.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 USER node
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
