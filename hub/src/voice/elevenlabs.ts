@@ -2,7 +2,7 @@
 // Requirements: Эндпоинт распознавания; Приватность диктовки.
 // The key goes only into the `xi-api-key` header of outgoing requests; error messages never carry the audio or the text.
 
-import { EnvHttpProxyAgent } from 'undici';
+import { envFetch } from '../util/envFetch.js';
 
 /** Why a transcription failed (mapped to the hub's error codes by the route). */
 export type ScribeErrorKind = 'quota' | 'key' | 'upstream' | 'timeout' | 'aborted';
@@ -31,21 +31,7 @@ export interface ScribeOptions {
   fetch?: typeof fetch;
 }
 
-let proxyFetch: typeof fetch | undefined;
-
-/**
- * fetch through the proxy of the environment (HTTPS_PROXY / NO_PROXY): on a PaaS the egress gateway reaches
- * ElevenLabs, which geo-blocks the cluster NAT. Node's fetch ignores these variables without NODE_USE_ENV_PROXY,
- * so the proxy goes in as a dispatcher. Without the variables — plain fetch.
- */
-export function envFetch(env: NodeJS.ProcessEnv = process.env): typeof fetch {
-  if (!env.HTTPS_PROXY && !env.https_proxy) return fetch;
-  if (!proxyFetch) {
-    const dispatcher = new EnvHttpProxyAgent();
-    proxyFetch = (input, init) => fetch(input, { ...init, dispatcher } as RequestInit);
-  }
-  return proxyFetch;
-}
+export { envFetch };
 
 /** `detail.status` / `detail.code` values of ElevenLabs that mean «no credits left», whatever the HTTP status. */
 const QUOTA_CODES = new Set(['quota_exceeded', 'insufficient_credits']);

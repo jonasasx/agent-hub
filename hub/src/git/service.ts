@@ -17,6 +17,7 @@ import { HttpError } from '../sessions/service.js';
 import { managedError } from '../managed/messages.js';
 import { render } from '../i18n.js';
 import { keyed } from '../texts.js';
+import { envFetch } from '../util/envFetch.js';
 import type { ManagedLog } from '../managed/provider.js';
 
 export type GitHostRow = Selectable<GitHostsTable>;
@@ -104,7 +105,9 @@ export class GitService {
 
   constructor(private readonly o: GitServiceOptions) {
     this.now = o.now ?? (() => new Date());
-    this.fetch = o.fetch ?? fetch;
+    // The OAuth token requests go to the git host through the egress proxy of the environment (a PaaS opens
+    // internal hosts only there); without HTTPS_PROXY — plain fetch.
+    this.fetch = o.fetch ?? envFetch();
     o.bus.on('agent.message', (runnerId, m) => {
       if (m.type === 'git.credential.request') {
         void this.onRequest(runnerId, m.id, m.payload).catch((err: unknown) => o.log.error({ runnerId, err: (err as Error).message }, 'git credential request failed'));
