@@ -50,7 +50,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # written in Python) and uv. The packages follow the base image (its Debian release), not pinned versions: hadolint DL3008 is accepted here.
 # hadolint ignore=DL3008
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git python3 python3-pip python3-venv pipx openssh-client procps ca-certificates curl jq \
+ && apt-get install -y --no-install-recommends git python3 python3-pip python3-venv pipx openssh-client procps ca-certificates curl jq tini \
     chromium fonts-liberation fonts-noto-color-emoji \
  && rm -rf /var/lib/apt/lists/* \
  && userdel --remove node \
@@ -64,6 +64,11 @@ RUN pip install --no-cache-dir --break-system-packages "uv==0.13.17" \
 RUN printf '#!/bin/sh\nexec /usr/bin/chromium --no-sandbox --disable-dev-shm-usage --disable-gpu "$@"\n' > /usr/local/bin/chromium-headless \
  && chmod 0755 /usr/local/bin/chromium-headless \
  && chromium --version
+# The Playwright MCP server installed once for every user, pinned: the first `npx -y @playwright/mcp` of a user downloads it inside the first tool call and that call times out
+# (live acceptance of managed-open-access). The registry entry of a user is `playwright-mcp` without arguments.
+RUN npm install -g --no-audit --no-fund "@playwright/mcp@0.0.87" \
+ && npm cache clean --force \
+ && command -v playwright-mcp
 COPY --from=app /app /app
 # D8: git of every process of the machine asks the agent for credentials; the helper keeps the token in memory, never on disk.
 # `claude`, `codex` and `qwen` on PATH for the terminal: the same binaries the sessions run.
@@ -91,6 +96,8 @@ ENV NODE_ENV=production \
     PLAYWRIGHT_MCP_HEADLESS=true \
     PLAYWRIGHT_MCP_NO_SANDBOX=true \
     PATH=/home/agent/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# tini is PID 1: every Chromium of a browser session leaves processes that nobody reaps otherwise (zombies until the pod restarts)
 USER 1000:1000
 WORKDIR /home/agent
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["node", "/app/agent.mjs"]

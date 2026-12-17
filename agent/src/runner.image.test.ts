@@ -69,17 +69,19 @@ describe.skipIf(!RUN)('the image of a managed machine (D15)', () => {
         'uv --version | cut -d" " -f1',
         'pipx --version >/dev/null && echo pipx',
         'python3 -m venv /tmp/venv-check && echo venv',
-        'echo "$PLAYWRIGHT_MCP_BROWSER|$PLAYWRIGHT_MCP_EXECUTABLE_PATH|$PLAYWRIGHT_MCP_HEADLESS|$PLAYWRIGHT_MCP_NO_SANDBOX"',
+        'echo "$PLAYWRIGHT_MCP_BROWSER|$PLAYWRIGHT_MCP_EXECUTABLE_PATH|$PLAYWRIGHT_MCP_HEADLESS|$PLAYWRIGHT_MCP_NO_SANDBOX"; command -v playwright-mcp; command -v tini',
         // the wrapper is the browser of the Playwright MCP server: a page is rendered by a user without rights, no sandbox, no /dev/shm segment
         `/usr/local/bin/chromium-headless --headless=new --dump-dom 'data:text/html,<title>image-ok</title><p id=x>rendered</p>' 2>/dev/null | grep -o 'image-ok\\|rendered' | sort -u | tr '\\n' ' '`,
       ].join('; echo ---; '),
     );
     const [chromium, uv, pipx, venv, vars, page] = out.split('---\n').map(part => part.trim());
+    expect(vars).toContain('/usr/local/bin/playwright-mcp');
     expect(chromium).toBe('Chromium');
     expect(uv).toBe('uv');
     expect(pipx).toBe('pipx');
     expect(venv).toBe('venv');
-    expect(vars).toBe('chromium|/usr/local/bin/chromium-headless|true|true');
+    expect(vars).toContain('chromium|/usr/local/bin/chromium-headless|true|true');
+    expect(vars).toContain('/usr/bin/tini');
     expect(page).toBe('image-ok rendered');
   });
 

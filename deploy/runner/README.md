@@ -29,7 +29,8 @@ AGENT_HUB_IMAGE_TEST=1 npx vitest run --project agent agent/src/runner.image.tes
 | Credential helper git | `/app/bin/git-credential-agent-hub`, системный `credential.helper` в `/etc/gitconfig`, `credential.useHttpPath = true` |
 | `claude`, `codex`, `qwen` | `/usr/local/bin`, те же бинарники, что запускают сессии |
 | Инструменты сессий | `git`, `python3` (с `venv`), `pip`, `pipx`, `uv`, `node`/`npm`/`npx`, `openssh-client`, `procps`, `ca-certificates`, `curl`, `jq` |
-| Браузер | `chromium` и шрифты; `/usr/local/bin/chromium-headless` — обёртка без песочницы, без `/dev/shm`, без GPU; `PLAYWRIGHT_MCP_BROWSER`, `PLAYWRIGHT_MCP_EXECUTABLE_PATH`, `PLAYWRIGHT_MCP_HEADLESS`, `PLAYWRIGHT_MCP_NO_SANDBOX` заданы, поэтому `npx -y @playwright/mcp` работает без аргументов |
+| Браузер | `chromium` и шрифты; `/usr/local/bin/chromium-headless` — обёртка без песочницы, без `/dev/shm`, без GPU; `PLAYWRIGHT_MCP_BROWSER`, `PLAYWRIGHT_MCP_EXECUTABLE_PATH`, `PLAYWRIGHT_MCP_HEADLESS`, `PLAYWRIGHT_MCP_NO_SANDBOX` заданы, поэтому `npx -y @playwright/mcp` работает без аргументов; сам сервер `@playwright/mcp` уже установлен (`playwright-mcp`): в реестре команда `playwright-mcp` без аргументов, без загрузки при первом вызове (с `npx -y` первый вызов качает пакет и может не уложиться в срок вызова) |
+| Init | `tini` как PID 1 (`ENTRYPOINT`): процессы Chromium не остаются зомби |
 | Пользователь | `agent`, uid 1000, gid 1000, `HOME=/home/agent`, без `sudo` |
 | Пользовательские установки | `NPM_CONFIG_PREFIX=/home/agent/.local`, `PIP_BREAK_SYSTEM_PACKAGES=1` (`pip` вне виртуального окружения сам ставит в `~/.local`; `PIP_USER` не задан — он ломает `pipx` и `venv`), `/home/agent/.local/bin` первым в `PATH` |
 
