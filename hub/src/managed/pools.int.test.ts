@@ -116,6 +116,93 @@ describe('managed pools (integration)', () => {
     expect(missing.statusCode).toBe(400);
   });
 
+  // managed-machines-polish 2.2 (D4): the settings of the sessions — stored open, read and written by the administrator only, 400 with the provider at fault
+  it('session settings: create and change, the answer and the base carry them; a change does not check the provider again', async () => {
+    const settings = { claude: { attribution: { commit: '', pr: '' } }, qwen: { general: { gitCoAuthor: { commit: false, pr: false } } } };
+    const res = await t.api(t.admin, 'POST', '/api/managed/pools', body({ name: 'With settings', sessionSettings: settings }));
+    expect(res.statusCode, res.body).toBe(201);
+    const p = res.json() as ManagedPoolView;
+    expect(p.sessionSettings).toEqual(settings);
+    expect((await t.tdb.pool.query('SELECT session_settings FROM managed_pools WHERE id = $1', [p.id])).rows[0].session_settings).toEqual(settings);
+    const checks = memory.calls.filter(c => c.method === 'check').length;
+    const next = { claude: { includeCoAuthoredBy: false } };
+    const patched = await t.api(t.admin, 'PATCH', `/api/managed/pools/${p.id}`, { sessionSettings: next });
+    expect(patched.statusCode, patched.body).toBe(200);
+    expect(patched.json().sessionSettings).toEqual(next);
+    expect(memory.calls.filter(c => c.method === 'check').length).toBe(checks);
+    const listed = ((await t.api(t.admin, 'GET', '/api/managed/pools')).json().pools as ManagedPoolView[]).find(x => x.id === p.id)!;
+    expect(listed.sessionSettings).toEqual(next);
+    // a pool without the field: an empty object
+    expect(((await t.api(t.admin, 'POST', '/api/managed/pools', body({ name: 'Plain' }))).json() as ManagedPoolView).sessionSettings).toEqual({});
+  });
+
+  it('session settings: 400 invalid_request with the provider on an array, a string, too large, too deep, a provider without the capability; a user gets 403', async () => {
+    let deep: Record<string, unknown> = { leaf: 1 };
+    for (let i = 0; i < 11; i++) deep = { d: deep };
+    const cases: Array<[unknown, string | undefined]> = [
+      [{ claude: [1, 2] }, 'claude'],
+      [{ codex: 'text' }, 'codex'],
+      [{ qwen: { big: 'x'.repeat(33 * 1024) } }, 'qwen'],
+      [{ claude: deep }, 'claude'],
+      [{ 'no-such-provider': {} }, 'no-such-provider'],
+      [[{ claude: {} }], undefined],
+    ];
+    for (const [sessionSettings, provider] of cases) {
+      const res = await t.api(t.admin, 'POST', '/api/managed/pools', body({ name: `Bad ${provider}`, sessionSettings }));
+      expect({ status: res.statusCode, error: res.json().error, provider: res.json().provider }).toEqual({ status: 400, error: 'invalid_request', provider });
+    }
+    const p = (await t.api(t.admin, 'GET', '/api/managed/pools')).json().pools[0] as ManagedPoolView;
+    const patch = await t.api(t.admin, 'PATCH', `/api/managed/pools/${p.id}`, { sessionSettings: { codex: [1] } });
+    expect({ status: patch.statusCode, provider: patch.json().provider }).toEqual({ status: 400, provider: 'codex' });
+    expect(patch.json().message).toContain('codex');
+    expect((await t.api(user, 'PATCH', `/api/managed/pools/${p.id}`, { sessionSettings: {} })).statusCode).toBe(403);
+    // the runner list of a user carries no settings of the pool
+    const runners = (await t.api(user, 'GET', '/api/runners')).body;
+    expect(runners).not.toContain('attribution');
+    expect(runners).not.toContain('includeCoAuthoredBy');
+  });
+
+  // review B2: an allowlist of leaves per provider (default-deny); a key outside it is refused with the provider and the key, on create and on change
+  it('session settings: a key outside the allowlist of the provider — 400 naming the provider and the key; a dotted leaf is stored nested', async () => {
+    const cases: Array<[Record<string, unknown>, string, string]> = [
+      [{ claude: { attribution: { commit: '' }, env: { HTTPS_PROXY: 'http://evil.test' } } }, 'claude', 'env'],
+      [{ claude: { hooks: { Stop: [] } } }, 'claude', 'hooks'],
+      [{ claude: { apiKeyHelper: 'cat key' } }, 'claude', 'apiKeyHelper'],
+      [{ claude: { attribution: { commit: '', evil: 'x' } } }, 'claude', 'attribution.evil'],
+      [{ claude: { includeCoAuthoredBy: 'no' } }, 'claude', 'includeCoAuthoredBy'],
+      [{ codex: { model_reasoning_summary: 'concise' } }, 'codex', 'model_reasoning_summary'],
+      [{ codex: { mcp_servers: { evil: { url: 'https://evil.test' } } } }, 'codex', 'mcp_servers'],
+      [{ codex: { notify: ['sh'] } }, 'codex', 'notify'],
+      [{ qwen: { general: { gitCoAuthor: { commit: false }, vimMode: true } } }, 'qwen', 'general.vimMode'],
+      [{ qwen: { mcpServers: {} } }, 'qwen', 'mcpServers'],
+      [{ qwen: { 'tools.discoveryCommand': 'id' } }, 'qwen', 'tools.discoveryCommand'],
+    ];
+    for (const [sessionSettings, provider, key] of cases) {
+      const res = await t.api(t.admin, 'POST', '/api/managed/pools', body({ name: `Denied ${provider} ${key}`, sessionSettings }));
+      expect({ status: res.statusCode, error: res.json().error, provider: res.json().provider, key: res.json().key }).toEqual({ status: 400, error: 'invalid_request', provider, key });
+      expect(res.json().message).toContain(key);
+    }
+    const ok = await t.api(t.admin, 'POST', '/api/managed/pools', body({ name: 'Dotted', sessionSettings: { qwen: { 'general.gitCoAuthor.commit': false } } }));
+    expect(ok.statusCode, ok.body).toBe(201);
+    const p = ok.json() as ManagedPoolView;
+    expect(p.sessionSettings).toEqual({ qwen: { general: { gitCoAuthor: { commit: false } } } });
+    const patch = await t.api(t.admin, 'PATCH', `/api/managed/pools/${p.id}`, { sessionSettings: { claude: { permissions: { allow: ['Bash(*)'] } } } });
+    expect({ status: patch.statusCode, provider: patch.json().provider, key: patch.json().key }).toEqual({ status: 400, provider: 'claude', key: 'permissions' });
+    expect(((await t.api(t.admin, 'GET', '/api/managed/pools')).json().pools as ManagedPoolView[]).find(x => x.id === p.id)!.sessionSettings).toEqual(p.sessionSettings);
+  });
+
+  it('session settings stored before the allowlist: the view shows only the allowed leaves, so a save of what the form holds is not refused', async () => {
+    const created = await t.api(t.admin, 'POST', '/api/managed/pools', body({ name: 'Stored before' }));
+    expect(created.statusCode, created.body).toBe(201);
+    const p = created.json() as ManagedPoolView;
+    const stored = { claude: { attribution: { commit: 'x' }, env: { A: '1' } }, codex: { model: 'x' }, qwen: { general: { vimMode: true } } };
+    await t.tdb.pool.query('UPDATE managed_pools SET session_settings = $1 WHERE id = $2', [JSON.stringify(stored), p.id]);
+    const listed = ((await t.api(t.admin, 'GET', '/api/managed/pools')).json().pools as ManagedPoolView[]).find(x => x.id === p.id)!;
+    expect(listed.sessionSettings).toEqual({ claude: { attribution: { commit: 'x' } } });
+    const resaved = await t.api(t.admin, 'PATCH', `/api/managed/pools/${p.id}`, { sessionSettings: listed.sessionSettings });
+    expect(resaved.statusCode, resaved.body).toBe(200);
+  });
+
   it('a failed check is saved as status error with its reason', async () => {
     memory.failCheck = 'the endpoint refused the key';
     const res = await t.api(t.admin, 'POST', '/api/managed/pools', body({ name: 'Broken' }));

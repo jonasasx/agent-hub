@@ -44,6 +44,7 @@ import {
   agentSupports,
   gitRemoteFolder,
   MANAGED_PROTOCOL,
+  TERMINAL_REATTACH_PROTOCOL,
   normalizeGitRemote,
   protocolAtLeast,
   PROVIDER_LABELS,
@@ -62,6 +63,7 @@ import {
   type DeviceLoginProvider,
   type Provider,
   type ProviderLoginStart,
+  type ProviderSettings,
 } from '@agent-hub/shared';
 import type { Database, Db } from '../db/db.js';
 import type { Insertable } from 'kysely';
@@ -229,6 +231,8 @@ export interface ManagedLaunchPort {
   markDirty(runnerId: string): void;
   /** The name of the machine: the name of its pool. */
   poolName(runnerId: string): Promise<string | null>;
+  /** managed-machines-polish D4: the settings object of the pool for the provider (read at every start and resume); null — none. */
+  sessionSettings(runnerId: string, provider: Provider): Promise<ProviderSettings | null>;
 }
 
 /**
@@ -1031,6 +1035,7 @@ export class SessionService {
       ...(b.catalogProjectId && protocolAtLeast(runner.protocol_version, '1.13') ? { projectId: b.catalogProjectId } : {}),
       ...(projectCatalog ? { projectCatalog } : {}),
       ...machineNameFor(runner),
+      ...(await this.providerSettingsFor(runner, provider)),
       permissionMode: b.permissionMode,
       model: b.model,
       ...(b.effort && runnerCapabilities(runner, provider).effort ? { effort: b.effort } : {}),
@@ -1055,6 +1060,17 @@ export class SessionService {
     if (!runner || runnerCapabilities(runner, provider).mcpActions !== 'restart') return {};
     const names = await listDisabledServers(this.o.db, sessionId);
     return names.length ? { mcpDisabled: names } : {};
+  }
+
+  /**
+   * managed-machines-polish D4: `providerSettings` — the settings of the pool of a managed machine for the provider of the session, read now (a change of the pool
+   * reaches the next start or resume). Nothing for an ordinary machine, an agent whose provider lacks the capability `sessionSettings` (below 1.28) or an empty object.
+   */
+  private async providerSettingsFor(runner: RunnerRow | null | undefined, provider: Provider): Promise<{ providerSettings?: ProviderSettings }> {
+    if (!runner || !this.managed?.isManagedId(runner.id)) return {};
+    if (!protocolAtLeast(runner.protocol_version, TERMINAL_REATTACH_PROTOCOL) || !runnerCapabilities(runner, provider).sessionSettings) return {};
+    const settings = await this.managed.sessionSettings(runner.id, provider);
+    return settings ? { providerSettings: settings } : {};
   }
 
   /** catalog-db-session-context D2: the user's catalogue for an agent ≥1.15, the session's catalogue project marked; undefined for older agents. */
@@ -2537,6 +2553,7 @@ export class SessionService {
         ...(projectCatalog ? { projectCatalog } : {}),
         ...machineNameFor(runner),
         ...(await this.mcpDisabledFor(runner, s.provider, s.id)),
+        ...(await this.providerSettingsFor(runner, s.provider)),
         permissionMode: s.permission_mode as UiPermissionMode,
         // A session started outside the hub has no model here: the user's default on that machine applies.
         ...(s.model ? { model: s.model } : {}),

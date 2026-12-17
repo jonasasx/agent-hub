@@ -65,6 +65,7 @@ import { initialize, RpcClient, spawnAppServer, type RpcTransport } from './rpc.
 import { renderMachineContext } from '../../machineContext.js';
 import { renderProjectCatalog } from '../../projectContext.js';
 import { CodexService, UtilityTimeout, type CodexModel } from './service.js';
+import { allowedSettings, deepMerge } from '../common/sessionSettings.js';
 
 type StartPayload = PayloadOf<HubMessage, 'session.start'>;
 type ResumePayload = PayloadOf<HubMessage, 'session.resume'>;
@@ -278,7 +279,18 @@ export class CodexProvider implements SessionProvider, EffortControl, McpPanel, 
    * off, so the hub restarts it with `mcpDisabled` and the thread gets the registry without those servers.
    */
   capabilities(): ReportedCapabilities {
-    return { effort: true, contextUsage: 'summary', mcpRegistry: true, mcpActions: 'restart', utilityTurn: true, limits: 'account-read', subscriptions: true, deviceLogin: true };
+    return {
+      effort: true,
+      contextUsage: 'summary',
+      mcpRegistry: true,
+      mcpActions: 'restart',
+      utilityTurn: true,
+      limits: 'account-read',
+      subscriptions: true,
+      deviceLogin: true,
+      // managed-machines-polish D4: providerSettings merged into the config of thread/start and thread/resume
+      sessionSettings: true,
+    };
   }
 
   has(sessionId: string): boolean {
@@ -494,7 +506,9 @@ export class CodexProvider implements SessionProvider, EffortControl, McpPanel, 
         ...(s.model ? { model: s.model } : {}),
         approvalPolicy: pol.approvalPolicy,
         sandbox: pol.sandbox,
-        config: { mcp_servers: mcp.servers },
+        // managed-machines-polish D4: the settings of the pool under the agent's own keys (they win)
+        // review B2: the allowed leaves of Codex (none for 0.166) merged into the config; the agent's own keys win
+        config: deepMerge(allowedSettings('codex', p.providerSettings, this.d.log, s.id) ?? {}, { mcp_servers: mcp.servers }),
         developerInstructions: this.developerInstructions(peersOn, s.mode, spawnOn, renderProjectCatalog(p.projectCatalog), projectsOn, renderMachineContext(p.machineName)),
       };
       // client tools are declared at thread/start only (thread/resume has no such field): the thread keeps them

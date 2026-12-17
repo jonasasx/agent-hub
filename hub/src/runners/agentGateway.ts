@@ -13,6 +13,7 @@ import {
   MANAGED_PROTOCOL,
   PROTOCOL_VERSION,
   PROVIDERS_PROTOCOL,
+  TERMINAL_REATTACH_CAPABILITY,
   WS_MAX_PAYLOAD,
   envelope,
   isCompatibleProtocol,
@@ -471,6 +472,8 @@ export class AgentGateway {
       if (auth.next) await promoteNextToken(this.opts.db, runnerId);
       const capabilities = (hello.capabilities ?? []).filter(capability => HUB_CAPABILITIES.some(supported => supported === capability));
       const welcomeManaged = managed && this.opts.managedWelcome ? await this.opts.managedWelcome(runnerId, userId) : undefined;
+      // managed-machines-polish D3: the shells the agent kept across the lost connection are terminals again before it gets the welcome
+      if (managed && conn.capabilities.includes(TERMINAL_REATTACH_CAPABILITY)) this.opts.bus.emit('agent.terminals', runnerId, userId, hello.terminals ?? []);
       conn.send('welcome', {
         runnerId,
         protocol: PROTOCOL_VERSION,

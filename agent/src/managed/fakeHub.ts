@@ -24,6 +24,8 @@ export interface FakeHub {
   command(type: string, payload: unknown): Promise<Seen>;
   message(type: string, payload: unknown, extra?: { id?: string; re?: string }): void;
   waitFor(pred: (m: Seen) => boolean, ms?: number): Promise<Seen>;
+  /** Cuts the connection of the agent without a close handshake (a lost network); the agent connects again after its backoff. */
+  drop(): void;
   close(): Promise<void>;
 }
 
@@ -77,6 +79,10 @@ export async function startFakeHub(welcome: Record<string, unknown> = {}): Promi
       const answer = waitFor(m => m.re === id && (m.type === 'cmd.ok' || m.type === 'cmd.error'), 60_000);
       message(type, payload, { id });
       return answer;
+    },
+    drop() {
+      socket?.terminate();
+      socket = null;
     },
     close: () => new Promise<void>(resolve => wss.close(() => resolve())),
   };

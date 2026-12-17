@@ -4,6 +4,7 @@
 // Requirements: Слежение за .jsonl на машине; Доставка с подтверждением смещения; Хранение событий без больших
 // полезных нагрузок; Метаданные сессии из реплики; Восстановление .jsonl из S3 перед resume.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
 import type { FastifyBaseLogger } from 'fastify';
 import { sql, type Selectable, type Transaction } from 'kysely';
 import { MACHINE_LOGIN_PROVIDER, PROVIDERS, platformOfHome, type AgentMessage, type HubEvent, type PayloadOf, type Provider, type RunnerPlatform } from '@agent-hub/shared';
@@ -16,10 +17,11 @@ import { findSessionByProviderSessionId, type SessionBase } from '../sessions/re
 import { extractPayloads, searchText } from './extract.js';
 import { scanLines } from '../subagents/extract.js';
 import { applyFacts, applyHeldMeta, applyMeta as applyAgentMeta, holdAgentMeta, lockRegistry, runOfFile, subagentViews } from '../subagents/repo.js';
-import { assemble, mergeSegments, rawLines, RawGapError, rawPrefix, writeSegment } from './raw.js';
+import { assemble, hashRaw, mergeSegments, pinnedRawStream, rawLines, RawGapError, rawPrefix, writeSegment, type RawPlan } from './raw.js';
 import { lineSignals, sessionSource, type SourceSignals } from './source.js';
 import { sideFileRefs } from './sideLinks.js';
 import { stripUserinfo } from '../projects/catalog.js';
+import { rssMb } from '../ops/heap.js';
 import { lockSessionTouches, runnerPaths, withDbRetry, type ProjectService } from '../projects/service.js';
 
 /** Line types stored in Postgres (D4 «Отбор в Postgres»); the rest is acked and kept in raw S3 only. */
@@ -70,6 +72,17 @@ export const RESTORE_TTL_MS = 10 * 60_000;
 /** A repl.chunk handled longer than this is logged as a warning (change `replication-backpressure`). */
 export const SLOW_CHUNK_MS = 2000;
 export const RESTORE_LINKS = 20;
+/** managed-machines-polish D9 p. 3: the restore links held in memory together stay under this many bytes (the oldest goes first). */
+export const RESTORE_BUDGET_BYTES = 256 * 1024 * 1024;
+/**
+ * A file longer than this gets a link without content: its hash is computed by a pass over the parts, the link sends them as a stream. Review A12: 32 MiB — an
+ * assembled file costs about twice its size while it is joined, the links of several files must fit next to the rest of the hub.
+ */
+export const RESTORE_STREAM_MIN = 32 * 1024 * 1024;
+/** Review A12: how many files the restore links assemble at once (each holds the file and a copy while it is joined). */
+export const RESTORE_ASSEMBLE_CONCURRENCY = 2;
+/** managed-machines-polish D9 p. 4, review A13: the nightly merge leaves files longer than this as segments (it would assemble them whole). */
+export const MERGE_MAX_BYTES = 64 * 1024 * 1024;
 
 type FileRow = Selectable<TranscriptFilesTable>;
 
@@ -149,11 +162,17 @@ export interface ReplicationOptions {
   now?: () => Date;
   /** Path signals and project decisions (D9, M4); absent — no classification. */
   projects?: ProjectService;
+  /** Tests: the restore limits (default RESTORE_BUDGET_BYTES, RESTORE_STREAM_MIN). */
+  restoreLimits?: { budgetBytes?: number; streamMin?: number };
 }
 
 interface RestoreTicket {
   runnerId: string;
-  content: Buffer;
+  /** The assembled file, or null for a streamed link (a file over RESTORE_STREAM_MIN): the parts are read again when it is fetched. */
+  content: Buffer | null;
+  prefix: string;
+  /** A streamed link: the objects and the length that were hashed (A11). */
+  pinned: { plan: RawPlan; bytes: number } | null;
   expires: number;
 }
 
@@ -178,6 +197,9 @@ export class Replication {
   private readonly pendingMeta = new Map<string, { meta: PayloadOf<AgentMessage, 'repl.meta'>; at: number }>();
   private readonly restores = new Map<string, RestoreTicket>();
   private restoreTimer: NodeJS.Timeout | null = null;
+  /** Review A12: the assemblies of restore links running now and the ones waiting for a slot. */
+  private assembling = 0;
+  private readonly assembleQueue: Array<() => void> = [];
   private readonly now: () => Date;
 
   constructor(private readonly o: ReplicationOptions) {
@@ -331,7 +353,8 @@ export class Replication {
       throw err;
     }
     const done = fields();
-    if (done.ms >= SLOW_CHUNK_MS) this.o.log.warn(done, 'slow repl.chunk');
+    // the memory of the process next to a slow chunk (D9 p. 5): a long line and the growth of the process in one record
+    if (done.ms >= SLOW_CHUNK_MS) this.o.log.warn({ ...done, rssMb: rssMb() }, 'slow repl.chunk');
     else this.o.log.debug(done, 'repl.chunk applied');
   }
 
@@ -964,17 +987,55 @@ export class Replication {
       .executeTakeFirst();
   }
 
-  /** One-time link with the assembled raw file, for file.restore. */
+  /**
+   * One-time link with the raw file, for file.restore. A file up to RESTORE_STREAM_MIN is assembled and held by the link; the links
+   * held together stay under RESTORE_LINKS and RESTORE_BUDGET_BYTES. A longer file is never held whole (D9 p. 3): its hash comes from
+   * a pass over the parts, the link reads them again as a stream.
+   */
   async prepareRestore(s: SessionBase, file: FileRow): Promise<{ url: string; sha256: string; lines: number }> {
-    const a = await assemble(this.o.store, rawPrefix(s.runner_id, s.provider_session_id, file.rel_key, file.generation));
+    const prefix = rawPrefix(s.runner_id, s.provider_session_id, file.rel_key, file.generation);
     const token = randomBytes(24).toString('base64url');
+    let content: Buffer | null = null;
+    let pinned: RestoreTicket['pinned'] = null;
+    let sha256: string;
+    let lines: number;
+    const budget = this.o.restoreLimits?.budgetBytes ?? RESTORE_BUDGET_BYTES;
+    if (Number(file.acked_byte) > (this.o.restoreLimits?.streamMin ?? RESTORE_STREAM_MIN)) {
+      const h = await hashRaw(this.o.store, prefix);
+      sha256 = h.sha256;
+      lines = h.lines;
+      pinned = { plan: h.plan, bytes: h.bytes };
+    } else {
+      // A12 of the review: a few files assembled at once, the others wait
+      const a = await this.assembleSlot(() => assemble(this.o.store, prefix));
+      content = a.content;
+      sha256 = createHash('sha256').update(a.content).digest('hex');
+      lines = a.lines;
+    }
     this.sweepRestores();
-    // Each link holds the whole file in memory: at most RESTORE_LINKS at a time, the oldest goes first.
-    while (this.restores.size >= RESTORE_LINKS) this.restores.delete(this.restores.keys().next().value!);
-    this.restores.set(token, { runnerId: s.runner_id, content: a.content, expires: Date.now() + RESTORE_TTL_MS });
+    const held = () => [...this.restores.values()].reduce((n, t) => n + (t.content?.length ?? 0), 0);
+    // the oldest goes first: by number, and by the bytes the links hold together
+    while (this.restores.size >= RESTORE_LINKS || (this.restores.size > 0 && held() + (content?.length ?? 0) > budget)) {
+      this.restores.delete(this.restores.keys().next().value!);
+    }
+    this.restores.set(token, { runnerId: s.runner_id, content, prefix, pinned, expires: Date.now() + RESTORE_TTL_MS });
     this.restoreTimer ??= setInterval(() => this.sweepRestores(), 60_000);
     this.restoreTimer.unref();
-    return { url: `/agent-api/restore/${token}`, sha256: createHash('sha256').update(a.content).digest('hex'), lines: a.lines };
+    return { url: `/agent-api/restore/${token}`, sha256, lines };
+  }
+
+  /** Runs `fn` when fewer than RESTORE_ASSEMBLE_CONCURRENCY assemblies of restore links are running (FIFO). */
+  private async assembleSlot<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.assembling >= RESTORE_ASSEMBLE_CONCURRENCY) await new Promise<void>(resolve => this.assembleQueue.push(resolve));
+    else this.assembling++;
+    try {
+      return await fn();
+    } finally {
+      const next = this.assembleQueue.shift();
+      // the slot passes to the next waiter as it is, or frees
+      if (next) next();
+      else this.assembling--;
+    }
   }
 
   private sweepRestores(): void {
@@ -992,23 +1053,26 @@ export class Replication {
     this.restores.clear();
   }
 
-  /** GET /agent-api/restore/<token>: one use, only by the runner it was made for. */
-  takeRestore(token: string, runnerId: string): Buffer | null {
+  /** GET /agent-api/restore/<token>: one use, only by the runner it was made for. A streamed link gives the parts as a stream. */
+  takeRestore(token: string, runnerId: string): Buffer | Readable | null {
     const t = this.restores.get(token);
     if (!t || t.runnerId !== runnerId || t.expires < Date.now()) return null;
     this.restores.delete(token);
-    return t.content;
+    if (t.content) return t.content;
+    return Readable.from(pinnedRawStream(this.o.store, t.prefix, t.pinned!.plan, t.pinned!.bytes), { objectMode: false });
   }
 
   // ---------- nightly merge ----------
 
-  /** Joins the raw segments of files idle for 24 h into full.jsonl.zst. Returns the number of files merged. */
+  /** Joins the raw segments of files idle for 24 h and not longer than MERGE_MAX_BYTES into full.jsonl.zst. Returns the number of files merged. */
   async mergeIdle(): Promise<number> {
     const idle = await this.o.db
       .selectFrom('transcript_files')
       .selectAll()
       .where('raw_segments', '>', 1)
       .where('updated_at', '<', new Date(this.now().getTime() - 24 * 3600_000))
+      // the merge assembles the file whole (D9 p. 4): a long file stays as segments, reading and restore understand them
+      .where('acked_byte', '<=', String(MERGE_MAX_BYTES))
       .limit(200)
       .execute();
     let n = 0;

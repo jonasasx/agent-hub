@@ -43,6 +43,7 @@ import { useDock } from './features/toolwindows/useDock';
 import { applyProfileLocale, t, useT } from './i18n';
 import { releasePush, syncPush } from './features/push/pushClient';
 import { listenSwMessages } from './features/push/swMessages';
+import { closeAllTerminals } from './features/managed/termPhase';
 import { usePhone } from './features/toolwindows/usePhone';
 import {
   dropSubagentLists,
@@ -302,6 +303,9 @@ export function App() {
   const logout = async () => {
     // the device leaves the push list before the session ends; a failure or a slow hub never blocks the sign-out
     await releasePush(3000).catch(() => undefined);
+    // managed-machines-polish D1: the terminals of the window end with the sign-out (their shells too); a tab that is reconnecting needs the cookie of the
+    // session for that, so before the logout, and the close messages leave before the page navigates away
+    await closeAllTerminals();
     let redirect = '/';
     try {
       redirect = (await api.logout()).redirect;

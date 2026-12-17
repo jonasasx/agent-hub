@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { AGENT_CAPABILITIES, MANAGED_CAPABILITIES, helloPayload } from '@agent-hub/shared';
+import { AGENT_CAPABILITIES, MANAGED_CAPABILITIES, TERMINAL_REATTACH_CAPABILITY, helloPayload } from '@agent-hub/shared';
 import { loadAgentConfig } from '../config.js';
 import type { PtyModule } from '../terminal/pty.js';
 import { startFakeHub, startManagedAgent, type FakeHub } from './fakeHub.js';
@@ -13,6 +13,27 @@ import { defaultRunDir, managedCapabilities, managedFromEnv, prepareRunDir } fro
 
 const TOKEN = 'fake-token-for-tests-0123456789abcdefghij';
 const fakePty = async (): Promise<PtyModule> => ({ spawn: () => ({}) as never });
+/** A shell that runs until it is killed. */
+const fakeShell = async (): Promise<PtyModule> => ({
+  spawn: () => {
+    const exits: Array<(e: { exitCode: number }) => void> = [];
+    return {
+      pid: 7,
+      onData: () => ({ dispose: () => undefined }),
+      onExit: (l: (e: { exitCode: number }) => void) => {
+        exits.push(l);
+        return { dispose: () => undefined };
+      },
+      write: () => undefined,
+      resize: () => undefined,
+      kill: () => {
+        for (const l of exits) l({ exitCode: 0 });
+      },
+      pause: () => undefined,
+      resume: () => undefined,
+    };
+  },
+});
 
 describe('managedFromEnv', () => {
   it('is null without AGENT_HUB_MANAGED=1', () => {
@@ -41,7 +62,7 @@ describe('managedFromEnv', () => {
     const m = { machineId: 'm', runDir: '/r' };
     expect(managedCapabilities(null, true)).toEqual([]);
     expect(managedCapabilities(m, false).sort()).toEqual(['git.credentials', 'machine.sleep', 'workspace.clone']);
-    expect(managedCapabilities(m, true).sort()).toEqual([...MANAGED_CAPABILITIES].sort());
+    expect(managedCapabilities(m, true).sort()).toEqual([...MANAGED_CAPABILITIES, TERMINAL_REATTACH_CAPABILITY].sort());
   });
 
   it.skipIf(process.platform === 'win32')('makes the run folder private (0700), also when it exists with a wider mode', async () => {
@@ -81,11 +102,27 @@ describe('the managed agent and the hub', () => {
     expect(h.capabilities).toEqual(expect.arrayContaining([...AGENT_CAPABILITIES, ...MANAGED_CAPABILITIES]));
   });
 
+  it('managed-machines-polish 3.2: the hello after a lost connection lists the kept shell; the shell lives on', async () => {
+    const a = await run({ managed: { machineId: 'machine-7', runDir: '' }, ptyLoad: fakeShell, backoff: { minMs: 50, maxMs: 50 } }, { protocol: '1.28' });
+    expect(hello().capabilities).toContain(TERMINAL_REATTACH_CAPABILITY);
+    expect(hello().terminals).toBeUndefined();
+    expect((await hub!.command('terminal.open', { termId: 'term-1', cols: 80, rows: 24 })).type).toBe('cmd.ok');
+    const before = hub!.seen.length;
+    hub!.drop();
+    const again = await hub!.waitFor(m => m.type === 'hello' && hub!.seen.indexOf(m) >= before);
+    expect(helloPayload.parse(again.payload).terminals).toEqual([{ termId: 'term-1' }]);
+    // the welcome of the hub of 1.28 takes the shell over: it is still open
+    await hub!.command('machine.sleep.cancel', {});
+    expect(a.agent.terminals!.count).toBe(1);
+    expect(a.agent.sleep!.check()).toMatchObject({ ok: false, reasons: [{ kind: 'terminal' }] });
+  });
+
   it('without node-pty the managed agent does not offer the terminal', async () => {
     await run({ managed: { machineId: 'machine-7', runDir: '' }, ptyLoad: async () => null });
     const h = hello();
     expect(h.capabilities).toEqual(expect.arrayContaining(['workspace.clone', 'git.credentials', 'machine.sleep']));
     expect(h.capabilities).not.toContain('terminal.pty');
+    expect(h.capabilities).not.toContain(TERMINAL_REATTACH_CAPABILITY);
   });
 
   it('an ordinary agent has no managed part in hello and refuses the managed commands', async () => {

@@ -248,6 +248,12 @@ const schema = z.object({
   /** D8: git credential requests of one managed machine per minute. */
   GIT_CREDENTIAL_RATE_PER_MIN: z.coerce.number().int().min(1).max(10_000).default(60),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  /**
+   * managed-machines-polish D9 p. 5: the V8 heap limit of the hub process, MiB. Read by the entry point of the image, which starts
+   * node with `--max-old-space-size`; ~60% of the container memory limit (Buffers live outside the heap). Unset — the default of V8.
+   */
+  // review A14: blank (`HUB_MAX_OLD_SPACE_MB= ` in an env file) is unset, as the entry point of the image reads it
+  HUB_MAX_OLD_SPACE_MB: z.preprocess(v => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.coerce.number().int().min(128).max(65_536).optional()),
 });
 
 /** A login button of the single-provider mode: `/auth/login?hint=<id>` → `kc_idp_hint=<id>`. */

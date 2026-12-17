@@ -4,10 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { mockFetch, resetStore } from '../../test/factories';
+import { mockFetch, resetStore, signInAs } from '../../test/factories';
+import { useStore } from '../../store';
+import { MachinesPage } from '../settings/MachinesPage';
 import { useT } from '../../i18n';
 import { PoolsAdmin } from './PoolsAdmin';
-import { forbiddenEnvName, parseGroups } from './PoolWizard';
+import { forbiddenEnvName, parseGroups, parseSessionSettings } from './PoolWizard';
 import { initialValues, SchemaForm, schemaConfig, schemaErrors, schemaFields, type SchemaValues } from './SchemaForm';
 import { pool, PROVIDER } from './fixtures';
 
@@ -129,6 +131,7 @@ describe('PoolsAdmin', () => {
       sleepAfterMin: 120,
       diskRetentionDays: 30,
       hubUrl: null,
+      sessionSettings: {},
     });
     await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
@@ -151,16 +154,13 @@ describe('PoolsAdmin', () => {
     // the rare parts are folded: the multi-line settings and the variables of the agent; the rule of saving is written
     expect(within(dialog).getByText('Дополнительно').closest('details')).not.toHaveAttribute('open');
     expect(within(dialog).getByText('Переменные агента (2)').closest('details')).not.toHaveAttribute('open');
-    expect(within(dialog).getByText(/«Сохранить» тоже проверяет подключение/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/«Сохранить» проверяет подключение, только если изменились настройки подключения/)).toBeInTheDocument();
     expect(within(dialog).getByText('мин')).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
     expect(await within(dialog).findByText('У хаба нет ключа шифрования: секреты нельзя сохранить')).toBeInTheDocument();
     const body = calls.find(c => c.method === 'PATCH')!.body as Record<string, unknown>;
-    expect(body.config).toEqual({ region: 'eu-1', size: 4, flavor: 'standard', public: false });
-    expect(body.agentEnv).toEqual([
-      { name: 'QWEN_OPENAI_BASE_URL', secret: false, value: 'https://llm.example.com/v1' },
-      { name: 'QWEN_OPENAI_API_KEY', secret: true },
-    ]);
+    // nothing was changed: nothing is sent (an empty secret and the stored variables stay as they are on the hub)
+    expect(body).toEqual({});
   });
 
   it('disable, «Удалить» off while the pool has machines, the machines of the pool with «Усыпить» and «Удалить машину и диск»', async () => {
@@ -238,5 +238,90 @@ describe('PoolsAdmin', () => {
     await userEvent.type(within(ask).getByLabelText('Введите alice@example.com, чтобы подтвердить'), 'alice@example.com');
     await userEvent.click(del);
     await vi.waitFor(() => expect(calls.some(c => c.method === 'DELETE' && c.url === '/api/managed/machines/r-a')).toBe(true));
+  });
+
+  // managed-machines-polish 7.1 (D4): «Настройки сессий» — a JSON field per provider with the capability, checked here and by the hub
+  it('session settings: the fields of the providers, a check on the client, the error of the hub with the key under the field of Qwen, the object in the body', async () => {
+    let patches = 0;
+    const calls = mockFetch({
+      'GET /api/managed/providers': () => ({ status: 200, body: { providers: [PROVIDER] } }),
+      'GET /api/managed/pools': () => ({ status: 200, body: { pools: [pool({ sessionSettings: { claude: { attribution: { commit: '', pr: '' } } } })] } }),
+      // as the real hub: 400 naming the provider and the key outside its allowlist
+      'PATCH /api/managed/pools/pool-1': () =>
+        ++patches === 1
+          ? { status: 400, body: { error: 'invalid_request', provider: 'qwen', key: 'general.gitCoAuthor.other', message: 'Настройки сессий qwen: the key general.gitCoAuthor.other is not allowed' } }
+          : { status: 200, body: pool() },
+    });
+    render(<PoolsAdmin />);
+    const card = await screen.findByRole('listitem', { name: 'Корпоративные машины' });
+    await userEvent.click(within(card).getByRole('button', { name: 'Изменить' }));
+    const dialog = screen.getByRole('dialog', { name: 'Изменить площадку' });
+    // a pool with settings: the part is open, the stored object is shown
+    expect(within(dialog).getByText('Настройки сессий (1)').closest('details')).toHaveAttribute('open');
+    const claude = within(dialog).getByLabelText('Claude');
+    const qwen = within(dialog).getByLabelText('Qwen');
+    expect(JSON.parse((claude as HTMLTextAreaElement).value)).toEqual({ attribution: { commit: '', pr: '' } });
+    expect(within(dialog).getByRole('link', { name: 'Документация Qwen (откроется в новой вкладке)' })).toHaveAttribute('href', expect.stringMatching(/^https:\/\//));
+    // Codex takes no settings: a note, no field
+    expect(within(dialog).queryByLabelText('Codex')).not.toBeInTheDocument();
+    expect(within(dialog).getByText('Для Codex настройки сессий не поддерживаются')).toBeInTheDocument();
+    // the client: not an object
+    await userEvent.click(qwen);
+    await userEvent.paste('[1, 2]');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+    expect(within(dialog).getByText('Нужен JSON-объект, не массив и не значение')).toBeInTheDocument();
+    expect(qwen).toHaveAttribute('aria-invalid', 'true');
+    expect(calls.filter(c => c.method === 'PATCH')).toHaveLength(0);
+    // the hub refuses a key the client let through: the text under that field names the key
+    await userEvent.clear(qwen);
+    await userEvent.click(qwen);
+    await userEvent.paste('{"general": {"gitCoAuthor": {"commit": false}}}');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+    expect(await within(dialog).findByText(/^Ключ general\.gitCoAuthor\.other не применяется на машинах — разрешены: general\.gitCoAuthor\.commit/)).toBeInTheDocument();
+    expect(qwen).toHaveAttribute('aria-invalid', 'true');
+    // the field gets the focus, the footer says what was not saved, the error of a save is an alert
+    await vi.waitFor(() => expect(qwen).toHaveFocus());
+    expect(within(dialog).getByText('Не сохранено: настройки сессий Qwen')).toBeInTheDocument();
+    expect(within(dialog).getByText(/^Ключ general\.gitCoAuthor\.other/)).toHaveAttribute('role', 'alert');
+    expect(calls.find(c => c.method === 'PATCH')!.body).toMatchObject({
+      sessionSettings: { claude: { attribution: { commit: '', pr: '' } }, qwen: { general: { gitCoAuthor: { commit: false } } } },
+    });
+    // emptied fields: the providers leave the object
+    await userEvent.clear(claude);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+    await vi.waitFor(() => expect(calls.filter(c => c.method === 'PATCH')).toHaveLength(2));
+    expect((calls.filter(c => c.method === 'PATCH')[1]!.body as Record<string, unknown>).sessionSettings).toEqual({ qwen: { general: { gitCoAuthor: { commit: false } } } });
+  });
+
+  it('parseSessionSettings: empty, an object, a syntax error with the place, not an object, too large, typographic quotes', () => {
+    expect(parseSessionSettings('  ')).toEqual({ value: null });
+    expect(parseSessionSettings('{"a": 1}')).toEqual({ value: { a: 1 } });
+    expect(parseSessionSettings('{«a»: “b”}')).toEqual({ value: { a: 'b' } });
+    for (const bad of ['[1]', '"x"', 'null', '1']) expect(parseSessionSettings(bad)).toEqual({ error: { key: 'managed.pool.sessionSettingsNotObject', params: {} } });
+    const syntax = parseSessionSettings('{oops');
+    expect(syntax).toMatchObject({ error: { key: expect.stringMatching(/^managed\.pool\.sessionSettingsSyntax/) } });
+    const place = parseSessionSettings('{\n  "a": 1,\n  b: 2\n}');
+    expect(place).toMatchObject({ error: { key: 'managed.pool.sessionSettingsSyntaxExpectedKey', params: { line: 3, column: 3 } } });
+    expect(parseSessionSettings('{"a": 1')).toMatchObject({ error: { key: 'managed.pool.sessionSettingsSyntaxUnclosed', params: { line: 1, column: 8, bracket: '{' } } });
+    expect(parseSessionSettings('{"a": [1, 2}')).toMatchObject({ error: { key: 'managed.pool.sessionSettingsSyntaxAt', params: { line: 1, column: 12 } } });
+    expect(parseSessionSettings('{"a": [1, 2')).toMatchObject({ error: { key: 'managed.pool.sessionSettingsSyntaxUnclosed', params: { bracket: '[' } } });
+    expect(parseSessionSettings('{"a": 1,}')).toMatchObject({ error: { key: 'managed.pool.sessionSettingsSyntaxTrailingComma', params: { line: 1, column: 9 } } });
+    expect(parseSessionSettings('{"a": [1,]}')).toMatchObject({ error: { key: 'managed.pool.sessionSettingsSyntaxTrailingComma' } });
+    expect(parseSessionSettings('{"a":')).toMatchObject({ error: { key: 'managed.pool.sessionSettingsSyntaxUnexpectedEnd', params: { line: 1, column: 6 } } });
+    expect(parseSessionSettings('{"a": 1} x')).toMatchObject({ error: { key: 'managed.pool.sessionSettingsSyntaxAt', params: { line: 1, column: 10 } } });
+    expect(parseSessionSettings('{"a": tru}')).toMatchObject({ error: { key: 'managed.pool.sessionSettingsSyntaxAt', params: { column: 7 } } });
+    expect(parseSessionSettings('{"env": {"A": "1"}}', 'claude')).toMatchObject({ error: { key: 'managed.pool.sessionSettingsKeyNotAllowed', params: { key: 'env' } } });
+    expect(parseSessionSettings('{"includeCoAuthoredBy": false}', 'claude')).toEqual({ value: { includeCoAuthoredBy: false } });
+    expect(parseSessionSettings(JSON.stringify({ x: 'y'.repeat(33 * 1024) }))).toMatchObject({ error: { key: 'managed.pool.sessionSettingsTooLarge', params: { size: '33.0' } } });
+  });
+
+  it('a user who is not an administrator: «Машины» has no pools and no session settings', async () => {
+    const calls = mockFetch({ 'GET /api/runners': () => ({ status: 200, body: { runners: [], agentVersion: '0.14.0' } }) });
+    signInAs('u-user');
+    render(<MachinesPage />);
+    await vi.waitFor(() => expect(calls.some(c => c.url === '/api/runners')).toBe(true));
+    expect(calls.some(c => c.url.startsWith('/api/managed/'))).toBe(false);
+    expect(screen.queryByText('Настройки сессий')).not.toBeInTheDocument();
+    expect(useStore.getState().auth.kind).toBe('signed_in');
   });
 });

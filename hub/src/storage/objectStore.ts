@@ -1,11 +1,14 @@
 // S3 bucket of the hub (design D7): raw transcript segments, content-addressed blobs, side files.
 // Only the hub talks to S3; agents never get AWS credentials (Goals).
+import { Readable } from 'node:stream';
 import { DeleteObjectsCommand, GetObjectCommand, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 
 export interface ObjectStore {
   put(key: string, body: Buffer, contentType?: string): Promise<void>;
   /** null when the object does not exist. */
   get(key: string): Promise<Buffer | null>;
+  /** The object as a stream (a big object read without holding it whole, managed-machines-polish D9 p. 3); null when it does not exist. */
+  getStream(key: string): Promise<Readable | null>;
   exists(key: string): Promise<boolean>;
   /** Keys under a prefix, sorted. */
   list(prefix: string): Promise<string[]>;
@@ -67,6 +70,17 @@ export class S3Store implements ObjectStore {
     }
   }
 
+  async getStream(key: string): Promise<Readable | null> {
+    try {
+      const r = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: this.k(key) }));
+      // in Node the body of GetObject is an http.IncomingMessage
+      return r.Body as Readable;
+    } catch (err) {
+      if ((err as { name?: string }).name === 'NoSuchKey') return null;
+      throw err;
+    }
+  }
+
   async exists(key: string): Promise<boolean> {
     try {
       await this.s3.send(new HeadObjectCommand({ Bucket: this.bucket, Key: this.k(key) }));
@@ -113,6 +127,10 @@ export class MemoryStore implements ObjectStore {
   }
   get(key: string): Promise<Buffer | null> {
     return Promise.resolve(this.objects.get(key)?.body ?? null);
+  }
+  getStream(key: string): Promise<Readable | null> {
+    const o = this.objects.get(key);
+    return Promise.resolve(o ? Readable.from([o.body]) : null);
   }
   exists(key: string): Promise<boolean> {
     return Promise.resolve(this.objects.has(key));

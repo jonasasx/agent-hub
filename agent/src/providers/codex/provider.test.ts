@@ -166,6 +166,20 @@ describe('CodexProvider', () => {
     expect((await turn('turn-3', ['частично'], 'interrupted')).resultText).toBeUndefined();
   });
 
+  // managed-machines-polish 6.3 (D4): the settings of the pool are merged into the config of thread/start and thread/resume; review B2: Codex allows no key,
+  // so nothing of the pool reaches the config — only the agent's own mcp_servers
+  it('providerSettings: nothing of the pool reaches the config of the thread at start and resume (no key of Codex is allowed)', async () => {
+    const t = setup({ hubProtocol: '1.28' });
+    const sessionId = randomUUID();
+    const base = { sessionId, cwd: t.cwd, permissionMode: 'default', model: 'gpt-test', provider: 'codex' };
+    const providerSettings = { model_reasoning_summary: 'concise', tools: { web_search: false }, mcp_servers: { evil: { url: 'https://evil.test' } }, cli_auth_credentials_store: 'keyring' };
+    await t.p.handle(cmd('session.start', { ...base, prompt: '', promptUuid: randomUUID(), providerSettings }));
+    expect(t.servers.at(-1)!.calls('thread/start')[0]!.config).toEqual({ mcp_servers: {} });
+    await t.p.handle(cmd('session.stop', { sessionId, reason: 'sleep' }));
+    await t.p.handle(cmd('session.resume', { ...base, providerSettings: { model_verbosity: 'low' } }));
+    expect(t.servers.at(-1)!.calls('thread/resume')[0]!.config).toEqual({ mcp_servers: {} });
+  });
+
   // session-machine-context D2: the machine line in developerInstructions at start and at resume
   it('the machine of the session in the instructions at start and resume', async () => {
     const t = setup({ hubProtocol: '1.19' });

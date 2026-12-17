@@ -62,6 +62,13 @@ describe('loadConfig', () => {
     expect(c.ALERT_HOST_LABEL).toBe('hub');
     expect(() => loadConfig({ ...base, METRICS_TOKEN: 'short' })).toThrow(/METRICS_TOKEN/);
   });
+  // managed-machines-polish review A14: an empty or blank HUB_MAX_OLD_SPACE_MB (`HUB_MAX_OLD_SPACE_MB=` in .env) means «the default of V8», not a bad value
+  it('A14: HUB_MAX_OLD_SPACE_MB empty or blank — unset; a number — taken; below 128 — refused', () => {
+    expect(loadConfig({ ...base, HUB_MAX_OLD_SPACE_MB: '' }).HUB_MAX_OLD_SPACE_MB).toBeUndefined();
+    expect(loadConfig({ ...base, HUB_MAX_OLD_SPACE_MB: '  ' }).HUB_MAX_OLD_SPACE_MB).toBeUndefined();
+    expect(loadConfig({ ...base, HUB_MAX_OLD_SPACE_MB: '1200' }).HUB_MAX_OLD_SPACE_MB).toBe(1200);
+    expect(() => loadConfig({ ...base, HUB_MAX_OLD_SPACE_MB: '64' })).toThrow(/HUB_MAX_OLD_SPACE_MB/);
+  });
 
   // Change multi-user, task 2.1.
   // Change keycloak-auth, task 3.1 (D5).

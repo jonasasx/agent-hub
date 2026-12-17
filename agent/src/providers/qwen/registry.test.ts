@@ -314,9 +314,9 @@ describe('Qwen sessions and the registry (provider-unification 7.1, 7.2)', () =>
   });
 
   it('reports mcpRegistry and MCP actions by restart only with a gateway; revokes the bearers of a session that ended', async () => {
-    expect(setup({ withGateway: false }).p.capabilities()).toEqual({ utilityTurn: true });
+    expect(setup({ withGateway: false }).p.capabilities()).toEqual({ utilityTurn: true, sessionSettings: true });
     const t = setup();
-    expect(t.p.capabilities()).toEqual({ utilityTurn: true, mcpRegistry: true, mcpActions: 'restart' });
+    expect(t.p.capabilities()).toEqual({ utilityTurn: true, sessionSettings: true, mcpRegistry: true, mcpActions: 'restart' });
     const sid = await started(t);
     await t.p.stopAll(2_000);
     await until(() => t.revoked.includes(sid), 'the gateway to revoke the session');

@@ -58,6 +58,8 @@ export class ClaudeProvider implements SessionProvider, EffortControl, McpPanel,
       backgroundCommand: true,
       // compute-providers D6: the Stop hook carries session_crons, sent to hubs of 1.27+ as session.scheduled
       scheduledWork: true,
+      // managed-machines-polish D4: providerSettings → Options.settings
+      sessionSettings: true,
     };
   }
 

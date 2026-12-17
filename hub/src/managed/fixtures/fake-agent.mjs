@@ -4,8 +4,12 @@
 // `sleep` — `refuse` or `silent` (machine.sleep.check), `clone-fail` — the text of a failed clone. A prompt with `[hold]` keeps the turn running until
 // the session is stopped or interrupted. Env: FAKE_AGENT_HELLO (`none` — no hello, `plain` — no `managed`), FAKE_AGENT_VERSION, FAKE_AGENT_PROTOCOL,
 // FAKE_AGENT_PROVIDERS (JSON of providerRegistry), FAKE_AGENT_HELLO_DELAY_MS (the hello waits). More files: `clone-delay` — a clone takes this many ms,
-// `reconnect` — a lost connection is opened again after this many ms with the same token (else the agent exits).
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+// `reconnect` — a lost connection is opened again after this many ms with the same token (else the agent exits), `reattach` — `1`: the agent declares
+// `terminal.reattach` (protocol 1.28) and lists its open terminals in hello (managed-machines-polish D3). Each terminal has a pid of its own: `echo $$` prints
+// it; `terminal.close` appends the id of the terminal to `closed`, `terminal.resize` appends `<id> <cols>x<rows>` to `resized`. Every session.start and
+// session.resume is written as a line of JSON `{type, payload}`
+// to $HOME/.fake-agent/launches.jsonl (the test reads what the hub sent).
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
@@ -16,6 +20,9 @@ let ws = null;
 let sleeping = false;
 /** Hub session id → `working` | `waiting`. */
 const sessions = new Map();
+/** Open terminals: id → the pid of its shell. */
+const terminals = new Map();
+let nextPid = 4100;
 
 const send = (type, payload, extra = {}) => ws.send(JSON.stringify({ v: 1, type, ts: Date.now(), payload, ...extra }));
 const ok = (id, result) => send('cmd.ok', result === undefined ? {} : { result }, { re: id });
@@ -42,8 +49,9 @@ function turn(sessionId, prompt) {
 function hello() {
   const mode = process.env.FAKE_AGENT_HELLO ?? 'managed';
   if (mode === 'none') return;
+  const reattach = flag('reattach') === '1';
   send('hello', {
-    protocol: process.env.FAKE_AGENT_PROTOCOL ?? '1.27',
+    protocol: process.env.FAKE_AGENT_PROTOCOL ?? (reattach ? '1.28' : '1.27'),
     agentVersion: process.env.FAKE_AGENT_VERSION ?? '0.13.0',
     sdkVersion: '0.3.310',
     claudeCodeVersion: '2.1.310',
@@ -54,7 +62,8 @@ function hello() {
     liveSessions: [],
     files: [],
     clockMs: Date.now(),
-    capabilities: ['terminal.pty', 'workspace.clone', 'git.credentials', 'machine.sleep'],
+    capabilities: ['terminal.pty', 'workspace.clone', 'git.credentials', 'machine.sleep', ...(reattach ? ['terminal.reattach'] : [])],
+    ...(reattach && terminals.size ? { terminals: [...terminals.keys()].map(termId => ({ termId })) } : {}),
     providerRegistry: PROVIDERS,
     ...(mode === 'plain' ? {} : { managed: { machineId: process.env.AGENT_HUB_MANAGED_MACHINE_ID } }),
   });
@@ -84,6 +93,8 @@ function onMessage(raw) {
     }
     case 'session.start':
     case 'session.resume': {
+      mkdirSync(control, { recursive: true });
+      appendFileSync(join(control, 'launches.jsonl'), `${JSON.stringify({ type: m.type, payload: p })}\n`);
       if (sleeping) return fail(m.id, 'machine_sleeping', 'the machine is falling asleep');
       ok(m.id, { models: [] });
       if (m.type === 'session.start' || p.prompt) turn(p.sessionId, p.prompt);
@@ -125,13 +136,32 @@ function onMessage(raw) {
       return finish();
     }
     case 'terminal.open':
+      terminals.set(p.termId, nextPid++);
       ok(m.id);
       return send('terminal.output', { termId: p.termId, data: Buffer.from(`fake shell in ${p.cwd ?? home}\r\n`).toString('base64') });
     case 'terminal.input':
-      if (p.data.includes('exit\r')) return send('terminal.exit', { termId: p.termId, code: 0 });
+      if (p.data.includes('exit\r')) {
+        terminals.delete(p.termId);
+        return send('terminal.exit', { termId: p.termId, code: 0 });
+      }
+      if (p.data.includes('echo $$')) return send('terminal.output', { termId: p.termId, data: Buffer.from(`pid ${terminals.get(p.termId)}\r\n`).toString('base64') });
+      // `later <ms> <bytes> <text>`: after <ms>, <bytes> bytes of output that end with <text> (output while nobody watches)
+      if (p.data.startsWith('later ')) {
+        const [, ms, bytes, text] = p.data.trim().split(' ');
+        const body = `${'.'.repeat(Math.max(0, Number(bytes) - text.length))}${text}`;
+        return void setTimeout(() => {
+          for (let i = 0; i < body.length; i += 1024) send('terminal.output', { termId: p.termId, data: Buffer.from(body.slice(i, i + 1024)).toString('base64') });
+        }, Number(ms));
+      }
       return send('terminal.output', { termId: p.termId, data: Buffer.from(p.data).toString('base64') });
-    case 'terminal.resize':
     case 'terminal.close':
+      if (!terminals.delete(p.termId)) return;
+      mkdirSync(control, { recursive: true });
+      appendFileSync(join(control, 'closed'), `${p.termId}\n`);
+      return send('terminal.exit', { termId: p.termId, code: null });
+    case 'terminal.resize':
+      mkdirSync(control, { recursive: true });
+      appendFileSync(join(control, 'resized'), `${p.termId} ${p.cols}x${p.rows}\n`);
       return;
     default:
       if (m.id) ok(m.id);

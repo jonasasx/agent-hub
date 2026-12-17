@@ -802,6 +802,8 @@ export interface ManagedPoolsTable {
   sleep_after_min: Generated<number>;
   disk_retention_days: Generated<number>;
   hub_url: string | null;
+  /** managed-machines-polish (072, D4): `{ <provider>: <object> }` handed to the sessions of the pool's machines; not a secret. */
+  session_settings: ColumnType<Record<string, unknown>, string | undefined, string>;
   status: Generated<PoolStatus>;
   status_reason: string | null;
   checked_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;

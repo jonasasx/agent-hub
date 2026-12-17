@@ -5,7 +5,7 @@
 import { mkdirSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { GIT_CREDENTIALS_CAPABILITY, MACHINE_SLEEP_CAPABILITY, TERMINAL_PTY_CAPABILITY, WORKSPACE_CLONE_CAPABILITY } from '@agent-hub/shared';
+import { GIT_CREDENTIALS_CAPABILITY, MACHINE_SLEEP_CAPABILITY, TERMINAL_PTY_CAPABILITY, TERMINAL_REATTACH_CAPABILITY, WORKSPACE_CLONE_CAPABILITY } from '@agent-hub/shared';
 
 export interface ManagedConfig {
   /** AGENT_HUB_MANAGED_MACHINE_ID: the machine the hub created (`hello.managed.machineId`). */
@@ -44,5 +44,6 @@ export function prepareRunDir(runDir: string): string {
  */
 export function managedCapabilities(managed: ManagedConfig | null, pty: boolean): string[] {
   if (!managed) return [];
-  return [WORKSPACE_CLONE_CAPABILITY, GIT_CREDENTIALS_CAPABILITY, MACHINE_SLEEP_CAPABILITY, ...(pty ? [TERMINAL_PTY_CAPABILITY] : [])];
+  // managed-machines-polish D3: the shells outlive a lost hub connection only where there are shells
+  return [WORKSPACE_CLONE_CAPABILITY, GIT_CREDENTIALS_CAPABILITY, MACHINE_SLEEP_CAPABILITY, ...(pty ? [TERMINAL_PTY_CAPABILITY, TERMINAL_REATTACH_CAPABILITY] : [])];
 }

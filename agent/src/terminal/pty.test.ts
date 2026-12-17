@@ -1,12 +1,14 @@
 // compute-providers 7.1 (D7): the terminal of a managed machine — node-pty loaded lazily, terminal.open/input/resize/close, terminal.output in base64
 // pieces of at most 32 KiB at most 1 MiB/s with reading paused while the queue is full, terminal.exit; neither input nor output in the log.
+// managed-machines-polish 3.1 (D3): a lost hub connection keeps the shells for 60 s with their output waiting, `list()` for hello.terminals, the welcome
+// of a hub of 1.28+ takes them over, of an older hub ends them.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TERMINAL_CHUNK_MAX, terminalExitPayload, terminalOutputPayload } from '@agent-hub/shared';
 import { createLogger } from '../log.js';
-import { loadNodePty, shellEnv, TerminalManager, TERMINAL_QUEUE_MAX, type PtyModule, type PtyProcess } from './pty.js';
+import { loadNodePty, shellEnv, TerminalManager, TERMINAL_DETACH_GRACE_MS, TERMINAL_QUEUE_MAX, type PtyModule, type PtyProcess } from './pty.js';
 
 type Sent = { type: string; payload: Record<string, unknown> };
 /** CSI sequences of a terminal (ESC [ … letter). */
@@ -189,6 +191,88 @@ describe('TerminalManager (fake pty)', () => {
     await until(() => w.sent.some(s => s.type === 'terminal.exit'));
     expect(w.logs.join('\n')).not.toMatch(/secret-input-123|secret-output-456/);
     expect(w.logs.some(l => l.includes('terminal opened'))).toBe(true);
+  });
+
+  describe('a lost hub connection (D3)', () => {
+    afterEach(() => vi.useRealTimers());
+
+    async function opened() {
+      w = world();
+      await w.m.init();
+      await w.m.open({ termId: 't1', cols: 80, rows: 24 });
+      w.ptys[0]!.print('before\r\n');
+      vi.useFakeTimers();
+      return w.ptys[0]!;
+    }
+
+    it('a drop of 30 s and back: the shell lives, the output of the drop arrives after the welcome, in order', async () => {
+      const pty = await opened();
+      w.m.detach();
+      pty.print('one\r\n');
+      vi.advanceTimersByTime(15_000);
+      pty.print('two\r\n');
+      vi.advanceTimersByTime(15_000);
+      expect(w.output('t1')).toBe('before\r\n');
+      expect(w.m.list()).toEqual([{ termId: 't1' }]);
+      expect(w.m.wakeReasons()).toEqual([{ kind: 'terminal', detail: '1 open' }]);
+      w.m.attach(true);
+      expect(w.output('t1')).toBe('before\r\none\r\ntwo\r\n');
+      // the deadline is the hub's now: the agent never ends the shell by itself
+      vi.advanceTimersByTime(TERMINAL_DETACH_GRACE_MS * 2);
+      expect(pty.killed).toBe(false);
+      expect(w.m.count).toBe(1);
+      w.m.input({ termId: 't1', data: 'ls\r' });
+      expect(pty.written).toEqual(['ls\r']);
+    });
+
+    it('a drop of 61 s: the shell ends, the hub hears nothing of it, the next welcome finds nothing', async () => {
+      const pty = await opened();
+      w.m.detach();
+      vi.advanceTimersByTime(TERMINAL_DETACH_GRACE_MS - 1000);
+      expect(pty.killed).toBe(false);
+      vi.advanceTimersByTime(2000);
+      expect(pty.killed).toBe(true);
+      expect(w.m.count).toBe(0);
+      expect(w.m.list()).toEqual([]);
+      expect(w.m.wakeReasons()).toEqual([]);
+      w.m.attach(true);
+      expect(w.sent.some(s => s.type === 'terminal.exit')).toBe(false);
+    });
+
+    it('the welcome of a hub of 1.27 ends the kept shells', async () => {
+      const pty = await opened();
+      w.m.detach();
+      pty.print('lost\r\n');
+      vi.advanceTimersByTime(5000);
+      w.m.attach(false);
+      expect(pty.killed).toBe(true);
+      expect(w.m.count).toBe(0);
+      expect(w.output('t1')).toBe('before\r\n');
+    });
+
+    it('the queue fills during the drop: the pty pauses, nothing is lost, reading resumes once the hub is back', async () => {
+      const pty = await opened();
+      w.m.detach();
+      pty.print('y'.repeat(TERMINAL_QUEUE_MAX));
+      expect(pty.paused).toBe(true);
+      w.m.attach(true);
+      for (let i = 0; i < 200 && pty.paused; i++) vi.advanceTimersByTime(20);
+      expect(pty.paused).toBe(false);
+      for (let i = 0; i < 200 && w.output('t1').length < TERMINAL_QUEUE_MAX + 8; i++) vi.advanceTimersByTime(20);
+      expect(w.output('t1')).toBe(`before\r\n${'y'.repeat(TERMINAL_QUEUE_MAX)}`);
+    });
+
+    it('a shell that ended during the drop is not listed; its output and exit go out with the welcome', async () => {
+      const pty = await opened();
+      w.m.detach();
+      pty.print('bye\r\n');
+      pty.end(0);
+      expect(w.m.list()).toEqual([]);
+      w.m.attach(true);
+      expect(w.output('t1')).toBe('before\r\nbye\r\n');
+      expect(w.sent.find(s => s.type === 'terminal.exit')!.payload).toEqual({ termId: 't1', code: 0 });
+      expect(w.m.count).toBe(0);
+    });
   });
 
   it('the environment of the shell drops the token of the agent', () => {

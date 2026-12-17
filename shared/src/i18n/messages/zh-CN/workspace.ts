@@ -117,6 +117,8 @@ export default {
   'workspace.toolwindows.badgeActive': '{n} 个运行中',
   'workspace.toolwindows.badgeOffline': '{names} 离线',
   'workspace.toolwindows.badgeUpdating': '{names} 更新中',
+  'workspace.toolwindows.badgeFailed': '{names}：故障',
+  'workspace.toolwindows.badgePoolOff': '{names}：资源池已停用',
   'workspace.sidebar.versions': '版本',
   'workspace.sidebar.versionClient': '客户端',
   'workspace.sidebar.versionHub': '中枢',

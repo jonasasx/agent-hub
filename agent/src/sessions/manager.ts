@@ -54,6 +54,7 @@ import { assertLocalPath } from '../providers/common/paths.js';
 import { composeSystemAppend, HUB_SYSTEM_PROMPT_APPEND, PEERS_SYSTEM_PROMPT_APPEND, PROJECTS_SYSTEM_PROMPT_APPEND, SPAWN_SYSTEM_PROMPT_APPEND } from '../providers/common/prompt.js';
 import { renderProjectCatalog } from '../projectContext.js';
 import { scheduledStopHook, withScheduledHook } from './scheduled.js';
+import { allowedSettings } from '../providers/common/sessionSettings.js';
 
 /** limits.event of a session (subscription-limits L1): at least this often with no change, and quiet at most this often. */
 export const LIMITS_EVENT_EVERY_MS = 60_000;
@@ -911,6 +912,9 @@ export class SessionManager {
       : null;
     const sessionMcpServers: Record<string, McpServerConfig> = { ...registryServers, ...(agentHub ? { [PEERS_SERVER_NAME]: agentHub } : {}) };
     if (registryMode) s.registryMcpServers = sessionMcpServers;
+    // the level of the flag --settings: above the user's, the project's and the local files, below the policy of the machine (not managedSettings: it keeps only restrictions)
+    // review B2: only the allowed leaves of Claude (attribution of commits and pull requests); the rest of the object is dropped with a warn
+    const poolSettings = allowedSettings('claude', p.providerSettings, this.deps.log, p.sessionId);
     const options: Options = {
       cwd: p.cwd,
       ...(resume ? { resume: p.sessionId } : { sessionId: p.sessionId }),
@@ -923,6 +927,7 @@ export class SessionManager {
       ...(p.effort ? { effort: claudeEffort(p.effort) } : {}),
       // CLAUDE.md, .mcp.json and settings like an interactive Claude Code in this directory.
       settingSources: ['user', 'project', 'local'],
+      ...(poolSettings ? { settings: poolSettings as Options['settings'] } : {}),
       ...(registryMode ? { mcpServers: sessionMcpServers, strictMcpConfig: true } : {}),
       systemPrompt: {
         type: 'preset',

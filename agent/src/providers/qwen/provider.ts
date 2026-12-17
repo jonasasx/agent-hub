@@ -1,10 +1,11 @@
 // Qwen Code as a provider of sessions (change qwen-provider, design D1-D10): one SDK query per live session, the hub's
 // commands mapped to the SDK, the mirror transcript written for the hub. The model is an OpenAI-compatible endpoint
 // (llama-server); there is no sign-in, the endpoint status is the sign-in status.
-import { randomUUID } from 'node:crypto';
-import { mkdir, realpath, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { createHash, randomUUID } from 'node:crypto';
+import { chmod, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import {
   CONTEXT_PROTOCOL,
   PEERS_PROTOCOL,
@@ -33,6 +34,7 @@ import { MirrorWriter, readLines } from '../common/mirror.js';
 import { normalizePermissionMode } from '../common/permissions.js';
 import { composeSystemAppend } from '../common/prompt.js';
 import { qwenMcpServers, sessionRegistryServers, type SessionMcpServer } from '../common/mcpServers.js';
+import { allowedSettings } from '../common/sessionSettings.js';
 import { projectRootOf } from '../../sessions/mcp.js';
 import { redactText } from '../../sessions/mcpRedact.js';
 import type { PeersClient } from '../../peers/client.js';
@@ -58,6 +60,45 @@ const START_TIMEOUT_MS = 120_000;
  * servers of the user's settings.json: this name matches nothing.
  */
 const NO_MCP_SERVERS = '__agent_hub_no_mcp_servers__';
+
+/** The folder of the system settings files: the private run folder of a managed agent, else the state folder of the agent. */
+function defaultSettingsDir(): string {
+  const base = process.env.AGENT_HUB_RUN_DIR?.trim() || process.env.AGENT_STATE_DIR?.trim() || join(homedir(), '.agent-hub');
+  return join(base, 'provider-settings');
+}
+
+/** Writes the settings as `qwen-<sha256>.json` (0600; the same object — the same file) and returns its path. */
+export async function writeQwenSettings(dir: string, settings: Record<string, unknown>): Promise<string> {
+  const text = JSON.stringify(settings, null, 2);
+  const file = join(dir, `qwen-${createHash('sha256').update(text).digest('hex')}.json`);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  // A7 of the review: the file holds this object already (the CLI only stamped `$version` into it) — no write under a CLI that may be reading it
+  if (await holds(file, settings)) return file;
+  // a temporary file renamed over: a CLI reading the file sees the old or the new one, never half of it
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  await writeFile(tmp, text, { mode: 0o600 });
+  try {
+    await rename(tmp, file);
+  } catch {
+    // Windows: the file is open in another process — write it in place
+    await rm(tmp, { force: true });
+    await writeFile(file, text, { mode: 0o600 });
+  }
+  // an existing file keeps its mode on writeFile
+  await chmod(file, 0o600);
+  return file;
+}
+
+/** Does the settings file hold `settings` (apart from the `$version` stamp of the CLI)? */
+async function holds(file: string, settings: Record<string, unknown>): Promise<boolean> {
+  try {
+    const read = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>;
+    delete read.$version;
+    return isDeepStrictEqual(read, settings);
+  } catch {
+    return false;
+  }
+}
 
 /** Design D6: the hub's permission mode → the permission mode of Qwen Code. */
 export function qwenModeOf(mode: PermissionMode): QwenPermissionMode {
@@ -140,6 +181,8 @@ class QwenSession {
   /** provider-unification 7.1: the servers of the registry this process was started with (through the gateway) and whether it runs in registry mode. */
   registryServers: SessionMcpServer[] = [];
   registryMode = false;
+  /** managed-machines-polish D4: the system settings file of the pool for this process; null — none. */
+  settingsPath: string | null = null;
   /** `system/init`: the state of the servers at the start of the process; null until it came. */
   mcpInit: Map<string, string> | null = null;
   /** Images of the turns as files: the CLI reads them by @path (it turns base64 image blocks into text). */
@@ -178,6 +221,8 @@ export interface QwenProviderDeps {
   stopGraceMs?: number;
   machineId?: () => string | null;
   now?: () => number;
+  /** managed-machines-polish D4: the folder of the system settings files of the sessions (default: `<AGENT_HUB_RUN_DIR or the state folder>/provider-settings`). */
+  settingsDir?: string;
   /** Tests: a fake SDK. */
   loadSdk?: () => Promise<QwenSdk>;
 }
@@ -217,7 +262,7 @@ export class QwenProvider implements SessionProvider, McpPanel, UtilityTurn {
    * registry). MCP actions restart the session (S4): the servers of a query are fixed at its start, so the hub restarts it with `mcpDisabled`.
    */
   capabilities(): ReportedCapabilities {
-    return { utilityTurn: true, ...(this.d.gateway ? { mcpRegistry: true, mcpActions: 'restart' as const } : {}) };
+    return { utilityTurn: true, sessionSettings: true, ...(this.d.gateway ? { mcpRegistry: true, mcpActions: 'restart' as const } : {}) };
   }
 
   /** provider-unification D4: a request of the agent to the endpoint, no SDK, no session. */
@@ -441,6 +486,9 @@ export class QwenProvider implements SessionProvider, McpPanel, UtilityTurn {
             ...(registry.registryMode && this.d.mcpDraft && machineId ? { mcpDraft: this.d.mcpDraft, machineId } : {}),
           })
         : [];
+      // review B2: only the allowed leaves of Qwen (general.gitCoAuthor) go to the system settings file of the session
+      const poolSettings = allowedSettings('qwen', p.providerSettings, this.d.log, s.id);
+      if (poolSettings) s.settingsPath = await writeQwenSettings(this.d.settingsDir ?? defaultSettingsDir(), poolSettings);
       const options = this.optionsOf(s, sdk, plan, this.systemAppend(peersOn, s.mode, spawnOn, renderProjectCatalog(p.projectCatalog), projectsOn, renderMachineContext(p.machineName)));
       s.query = sdk.query({ prompt: s.input, options });
       s.done = this.pump(s);
@@ -476,6 +524,7 @@ export class QwenProvider implements SessionProvider, McpPanel, UtilityTurn {
   private optionsOf(s: QwenSession, sdk: QwenSdk, plan: { resume: string; fork: boolean } | null, append: string): QwenQueryOptions {
     const env: Record<string, string> = { OPENAI_API_KEY: this.d.config.apiKey, OPENAI_BASE_URL: this.d.config.baseUrl };
     if (s.model) env.OPENAI_MODEL = s.model;
+    if (s.settingsPath) env.QWEN_CODE_SYSTEM_SETTINGS_PATH = s.settingsPath;
     const options: QwenQueryOptions = {
       cwd: s.cwd,
       env,

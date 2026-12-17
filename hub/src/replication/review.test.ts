@@ -6,7 +6,7 @@ import type { EventsPage, SessionView } from '@agent-hub/shared';
 import { PUBLIC_URL, agentSend, autoReply, connectFakeAgent, connectUi, startTestHub, waitFor, type FakeAgent, type TestHub } from '../test/harness.js';
 import { MemoryStore } from '../storage/objectStore.js';
 import * as F from '../test/transcriptFixtures.js';
-import { RESTORE_LINKS } from './ingest.js';
+import { MERGE_MAX_BYTES, RESTORE_LINKS } from './ingest.js';
 import { assemble, compress, rawPrefix, segmentKey, writeSegment } from './raw.js';
 
 /** A memory store whose writes can be switched off (S3 outage). */
@@ -152,6 +152,26 @@ describe('review M3a (integration)', () => {
     await waitFor(() => acks(rel).length === 2);
     await waitFor(async () => (await store.list(g0)).length === 0);
     expect(await store.list(rawPrefix('x1', sid, rel.toLowerCase(), 1))).toHaveLength(1);
+  });
+
+  it('nightly merge leaves a file over 128 MiB as segments and merges a short one (managed-machines-polish D9 p. 4)', async () => {
+    const files: Array<{ sid: string; prefix: string }> = [];
+    for (const size of [MERGE_MAX_BYTES + 1024 * 1024, 1024 * 1024]) {
+      const sid = randomUUID();
+      const o = { sessionId: sid, cwd: VAULT, entrypoint: 'cli' as const };
+      const rel = `${DIR}/${sid}.jsonl`;
+      send(sid, [F.userText(o, 'раз')]);
+      await waitFor(() => acks(rel).length === 1);
+      send(sid, [F.assistantText(o, 'два')], 1);
+      await waitFor(() => acks(rel).length === 2);
+      // the length the merge looks at; the segments themselves stay small
+      await t.tdb.pool.query(`UPDATE transcript_files SET acked_byte = $2, updated_at = now() - interval '25 hours' WHERE provider_session_id = $1`, [sid, String(size)]);
+      files.push({ sid, prefix: rawPrefix('x1', sid, rel.toLowerCase(), 0) });
+    }
+    await t.hub.sessions.replication!.mergeIdle();
+    const [big, small] = files;
+    expect((await store.list(big!.prefix)).map(k => k.slice(big!.prefix.length))).toEqual(['000000000-000000000.jsonl.zst', '000000001-000000001.jsonl.zst']);
+    expect(await store.list(small!.prefix)).toEqual([`${small!.prefix}full.jsonl.zst`]);
   });
 
   it('restore links are bounded in number and do not survive their use', async () => {

@@ -87,6 +87,7 @@ describe('what the adapters report now', () => {
       subscriptions: true,
       backgroundCommand: true,
       scheduledWork: true,
+      sessionSettings: true,
     });
   });
   it('Codex: effort; MCP actions by restart', () => {
@@ -99,11 +100,12 @@ describe('what the adapters report now', () => {
       limits: 'account-read',
       subscriptions: true,
       deviceLogin: true,
+      sessionSettings: true,
     });
   });
   it('Qwen: the utility turn, and the registry servers with MCP actions by restart when the agent has a gateway', () => {
-    expect(QwenProvider.prototype.capabilities.call({ d: { gateway: {} } } as unknown as QwenProvider)).toEqual({ utilityTurn: true, mcpRegistry: true, mcpActions: 'restart' });
-    expect(QwenProvider.prototype.capabilities.call({ d: {} } as unknown as QwenProvider)).toEqual({ utilityTurn: true });
+    expect(QwenProvider.prototype.capabilities.call({ d: { gateway: {} } } as unknown as QwenProvider)).toEqual({ utilityTurn: true, sessionSettings: true, mcpRegistry: true, mcpActions: 'restart' });
+    expect(QwenProvider.prototype.capabilities.call({ d: {} } as unknown as QwenProvider)).toEqual({ utilityTurn: true, sessionSettings: true });
   });
 });
 

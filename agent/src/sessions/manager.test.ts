@@ -1398,6 +1398,23 @@ describe('agent-hub tools of a session (session-peers D1, D7)', () => {
     }
   });
 
+  // managed-machines-polish D4: the settings of the pool go to Options.settings (the level of --settings); review B2: only the allowed leaves, the rest with a warn
+  it('providerSettings: Options.settings with the allowed leaves only, the setting sources as before; no settings — no option', async () => {
+    const lines: string[] = [];
+    const t = setup({ extra: { log: createLogger({ level: 'warn', write: l => void lines.push(l) }) } });
+    const providerSettings = { attribution: { commit: '', pr: '' }, env: { SECRET_VALUE_1: '1' }, apiKeyHelper: 'cat key' };
+    await t.mgr.handle(cmd('session.start', { sessionId: randomUUID(), cwd: CWD, permissionMode: 'default', model: 'haiku', prompt: 'hi', promptUuid: randomUUID(), providerSettings }));
+    const options = t.queries[0]!.options;
+    expect(options.settings).toEqual({ attribution: { commit: '', pr: '' } });
+    expect(options.managedSettings).toBeUndefined();
+    expect(options.settingSources).toEqual(['user', 'project', 'local']);
+    expect(lines.filter(l => l.includes('session setting ignored'))).toHaveLength(2);
+    expect(lines.join('\n')).toContain('apiKeyHelper');
+    expect(lines.join('\n')).not.toContain('SECRET_VALUE_1');
+    await t.mgr.handle(cmd('session.start', { sessionId: randomUUID(), cwd: CWD, permissionMode: 'default', model: 'haiku', prompt: 'hi', promptUuid: randomUUID() }));
+    expect(t.queries[1]!.options).not.toHaveProperty('settings');
+  });
+
   // session-machine-context D2: the machine line right after the hub part, with the hub name when the hub sends it
   it('the machine of the session in the prompt: the hub name and the hostname; the hostname only without a name', async () => {
     const t = setup({ extra: { peers, hubProtocol: () => '1.19' } });

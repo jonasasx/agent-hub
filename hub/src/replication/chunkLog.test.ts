@@ -33,7 +33,10 @@ describe('repl.chunk log', () => {
       const done = ingest.onChunk('hp', chunk);
       await vi.advanceTimersByTimeAsync(SLOW_CHUNK_MS + 1000);
       await done;
-      expect(log.warn).toHaveBeenCalledWith(expect.objectContaining({ relPath: chunk.relPath, lines: 2, bytes: 500, ms: expect.any(Number) as number }), 'slow repl.chunk');
+      expect(log.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ relPath: chunk.relPath, lines: 2, bytes: 500, ms: expect.any(Number) as number, rssMb: expect.any(Number) as number }),
+        'slow repl.chunk',
+      );
       const ms = (log.warn.mock.calls[0]![0] as { ms: number }).ms;
       expect(ms).toBeGreaterThanOrEqual(SLOW_CHUNK_MS);
     } finally {

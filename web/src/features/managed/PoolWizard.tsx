@@ -2,19 +2,36 @@
  * «Подключить площадку» and its editing (Requirement «Площадка управляемых машин», UC-1): the provider, the form of its settings from the JSON
  * Schema, the common settings — the name of the row, the access groups, the sleep time (15–1440 min), the disk retention (1–365 days), the
  * address of the hub for the agents, the variables of the agent (secret ones are stored encrypted and shown as «задано») — «Проверить» and
- * «Сохранить». UI review 1 (M8): the body scrolls under a fixed head and foot, the rare parts (multi-line provider settings such as a setup
- * script, the variables of the agent) are folded in `<details>` that open by themselves on an error inside, the rule of saving without a passed
- * «Проверить» is written next to the buttons. API: POST /api/managed/pools/check, POST /api/managed/pools, PATCH /api/managed/pools/:id (D13); 503 encryption_key_missing,
- * 400 invalid_request with the text of the hub.
+ * «Сохранить». managed-machines-polish D4: «Настройки сессий» — a JSON object per provider with the capability `sessionSettings` (by the
+ * descriptor: the machine may not exist yet), checked here (an object, at most 32 KiB) and by the hub (400 with the provider of the field).
+ * UI review 1 (M8): the body scrolls under a fixed head and foot, the rare parts (multi-line provider settings such as a setup script,
+ * the variables of the agent) are folded in `<details>` that open by themselves on an error inside, the rule of saving without a passed
+ * «Проверить» is written next to the buttons. API: POST /api/managed/pools/check, POST /api/managed/pools, PATCH /api/managed/pools/:id
+ * (D13); 503 encryption_key_missing, 400 invalid_request with the text of the hub.
  */
-import { useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ApiError } from '../../api/client';
-import { POOL_DISK_RETENTION_DAYS, POOL_SLEEP_AFTER_MIN, type ManagedPoolView, type ManagedProviderView, type PoolAgentEnvInput } from '../../api/types';
+import {
+  POOL_DISK_RETENTION_DAYS,
+  POOL_SLEEP_AFTER_MIN,
+  PROVIDER_LABELS,
+  SESSION_SETTINGS_PROVIDERS,
+  type ManagedPoolPatch,
+  type ManagedPoolView,
+  type ManagedProviderView,
+  type PoolAgentEnvInput,
+  type PoolSessionSettings,
+  type Provider,
+} from '../../api/types';
 import { useT } from '../../i18n';
 import { useDialog } from '../ui/a11y';
 import { errorText, managedApi } from './managedApi';
 import { initialValues, SchemaForm, schemaConfig, schemaErrors, schemaFields, type SchemaValues } from './SchemaForm';
+import { SessionSettingsSection } from './SessionSettingsSection';
+import { keyNotAllowed, parseSessionSettings, sameJson, sessionSettingsMessage, takesSessionSettings } from './sessionSettings';
+
+export { parseSessionSettings };
 
 interface EnvRow {
   key: number;
@@ -45,7 +62,22 @@ export function parseGroups(text: string): string[] {
   ];
 }
 
+/** The text of a field of the session settings: the stored object pretty-printed, empty — the vendor's defaults. */
+function settingsTexts(pool: ManagedPoolView | null): Record<Provider, string> {
+  const out = {} as Record<Provider, string>;
+  for (const id of SESSION_SETTINGS_PROVIDERS) {
+    const v = pool?.sessionSettings?.[id];
+    out[id] = v && Object.keys(v).length ? JSON.stringify(v, null, 2) : '';
+  }
+  return out;
+}
+
 let envSeq = 0;
+
+/** What the rows of the variables of the agent hold, for «changed since opening»: names, values, the secret marks (the keys of the rows are not part of it). */
+function envSignature(rows: EnvRow[]): string {
+  return JSON.stringify(rows.map(r => [r.name.trim(), r.value, r.secret, r.set]));
+}
 
 function envRows(pool: ManagedPoolView | null): EnvRow[] {
   return (pool?.agentEnv ?? []).map(e => ({ key: ++envSeq, name: e.name, value: e.value ?? '', secret: e.secret, set: e.secret && e.set }));
@@ -72,6 +104,14 @@ export function PoolWizard({ providers, pool, onClose, onSaved }: { providers: M
   const [saveError, setSaveError] = useState<string | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const [envOpen, setEnvOpen] = useState(false);
+  const [settings, setSettings] = useState<Record<Provider, string>>(() => settingsTexts(pool));
+  const [settingsOpen, setSettingsOpen] = useState(() => SESSION_SETTINGS_PROVIDERS.some(id => !!pool?.sessionSettings?.[id]));
+  const [focusTick, setFocusTick] = useState(0);
+  /** The fields of the session settings whose error came with a save (role alert); an error of a check while typing is announced politely. */
+  const [saveErrors, setSaveErrors] = useState<ReadonlySet<string>>(new Set());
+  // the form as opened: a save sends only what differs, so that a change of the session settings alone does not touch the connection of the pool
+  const opened = useRef<{ values: string; env: string } | null>(null);
+  if (!opened.current) opened.current = { values: JSON.stringify(values), env: envSignature(env) };
   const rare = fields.filter(f => f.kind === 'textarea');
   const secretsSet = pool && pool.providerId === providerId ? pool.secretsSet : [];
 
@@ -104,13 +144,40 @@ export function PoolWizard({ providers, pool, onClose, onSaved }: { providers: M
       else if (!row.value && !(row.secret && row.set)) found[`env-${row.key}`] = t('managed.form.required');
       seen.add(n);
     }
+    for (const pid of SESSION_SETTINGS_PROVIDERS) {
+      if (!takesSessionSettings(pid)) continue;
+      const message = sessionSettingsMessage(t, settings[pid], pid);
+      if (message) found[`ss-${pid}`] = message;
+    }
     return found;
   };
+
+  /** The session settings of the body: every provider with a non-empty field (a `PATCH` replaces the whole object); a provider without an allowlist sends none. */
+  const sessionSettings = (): PoolSessionSettings => {
+    const out: PoolSessionSettings = {};
+    for (const pid of SESSION_SETTINGS_PROVIDERS) {
+      if (!takesSessionSettings(pid)) continue;
+      const r = parseSessionSettings(settings[pid], pid);
+      if ('value' in r && r.value) out[pid] = r.value;
+    }
+    return out;
+  };
+
+  const setSettingError = (pid: Provider, message: string | null) => {
+    setSaveErrors(keys => new Set([...keys].filter(k => k !== `ss-${pid}`)));
+    setErrors(({ [`ss-${pid}`]: _old, ...rest }) => (message ? { ...rest, [`ss-${pid}`]: message } : rest));
+  };
+
+  /** The first field with an error gets the focus (a folded part opened by `unfold` is open by the time the effect runs). */
+  useEffect(() => {
+    if (focusTick) ref.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [focusTick]);
 
   /** A folded part with an error opens, so the error is seen. */
   const unfold = (found: Record<string, string>) => {
     if (rare.some(f => found[f.key])) setMoreOpen(true);
     if (Object.keys(found).some(k => k.startsWith('env-'))) setEnvOpen(true);
+    if (Object.keys(found).some(k => k.startsWith('ss-'))) setSettingsOpen(true);
   };
 
   const runCheck = async () => {
@@ -131,27 +198,60 @@ export function PoolWizard({ providers, pool, onClose, onSaved }: { providers: M
     e.preventDefault();
     const found = validate();
     setErrors(found);
+    setSaveErrors(new Set(Object.keys(found)));
     unfold(found);
-    if (Object.keys(found).length) return;
+    if (Object.keys(found).length) {
+      setFocusTick(n => n + 1);
+      return;
+    }
     setSaving(true);
     setSaveError(null);
     const agentEnv: PoolAgentEnvInput[] = env.filter(row => row.name.trim()).map(row => ({ name: row.name.trim(), secret: row.secret, ...(row.value || !row.secret ? { value: row.value } : {}) }));
+    const config = schemaConfig(fields, values);
+    const nextSettings = sessionSettings();
+    const hub = hubUrl.trim() || null;
     const body = {
       name: name.trim(),
       providerId,
-      config: schemaConfig(fields, values),
+      config,
       agentEnv,
       accessGroups: parseGroups(groups),
       sleepAfterMin: Number(sleepAfter),
       diskRetentionDays: Number(retention),
-      hubUrl: hubUrl.trim() || null,
+      hubUrl: hub,
+      sessionSettings: nextSettings,
     };
+    // a saved pool: only what changed — the connection settings are sent (and checked again by the hub) only when they changed
+    const patch: ManagedPoolPatch & { providerId?: string } = {};
+    if (pool) {
+      // the hub refuses a change of the provider with 400, the form still says so instead of dropping the change silently
+      if (providerId !== pool.providerId) patch.providerId = providerId;
+      if (providerId !== pool.providerId || JSON.stringify(values) !== opened.current?.values) patch.config = config;
+      if (envSignature(env) !== opened.current?.env) patch.agentEnv = agentEnv;
+      if (body.name !== pool.name) patch.name = body.name;
+      if (!sameJson(body.accessGroups, pool.accessGroups)) patch.accessGroups = body.accessGroups;
+      if (body.sleepAfterMin !== pool.sleepAfterMin) patch.sleepAfterMin = body.sleepAfterMin;
+      if (body.diskRetentionDays !== pool.diskRetentionDays) patch.diskRetentionDays = body.diskRetentionDays;
+      if (hub !== pool.hubUrl) patch.hubUrl = hub;
+      if (!sameJson(nextSettings, pool.sessionSettings ?? {})) patch.sessionSettings = nextSettings;
+    }
     try {
-      const saved = pool ? await managedApi.patchPool(pool.id, body) : await managedApi.createPool(body);
+      const saved = pool ? await managedApi.patchPool(pool.id, patch) : await managedApi.createPool(body);
       onSaved(saved);
     } catch (err) {
+      const at = err instanceof ApiError && err.code === 'invalid_request' ? err.body?.provider : undefined;
       if (err instanceof ApiError && err.code === 'encryption_key_missing') setSaveError(t('hub.managed.encryptionKeyMissing'));
-      else setSaveError(errorText(err, t('managed.pool.saveFailed')));
+      else if (typeof at === 'string' && (SESSION_SETTINGS_PROVIDERS as readonly string[]).includes(at)) {
+        // the hub names the provider of the field at fault: the error goes under that field
+        // 400 `{provider, key}`: the key outside the allowlist is named under the field, like the check on the client does
+        const refused = err instanceof ApiError ? err.body?.key : undefined;
+        const named = typeof refused === 'string' ? keyNotAllowed(at as Provider, refused) : null;
+        setErrors(e => ({ ...e, [`ss-${at}`]: named ? t(named.key, named.params) : errorText(err, t('managed.pool.sessionSettingsNotObject')) }));
+        setSettingsOpen(true);
+        setSaveErrors(keys => new Set([...keys, `ss-${at}`]));
+        setFocusTick(n => n + 1);
+        setSaveError(t('managed.pool.sessionSettingsNotSaved', { provider: PROVIDER_LABELS[at as Provider] }));
+      } else setSaveError(errorText(err, t('managed.pool.saveFailed')));
     } finally {
       setSaving(false);
     }
@@ -356,6 +456,16 @@ export function PoolWizard({ providers, pool, onClose, onSaved }: { providers: M
                 </button>
               </div>
             </details>
+            <SessionSettingsSection
+              idBase={id}
+              settings={settings}
+              errors={errors}
+              assertive={saveErrors}
+              open={settingsOpen}
+              onToggle={setSettingsOpen}
+              onText={(pid, text) => setSettings(v => ({ ...v, [pid]: text }))}
+              onError={setSettingError}
+            />
             <p className="hint pool-save-rule">{t('managed.pool.saveRule')}</p>
             {saveError && (
               <div className="err-box" role="alert">

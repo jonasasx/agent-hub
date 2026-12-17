@@ -71,8 +71,8 @@ const hubMessages127: Array<[string, unknown, { id?: string; re?: string }]> = [
 ];
 
 describe('protocol 1.27', () => {
-  it('is 1.27 and the snapshot is 1.26', () => {
-    expect(PROTOCOL_VERSION).toBe('1.27');
+  it('is 1.27 (MANAGED_PROTOCOL) and the snapshot is 1.26; the current version is 1.28', () => {
+    expect(PROTOCOL_VERSION).toBe('1.28');
     expect(MANAGED_PROTOCOL).toBe('1.27');
     expect(v126.PROTOCOL_VERSION).toBe('1.26');
   });

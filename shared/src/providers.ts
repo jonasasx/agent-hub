@@ -43,6 +43,12 @@ export interface ProviderCapabilities {
    * No capability means «nothing is ever scheduled in the session», not «not seen».
    */
   scheduledWork?: boolean;
+  /**
+   * The sessions take the settings of the vendor from the pool of a managed machine (change managed-machines-polish D4): the agent applies the object the hub
+   * sends in `providerSettings` of session.start/resume. claude: `Options.settings` of the Agent SDK. codex: a deep merge into the `config` of `thread/start`.
+   * qwen: a system settings file named by `QWEN_CODE_SYSTEM_SETTINGS_PATH`. Every vendor has a mechanism; only the format of the object differs.
+   */
+  sessionSettings?: boolean;
 }
 export type CapabilityName = keyof ProviderCapabilities;
 
@@ -62,6 +68,7 @@ export const reportedCapabilitiesSchema = z.object({
   deviceLogin: z.boolean().optional().catch(undefined),
   backgroundCommand: z.boolean().optional().catch(undefined),
   scheduledWork: z.boolean().optional().catch(undefined),
+  sessionSettings: z.boolean().optional().catch(undefined),
 });
 export type ReportedCapabilities = z.infer<typeof reportedCapabilitiesSchema>;
 
@@ -80,6 +87,32 @@ export interface ProviderDescriptor {
    * compares them.
    */
   readonly minProtocol: { readonly provider: string } & { readonly [K in CapabilityName]?: string };
+  /**
+   * managed-machines-polish D4: the help of the field of the provider's session settings in the form of a pool — the documentation of the vendor's settings format
+   * and an example object (the provider with the capability `sessionSettings` has it).
+   */
+  readonly sessionSettingsHelp?: { readonly docs: string; readonly example: string };
+  /**
+   * Review B2 of managed-machines-polish: the only leaves of the vendor's settings a pool may set (default-deny). A leaf is a dotted path of keys and the JSON
+   * type of its value; everything else — the environment, hooks, helpers that run commands, permissions, plugins, marketplaces, MCP servers, model providers,
+   * notifications, profiles, telemetry, trust — is refused by the hub and dropped by the agent. Only presentation and attribution of commits and pull requests:
+   * the administrator of a pool is not the owner of the machine, the settings must reach neither its credentials nor what it runs. An empty list — the vendor
+   * has no such key the hub could allow (the field takes nothing).
+   */
+  readonly sessionSettingsAllowed: readonly SessionSettingLeaf[];
+}
+
+/** The longest string a string leaf takes unless the leaf says otherwise (a trailer line of a commit or a pull request). */
+export const SESSION_SETTING_STRING_MAX = 200;
+
+/**
+ * A leaf of the vendor's settings a pool may set: the dotted path of keys and the JSON type of the value. A string leaf is one line of at most `maxLength`
+ * characters (default SESSION_SETTING_STRING_MAX): no CR or LF, so the value cannot carry a second trailer or header into a commit.
+ */
+export interface SessionSettingLeaf {
+  readonly path: string;
+  readonly type: 'boolean' | 'string';
+  readonly maxLength?: number;
 }
 
 export const PROVIDER_DESCRIPTORS = {
@@ -99,6 +132,7 @@ export const PROVIDER_DESCRIPTORS = {
       subscriptions: true,
       backgroundCommand: true,
       scheduledWork: true,
+      sessionSettings: true,
     },
     // utilityTurn: the command `utility.generate` appears at stage 6 of the change, there is no version to name yet
     minProtocol: {
@@ -112,16 +146,38 @@ export const PROVIDER_DESCRIPTORS = {
       subscriptions: '1.4',
       backgroundCommand: '1.24',
       scheduledWork: '1.27',
+      sessionSettings: '1.28',
     },
+    sessionSettingsHelp: { docs: 'https://docs.claude.com/en/docs/claude-code/settings', example: '{"attribution": {"commit": "", "pr": ""}}' },
+    // `attribution` — the trailer of commits and the line of pull requests; `includeCoAuthoredBy` — its deprecated switch (Agent SDK 0.3.310)
+    sessionSettingsAllowed: [
+      { path: 'attribution.commit', type: 'string' },
+      { path: 'attribution.pr', type: 'string' },
+      { path: 'includeCoAuthoredBy', type: 'boolean' },
+    ],
   },
   codex: {
     id: 'codex',
     label: 'Codex',
     vendor: 'OpenAI',
     login: 'device-code',
-    capabilities: { effort: true, contextUsage: 'summary', mcpRegistry: true, mcpActions: 'restart', utilityTurn: true, limits: 'account-read', subscriptions: true, deviceLogin: true },
+    capabilities: {
+      effort: true,
+      contextUsage: 'summary',
+      mcpRegistry: true,
+      mcpActions: 'restart',
+      utilityTurn: true,
+      limits: 'account-read',
+      subscriptions: true,
+      deviceLogin: true,
+      sessionSettings: true,
+    },
     // effort: no version — an agent below 1.23 (no providerRegistry) has no Codex effort; from 1.23 the agent reports it itself
-    minProtocol: { provider: '1.10', contextUsage: '1.20', mcpRegistry: '1.13', limits: '1.11', subscriptions: '1.11', deviceLogin: '1.10' },
+    minProtocol: { provider: '1.10', contextUsage: '1.20', mcpRegistry: '1.13', limits: '1.11', subscriptions: '1.11', deviceLogin: '1.10', sessionSettings: '1.28' },
+    // CLI 0.166 has no config key for the commit trailer: it follows the setting of the ChatGPT account (`commit_attribution_enabled` of the backend's user settings)
+    sessionSettingsHelp: { docs: 'https://developers.openai.com/codex/config-reference', example: '{}' },
+    // nothing is allowed: no presentation or attribution key of the config is confirmed for 0.166 (task 6.3); the rest of the config is out of reach of a pool
+    sessionSettingsAllowed: [],
   },
   qwen: {
     id: 'qwen',
@@ -129,9 +185,16 @@ export const PROVIDER_DESCRIPTORS = {
     vendor: 'Alibaba Cloud',
     login: 'endpoint',
     // no effort: the SDK does not report the levels of a model (spike S6); no subscriptions (the sign-in is the endpoint of the machine)
-    capabilities: { mcpRegistry: true, mcpActions: 'restart', utilityTurn: true },
+    capabilities: { mcpRegistry: true, mcpActions: 'restart', utilityTurn: true, sessionSettings: true },
     // the registry servers of Qwen are stage 7 of the change: an agent below 1.23 has none of them
-    minProtocol: { provider: '1.21' },
+    minProtocol: { provider: '1.21', sessionSettings: '1.28' },
+    sessionSettingsHelp: { docs: 'https://qwenlm.github.io/qwen-code-docs/en/users/configuration/settings/', example: '{"general": {"gitCoAuthor": {"commit": false, "pr": false}}}' },
+    // `general.gitCoAuthor` — the trailer of commits and pull requests (an object; a boolean in older settings, `legacyTypes` of the CLI)
+    sessionSettingsAllowed: [
+      { path: 'general.gitCoAuthor.commit', type: 'boolean' },
+      { path: 'general.gitCoAuthor.pr', type: 'boolean' },
+      { path: 'general.gitCoAuthor', type: 'boolean' },
+    ],
   },
 } as const satisfies Record<Provider, ProviderDescriptor>;
 
@@ -268,3 +331,28 @@ export function legacyCapabilities(id: Provider, agentProtocol: string | null | 
   }
   return out as ProviderCapabilities;
 }
+
+/** What the hub shows of a provider of a managed machine that has never connected (`expectedProviders`). */
+export interface ExpectedProvider {
+  id: Provider;
+  version: null;
+  login: 'unknown';
+  capabilities: ProviderCapabilities;
+}
+
+/**
+ * managed-machines-polish D5: the providers a managed machine will have once its agent of `protocol` connects, for a machine that never did. A provider whose
+ * sign-in is an endpoint of the machine is left out: it exists only if the variables of the pool say so, and the hub does not read them. The capabilities are the
+ * ones an agent of that protocol has by the descriptor (`legacyCapabilities`), the version and the sign-in are not known yet.
+ */
+export function expectedProviders(protocol: string): ExpectedProvider[] {
+  return PROVIDERS.filter(id => (PROVIDER_DESCRIPTORS[id].login as ProviderLoginKind) !== 'endpoint').map(id => ({
+    id,
+    version: null,
+    login: 'unknown' as const,
+    capabilities: legacyCapabilities(id, protocol),
+  }));
+}
+
+/** Providers whose sessions take settings from the pool of a managed machine (the descriptor has the capability `sessionSettings`). */
+export const SESSION_SETTINGS_PROVIDERS = PROVIDERS.filter(id => providerHas(id, 'sessionSettings')) as readonly Provider[];

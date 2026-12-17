@@ -2,12 +2,14 @@
 // lazily — without it the agent does not offer `terminal.pty`) under the same user and environment as the sessions (the home directory, the
 // git credential helper). The hub bridges the browser: `terminal.open` (a command), `terminal.input/resize/close` (messages); the agent sends
 // `terminal.output` (base64, pieces of at most 32 KiB, at most 1 MiB/s per terminal; reading pauses while the queue is full) and `terminal.exit`.
-// Neither input nor output is ever logged.
-// Requirement: Терминал управляемой машины; Закрытие терминала
+// Neither input nor output is ever logged. managed-machines-polish D3: a lost hub connection does not end the shells — each waits
+// TERMINAL_DETACH_GRACE_MS for the hub, its output waits in the queue (the pty pauses when it is full), `hello.terminals` lists them; a hub of 1.28+
+// takes them over with its welcome, an older hub's welcome ends them.
+// Requirement: Терминал управляемой машины; Закрытие терминала; Переподключение терминала после обрыва
 import { existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { TERMINAL_CHUNK_MAX, type HubMessage, type PayloadOf, type WakeReason } from '@agent-hub/shared';
+import { HELLO_TERMINALS_MAX, TERMINAL_CHUNK_MAX, type HubMessage, type PayloadOf, type WakeReason } from '@agent-hub/shared';
 import { CmdError } from '../providers/common/errors.js';
 import { assertLocalPath } from '../providers/common/paths.js';
 import { expandHome } from '../workspace/clone.js';
@@ -45,6 +47,8 @@ export const TERMINAL_BYTES_PER_SEC = 1024 * 1024;
 export const TERMINAL_QUEUE_MAX = 1024 * 1024;
 /** Terminals of one machine at once. */
 export const TERMINALS_MAX = 8;
+/** How long a shell waits for the hub after the connection is lost (managed-machines-polish D3). */
+export const TERMINAL_DETACH_GRACE_MS = 60_000;
 /** The hub connection holds this much unsent data: the output waits. */
 const SOCKET_BACKLOG_MAX = 4 * 1024 * 1024;
 const TICK_MS = 20;
@@ -63,6 +67,8 @@ export interface TerminalManagerOptions {
   bytesPerSec?: number;
   maxTerminals?: number;
   now?: () => number;
+  /** Tests: TERMINAL_DETACH_GRACE_MS. */
+  graceMs?: number;
 }
 
 interface Terminal {
@@ -74,6 +80,8 @@ interface Terminal {
   tokens: number;
   at: number;
   timer: NodeJS.Timeout | null;
+  /** The deadline of a shell while the hub is away (D3). */
+  grace: NodeJS.Timeout | null;
   exited: { code: number | null } | null;
 }
 
@@ -98,6 +106,8 @@ export class TerminalManager {
   private readonly terms = new Map<string, Terminal>();
   private readonly now: () => number;
   private readonly rate: number;
+  /** The hub connection is up (or never was lost): the output goes out. */
+  private connected = true;
 
   constructor(private readonly o: TerminalManagerOptions) {
     this.now = o.now ?? Date.now;
@@ -134,7 +144,7 @@ export class TerminalManager {
     if (!(await stat(cwd).catch(() => null))?.isDirectory()) throw new CmdError('cwd_not_found', 'the folder of the terminal does not exist');
     const env = shellEnv(this.o.env ?? process.env);
     const pty = this.module.spawn(this.o.shell ?? defaultShell(this.o.env ?? process.env), [], { name: 'xterm-256color', cols: p.cols, rows: p.rows, cwd, env });
-    const t: Terminal = { id: p.termId, pty, queue: [], queued: 0, paused: false, tokens: this.rate, at: this.now(), timer: null, exited: null };
+    const t: Terminal = { id: p.termId, pty, queue: [], queued: 0, paused: false, tokens: this.rate, at: this.now(), timer: null, grace: null, exited: null };
     this.terms.set(t.id, t);
     pty.onData(data => this.onData(t, data));
     pty.onExit(e => {
@@ -171,9 +181,67 @@ export class TerminalManager {
     }
   }
 
-  /** The hub connection is gone, or the agent stops: every shell ends (nobody can see it any more). */
+  /** The agent stops: every shell ends. */
   closeAll(): void {
-    for (const id of [...this.terms.keys()]) this.close(id);
+    for (const t of [...this.terms.values()]) {
+      if (this.connected) this.close(t.id);
+      else this.drop(t);
+    }
+  }
+
+  /** The live shells for `hello.terminals` (D3): those that did not end, at most HELLO_TERMINALS_MAX. */
+  list(): Array<{ termId: string }> {
+    const out: Array<{ termId: string }> = [];
+    for (const t of this.terms.values()) if (!t.exited && out.length < HELLO_TERMINALS_MAX) out.push({ termId: t.id });
+    return out;
+  }
+
+  /** The hub connection is lost (D3): the shells keep running, their output waits, each ends unless the hub is back within the grace. */
+  detach(): void {
+    if (!this.connected) return;
+    this.connected = false;
+    for (const t of this.terms.values()) {
+      if (t.timer) clearTimeout(t.timer);
+      t.timer = null;
+      t.grace = setTimeout(() => {
+        t.grace = null;
+        this.o.log.info('terminal closed: the hub did not come back', { termId: t.id });
+        this.drop(t);
+      }, this.o.graceMs ?? TERMINAL_DETACH_GRACE_MS);
+      t.grace.unref?.();
+    }
+  }
+
+  /**
+   * The welcome of the hub (D3). `reattach` — the hub is of 1.28+ and took over the shells of `hello.terminals`: their deadlines are its now, the waiting
+   * output goes out. Otherwise (an older hub) nobody can reach them again: they end.
+   */
+  attach(reattach: boolean): void {
+    this.connected = true;
+    for (const t of [...this.terms.values()]) {
+      if (t.grace) clearTimeout(t.grace);
+      t.grace = null;
+      if (reattach) this.pump(t);
+      else this.drop(t);
+    }
+  }
+
+  /** Ends a shell without a word to the hub (it does not know the shell or is not there). */
+  private drop(t: Terminal): void {
+    if (this.terms.get(t.id) !== t) return;
+    this.terms.delete(t.id);
+    if (t.timer) clearTimeout(t.timer);
+    if (t.grace) clearTimeout(t.grace);
+    t.timer = null;
+    t.grace = null;
+    t.queue = [];
+    t.queued = 0;
+    if (t.exited) return;
+    try {
+      t.pty.kill();
+    } catch {
+      // already gone
+    }
   }
 
   private onData(t: Terminal, data: string): void {
@@ -189,7 +257,9 @@ export class TerminalManager {
 
   /** Sends what the budget of the terminal allows, in pieces of at most TERMINAL_CHUNK_MAX; the rest waits for the next tick. */
   private pump(t: Terminal): void {
-    if (t.timer) return;
+    if (t.timer || this.terms.get(t.id) !== t) return;
+    // D3: without the hub the output waits for it (and the pty stays paused once the queue is full)
+    if (!this.connected) return;
     const now = this.now();
     t.tokens = Math.min(this.rate, t.tokens + ((now - t.at) * this.rate) / 1000);
     t.at = now;

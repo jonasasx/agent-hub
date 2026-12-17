@@ -122,6 +122,25 @@ details.pool-set > * + * { margin-top: 12px; }
 .pool-env { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
 .pool-env .field-error { grid-column: 1 / -1; }
 .pool-save-rule { color: var(--muted); }
+/* the session settings: a mono field (the one exception to the control look: the font, nothing else) that grows with its text between 72 and 280 px */
+.pool-settings-set textarea.input { min-height: 72px; max-height: 280px; field-sizing: content; font-size: 12.5px; overflow: auto; resize: vertical; }
+.pool-settings-set .hint { overflow-wrap: anywhere; }
+.ss-label { display: inline-flex; align-items: center; gap: 6px; }
+.ss-label .provider-icon { flex: none; }
+.ss-example-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.ss-ex-label { color: var(--muted); }
+.ss-example { display: block; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 1px 5px; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ss-insert-row { margin-top: 4px; }
+.ss-insert { padding: 2px 10px; font-size: 12px; margin-left: 0; }
+.ss-docs-row { margin-top: -2px; }
+.ss-docs { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--accent); }
+.ss-mark { margin-left: 8px; }
+/* a coarse pointer: every fold of the form, the link and the button of the example are at least 40 px high */
+@media (pointer: coarse) {
+  .pool-modal summary { box-sizing: border-box; min-height: 40px; padding-block: 11px; line-height: 18px; }
+  .ss-docs, .ss-insert { min-height: 40px; box-sizing: border-box; }
+  .ss-docs { padding-inline: 4px; }
+}
 .input-unit { display: flex; align-items: center; gap: 8px; }
 .input-unit > input { flex: 1 1 auto; min-width: 0; }
 .input-unit > span { color: var(--muted); font-size: 13px; white-space: nowrap; }
@@ -213,6 +232,8 @@ details.pool-set > * + * { margin-top: 12px; }
 /* UI review 1: no black strip — xterm's own background stays transparent over the theme's */
 .term-box { flex: 1 1 auto; min-height: 0; padding: 6px 0 0 8px; overflow: hidden; background: var(--bg); }
 .term-box.ended { opacity: .6; }
+/* managed-machines-polish D1: the container of the registry (terminalHost.ts) moves between the boxes of the views */
+.term-box .term-host { height: 100%; }
 .term-box .xterm { height: 100%; }
 .term-box .xterm, .term-box .xterm-viewport, .term-box .xterm-screen { background-color: transparent !important; }
 .term-box .xterm-viewport { scrollbar-color: var(--line-strong) transparent; }

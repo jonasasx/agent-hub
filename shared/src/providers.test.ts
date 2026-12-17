@@ -6,6 +6,7 @@ import {
   EFFORT_PROTOCOL,
   LIMITS_PROTOCOL,
   MANAGED_PROTOCOL,
+  TERMINAL_REATTACH_PROTOCOL,
   MCP_PROTOCOL,
   MCP_REGISTRY_PROTOCOL,
   PROVIDERS_PROTOCOL,
@@ -16,10 +17,12 @@ import {
   PROVIDERS,
   PROVIDER_DESCRIPTORS,
   PROVIDER_LABELS,
+  SESSION_SETTINGS_PROVIDERS,
   SUBSCRIPTION_PROVIDERS,
   agentPredates,
   agentSupports,
   deviceLoginProviderSchema,
+  expectedProviders,
   effectiveCapabilities,
   extraProviderSchema,
   legacyCapabilities,
@@ -75,6 +78,7 @@ describe('provider registry', () => {
       subscriptions: SUBSCRIPTIONS_PROTOCOL,
       backgroundCommand: BACKGROUND_COMMAND_PROTOCOL,
       scheduledWork: MANAGED_PROTOCOL,
+      sessionSettings: TERMINAL_REATTACH_PROTOCOL,
     });
     expect(min('codex')).toMatchObject({
       provider: PROVIDERS_PROTOCOL,
@@ -220,5 +224,55 @@ describe('providerLaunchBlock', () => {
     expect(providerLaunchBlock('codex', { login: 'missing' })).toBe('login-required');
     expect(providerLaunchBlock('codex', { login: 'missing' }, true)).toBeNull();
     expect(providerLaunchBlock('codex', { login: 'ok' })).toBeNull();
+  });
+});
+
+// managed-machines-polish D4, D5, D7: session settings of a pool exist for every provider; the expected providers of a machine that never connected
+describe('sessionSettings', () => {
+  it('is in the descriptor of every provider with the first protocol version 1.28', () => {
+    for (const id of PROVIDERS) {
+      expect(providerDescriptor(id).capabilities, id).toMatchObject({ sessionSettings: true });
+      expect(PROVIDER_DESCRIPTORS[id].minProtocol, id).toMatchObject({ sessionSettings: '1.28' });
+      expect(providerHas(id, 'sessionSettings'), id).toBe(true);
+    }
+    expect(SESSION_SETTINGS_PROVIDERS).toEqual(PROVIDERS);
+  });
+
+  it('is effective when the agent reports it', () => {
+    const reported = reportedCapabilitiesSchema.parse({ sessionSettings: true });
+    expect(reported).toEqual({ sessionSettings: true });
+    for (const id of PROVIDERS) expect(effectiveCapabilities(id, reported), id).toEqual({ sessionSettings: true });
+    expect(reportedCapabilitiesSchema.parse({ sessionSettings: 'yes' })).toEqual({});
+  });
+
+  it('an agent of 1.27 has it for no provider, an agent of 1.28 for every provider', () => {
+    for (const id of PROVIDERS) {
+      expect(legacyCapabilities(id, '1.27').sessionSettings, id).toBeUndefined();
+      expect(agentPredates(id, 'sessionSettings', '1.27'), id).toBe(true);
+      expect(legacyCapabilities(id, '1.28').sessionSettings, id).toBe(true);
+      expect(agentSupports(id, 'sessionSettings', '1.28'), id).toBe(true);
+    }
+  });
+});
+
+describe('expectedProviders', () => {
+  it('lists every provider whose sign-in is not an endpoint, with the capabilities of the protocol and no version or sign-in yet', () => {
+    const list = expectedProviders('1.28');
+    expect(list.map(e => e.id)).toEqual(PROVIDERS.filter(id => PROVIDER_DESCRIPTORS[id].login !== 'endpoint'));
+    expect(list.map(e => e.id)).toEqual(['claude', 'codex']);
+    for (const entry of list) {
+      expect(entry.version).toBeNull();
+      expect(entry.login).toBe('unknown');
+      expect(entry.capabilities).toEqual(legacyCapabilities(entry.id, '1.28'));
+    }
+    expect(list.find(e => e.id === 'claude')!.capabilities).toMatchObject({ subscriptions: true, scheduledWork: true, sessionSettings: true });
+  });
+
+  it('has no provider with an endpoint sign-in', () => {
+    expect(expectedProviders('1.28').some(e => PROVIDER_DESCRIPTORS[e.id].login === 'endpoint')).toBe(false);
+  });
+
+  it('follows the protocol it is given: below 1.28 there are no session settings', () => {
+    for (const entry of expectedProviders('1.27')) expect(entry.capabilities.sessionSettings).toBeUndefined();
   });
 });

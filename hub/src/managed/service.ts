@@ -9,13 +9,17 @@
 import { randomUUID } from 'node:crypto';
 import type { Selectable } from 'kysely';
 import {
+  PROTOCOL_VERSION,
   WORKSPACE_CLONE_CAPABILITY,
+  expectedProviders,
   machineSleepCheckResultSchema,
   platformOfHome,
   projectDir,
   type I18nText,
   type ManagedMachineEvent,
   type ManagedMachineView,
+  type Provider,
+  type ProviderSettings,
   type RunnerView,
   type WakeReason,
   type WelcomeManaged,
@@ -35,7 +39,7 @@ import { keyed } from '../texts.js';
 import { MANAGED_NOTES, managedError, startTimeoutReason } from './messages.js';
 import { PROVIDER_CALL_TIMEOUT_MS, ProviderTimeoutError, withDeadline } from './deadline.js';
 
-import type { PoolRow, PoolService } from './pools.js';
+import { providerSettingsOf, type PoolRow, type PoolService } from './pools.js';
 import type { MachineSpec, ManagedLog, ManagedProvider, PoolContext } from './provider.js';
 import type { ManagedProviderRegistry } from './registry.js';
 
@@ -260,6 +264,16 @@ export class ManagedService {
     return pool?.name ?? null;
   }
 
+  /**
+   * managed-machines-polish D4: the settings object of the pool of a managed machine for a provider, read at the moment of a start or a resume (a change of the
+   * pool reaches the next one). Null — not a managed machine, or the pool has none for this provider.
+   */
+  async sessionSettings(runnerId: string, provider: Provider): Promise<ProviderSettings | null> {
+    const m = await this.machine(runnerId);
+    const pool = m ? await this.o.pools.get(m.pool_id) : undefined;
+    return pool ? providerSettingsOf(pool, provider) : null;
+  }
+
   /** May the user use this managed runner now (own machine, the pool admits him)? */
   async visible(userId: string, runnerId: string): Promise<boolean> {
     const m = await this.machine(runnerId);
@@ -279,6 +293,8 @@ export class ManagedService {
       name: p?.name ?? base.name,
       online: this.o.agents.isOnline(r.id),
       defaultDir: await this.defaultDir(r),
+      // D5: an agent that never connected reported no providers; the build the hub starts has the providers of its own protocol (an endpoint one after hello)
+      ...(r.provider_registry || r.claude_login ? {} : { providerRegistry: expectedProviders(PROTOCOL_VERSION) }),
       // the hub recreates a managed machine on the new build; it never offers agent.update
       outdated: false,
       update: null,

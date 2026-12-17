@@ -1,6 +1,7 @@
 // Raw transcripts in S3 (design D4 «Сырьё в S3», D7): every accepted chunk adds a zstd segment
 // raw/<runner>/<sessionId>/<relPath>/g<gen>/<from>-<to>.jsonl.zst (lines from..to, 0-based, inclusive); a nightly
 // merge joins the segments of a file idle for 24 h into …/g<gen>/full.jsonl.zst. Restore concatenates them.
+import { createHash } from 'node:crypto';
 import zlib from 'node:zlib';
 import type { ObjectStore } from '../storage/objectStore.js';
 
@@ -45,7 +46,13 @@ interface Part {
   to: number;
 }
 
-function parts(keys: string[], prefix: string): { full: string | null; segments: Part[] } {
+/** The objects of a raw copy as listed once: full.jsonl.zst and the segments in order (review A11: a restore link keeps the plan it hashed). */
+export interface RawPlan {
+  full: string | null;
+  segments: Part[];
+}
+
+function parts(keys: string[], prefix: string): RawPlan {
   let full: string | null = null;
   const segments: Part[] = [];
   for (const key of keys) {
@@ -104,6 +111,110 @@ export async function mergeSegments(store: ObjectStore, prefix: string): Promise
   await store.put(fullKey(prefix), zlib.zstdCompressSync(a.content), 'application/zstd');
   await store.delete(a.segments.map(s => s.key));
   return a.segments.length;
+}
+
+/** An object of the raw copy disappeared while it was being read (the nightly merge replaced segments by full). */
+export class RawMissingError extends Error {}
+
+/**
+ * The decompressed bytes of a stored object, piece by piece, without its first `skip` lines. A stream, not `get` + `decompress`: small
+ * pieces keep the memory of a long read low (one buffer of a whole segment per step piles up ~64 MiB before the collector runs).
+ */
+async function* objectBytes(store: ObjectStore, key: string, skip: number): AsyncGenerator<Buffer> {
+  const src = await store.getStream(key);
+  if (!src) throw new RawMissingError(`raw object ${key} disappeared`);
+  const z = zlib.createZstdDecompress();
+  src.on('error', err => z.destroy(err));
+  src.pipe(z);
+  let left = skip;
+  try {
+    for await (const piece of z as AsyncIterable<Buffer>) {
+      let b = piece;
+      while (left > 0 && b.length > 0) {
+        const nl = b.indexOf(0x0a);
+        b = nl < 0 ? b.subarray(b.length) : b.subarray(nl + 1);
+        if (nl >= 0) left--;
+      }
+      if (b.length > 0) yield b;
+    }
+  } finally {
+    // A10 of the review: a reader that stops early (a broken download, an error) must not leave the body of the object open
+    src.unpipe(z);
+    src.destroy();
+    z.destroy();
+  }
+}
+
+/**
+ * The file content in order, one piece at a time (managed-machines-polish D9 p. 3): full.jsonl.zst and the segments are read and
+ * decompressed as streams, segments trimmed as in `assemble`. Memory stays at a few pieces, not the file.
+ */
+export async function* rawStream(store: ObjectStore, prefix: string, plan?: RawPlan): AsyncGenerator<Buffer> {
+  const { full, segments } = plan ?? parts(await store.list(prefix), prefix);
+  let lines = 0;
+  if (full) {
+    for await (const b of objectBytes(store, full, 0)) {
+      lines += countLines(b);
+      yield b;
+    }
+  }
+  for (const s of segments) {
+    if (s.to < lines) continue;
+    if (s.from > lines) throw new RawGapError(`raw segments of ${prefix} have a gap at line ${lines} (next starts at ${s.from})`);
+    yield* objectBytes(store, s.key, lines - s.from);
+    lines = s.to + 1;
+  }
+}
+
+/**
+ * sha256, bytes and lines of the file content, read by `rawStream`; read again from the list when an object disappears meanwhile. `plan` — the objects the
+ * hash was taken from (A11).
+ */
+export async function hashRaw(store: ObjectStore, prefix: string): Promise<{ sha256: string; bytes: number; lines: number; plan: RawPlan }> {
+  for (let attempt = 0; ; attempt++) {
+    const h = createHash('sha256');
+    let bytes = 0;
+    let lines = 0;
+    const plan = parts(await store.list(prefix), prefix);
+    try {
+      for await (const b of rawStream(store, prefix, plan)) {
+        h.update(b);
+        bytes += b.length;
+        lines += countLines(b);
+      }
+      return { sha256: h.digest('hex'), bytes, lines, plan };
+    } catch (err) {
+      if (!(err instanceof RawMissingError) || attempt >= 2) throw err;
+    }
+  }
+}
+
+/**
+ * Review A11: the first `bytes` bytes of the file, read by the plan that was hashed — a segment written later is not read, and nothing past `bytes` is sent.
+ * When an object of the plan disappears (the nightly merge replaced the segments by full.jsonl.zst, with the same lines), the list is read again and the
+ * stream goes on after the bytes already sent, at most three passes, like `assemble`.
+ */
+export async function* pinnedRawStream(store: ObjectStore, prefix: string, plan: RawPlan, bytes: number): AsyncGenerator<Buffer> {
+  let sent = 0;
+  for (let attempt = 0; ; attempt++) {
+    const pass = attempt === 0 ? plan : parts(await store.list(prefix), prefix);
+    let pos = 0;
+    try {
+      for await (const b of rawStream(store, prefix, pass)) {
+        const end = pos + b.length;
+        if (end > sent && sent < bytes) {
+          const piece = b.subarray(sent - pos, Math.min(b.length, bytes - pos));
+          sent += piece.length;
+          yield piece;
+        }
+        pos = end;
+        if (sent >= bytes) return;
+      }
+      return;
+    } catch (err) {
+      if (!(err instanceof RawMissingError) || attempt >= 2) throw err;
+    }
+  }
 }
 
 function countLines(b: Buffer): number {

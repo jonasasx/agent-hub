@@ -117,6 +117,8 @@ export default {
   'workspace.toolwindows.badgeActive': '{n}件が稼働中',
   'workspace.toolwindows.badgeOffline': '{names}はオフライン',
   'workspace.toolwindows.badgeUpdating': '{names}を更新中',
+  'workspace.toolwindows.badgeFailed': '{names}: 障害',
+  'workspace.toolwindows.badgePoolOff': '{names}: プール無効',
   'workspace.sidebar.versions': 'バージョン',
   'workspace.sidebar.versionClient': 'クライアント',
   'workspace.sidebar.versionHub': 'ハブ',

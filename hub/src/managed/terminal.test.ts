@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { TerminalCloseCode } from '@agent-hub/shared';
 import { HubBus } from '../bus.js';
 import { CommandError } from '../runners/agentGateway.js';
-import { CLOSE_TRY_AGAIN_LATER, TerminalBridge, openFailure } from './terminal.js';
+import { CLOSE_TRY_AGAIN_LATER, TERMINAL_ATTACH_WAITERS_MAX, TERMINAL_PENDING_CLOSE_MS, TerminalBridge, openFailure } from './terminal.js';
 
 function bridgeWithTerminal(bufferMax: number) {
   const bus = new HubBus();
@@ -60,5 +60,90 @@ describe('terminal bridge', () => {
     expect(openFailure(new CommandError('terminal_unavailable', 'the terminal is not available on this machine'))).toEqual({ code: 1008, reason: 'terminal_unavailable' });
     expect(openFailure(new CommandError('timeout', 'no answer'))).toEqual({ code: TerminalCloseCode.MachineGone, reason: 'machine_gone' });
     expect(openFailure(new Error('The machine did not start'))).toEqual({ code: TerminalCloseCode.MachineGone, reason: 'machine_gone' });
+  });
+
+  it('A5: a browser that leaves while the agent is away gets the whole deadline from that moment', () => {
+    vi.useFakeTimers();
+    try {
+      const bus = new HubBus();
+      const log = { info: () => undefined, warn: () => undefined, error: () => undefined };
+      const bridge = new TerminalBridge({
+        db: {} as never,
+        bus,
+        agents: { get: () => undefined } as never,
+        managed: { markDirty: () => undefined } as never,
+        log: log as never,
+        publicOrigins: [],
+        parseCookie: () => ({}),
+        graceMs: 60_000,
+      });
+      const ws = { OPEN: 1, CONNECTING: 0, readyState: 1, close: () => undefined };
+      const term = { termId: 't1', runnerId: 'r1', userId: 'u1', ws, conn: null, ready: true, closed: false, ring: [], ringBytes: 0, skipped: 0, timer: null };
+      const inner = bridge as unknown as { terms: Map<string, unknown>; startTimer(t: unknown): void; onBrowserClose(t: unknown, ws: unknown): void };
+      inner.terms.set('t1', term);
+      // the agent went away: the deadline of its shell runs
+      inner.startTimer(term);
+      vi.advanceTimersByTime(50_000);
+      // the browser leaves too: the deadline starts again
+      ws.readyState = 3;
+      inner.onBrowserClose(term, ws);
+      vi.advanceTimersByTime(50_000);
+      expect(bridge.count('r1')).toBe(1);
+      vi.advanceTimersByTime(11_000);
+      expect(bridge.count('r1')).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  function plainBridge(agentConn: unknown) {
+    const log = { info: () => undefined, warn: () => undefined, error: () => undefined };
+    const bridge = new TerminalBridge({
+      db: {} as never,
+      bus: new HubBus(),
+      agents: { get: () => agentConn } as never,
+      managed: { markDirty: () => undefined } as never,
+      log: log as never,
+      publicOrigins: [],
+      parseCookie: () => ({}),
+    });
+    const inner = bridge as unknown as {
+      rememberClose(userId: string, runnerId: string, termId: string): void;
+      adopt(runnerId: string, userId: string, terminals: Array<{ termId: string }>): void;
+      adoption(runnerId: string, ws: unknown): Promise<boolean>;
+    };
+    return { bridge, inner };
+  }
+
+  it('a close asked for an unknown terminal is applied when the agent says that shell, only for the same user and within the time limit', () => {
+    vi.useFakeTimers();
+    try {
+      const conn = { send: vi.fn(), capabilities: [] };
+      const { bridge, inner } = plainBridge(conn);
+      inner.rememberClose('u1', 'r1', 'gone');
+      inner.rememberClose('u1', 'r1', 'late');
+      inner.rememberClose('u1', 'r1', 'other-user');
+      vi.advanceTimersByTime(TERMINAL_PENDING_CLOSE_MS + 1);
+      inner.rememberClose('u1', 'r1', 'fresh');
+      inner.rememberClose('u2', 'r1', 'foreign');
+      inner.adopt('r1', 'u1', [{ termId: 'gone' }, { termId: 'fresh' }, { termId: 'foreign' }, { termId: 'kept' }]);
+      // `fresh` is ended and not kept; the lapsed ones and another user's close are not applied
+      expect(conn.send.mock.calls).toEqual([['terminal.close', { termId: 'fresh' }]]);
+      expect(bridge.count('r1')).toBe(3);
+      // taken once
+      conn.send.mockClear();
+      inner.adopt('r1', 'u1', [{ termId: 'fresh' }]);
+      expect(conn.send).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the attaches waiting for one machine are capped: past the cap the answer is false at once', async () => {
+    const { bridge, inner } = plainBridge(undefined);
+    const ws = { on: () => undefined, off: () => undefined };
+    const waiting = Array.from({ length: TERMINAL_ATTACH_WAITERS_MAX }, () => inner.adoption('r1', ws));
+    expect(await inner.adoption('r1', ws)).toBe(false);
+    bridge.close4004();
+    expect(await Promise.all(waiting)).toEqual(Array(TERMINAL_ATTACH_WAITERS_MAX).fill(true));
   });
 });

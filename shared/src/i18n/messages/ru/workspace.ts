@@ -122,6 +122,8 @@ export default {
   'workspace.toolwindows.badgeActive': '{n} активны',
   'workspace.toolwindows.badgeOffline': '{names} не в сети',
   'workspace.toolwindows.badgeUpdating': '{names} обновляется',
+  'workspace.toolwindows.badgeFailed': '{names}: сбой',
+  'workspace.toolwindows.badgePoolOff': '{names}: площадка отключена',
   'workspace.sidebar.versions': 'Версии',
   'workspace.sidebar.versionClient': 'Клиент',
   'workspace.sidebar.versionHub': 'Хаб',

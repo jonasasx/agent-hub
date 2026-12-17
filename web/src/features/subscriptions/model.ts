@@ -6,6 +6,7 @@
 import { PROVIDER_LABELS, SUBSCRIPTION_PROVIDERS, type Provider, type RunnerView, type SessionView, type SubscriptionView, type SubscriptionsResponse } from '../../api/types';
 import { fmt, t } from '../../i18n';
 import { providerCan } from '../providers/providers';
+import { isManaged } from '../managed/model';
 
 /** «Коннекторы claude.ai …» (Requirement: Ограничения сессии под подпиской). */
 export const connectorsHint = (): string => t('subscriptions.hint.connectors');
@@ -38,8 +39,11 @@ export function activeAllSubs(subs: SubscriptionsResponse | null): SubscriptionV
   return subs ? subs.subscriptions.filter(s => !s.retired).sort((a, b) => a.position - b.position) : [];
 }
 
-/** The agent of the machine cannot run a session of the provider under a subscription of the registry (no capability `subscriptions`). */
-export const subscriptionsOutdated = (runner: RunnerView | undefined, provider: Provider): boolean => !!runner && !providerCan(runner, provider, 'subscriptions');
+/**
+ * The agent of the machine cannot run a session of the provider under a subscription of the registry (no capability `subscriptions`). A managed machine is never
+ * outdated (managed-machines-polish D5): the hub picks the version of its agent; a real mismatch is refused by the hub (`managed_mismatch`, `subscription_required`).
+ */
+export const subscriptionsOutdated = (runner: RunnerView | undefined, provider: Provider): boolean => !!runner && !isManaged(runner) && !providerCan(runner, provider, 'subscriptions');
 
 /** «Claude»/«Codex» — the vendor mark next to the name of a subscription. */
 export const providerLabel = (provider: Provider): string => PROVIDER_LABELS[provider];

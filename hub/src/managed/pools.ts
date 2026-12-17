@@ -4,7 +4,20 @@
 // Requirement: Площадка управляемых машин
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { POOL_DISK_RETENTION_DAYS, POOL_SLEEP_AFTER_MIN, type ManagedPoolView, type PoolAgentEnvView, type PoolViewStatus } from '@agent-hub/shared';
+import {
+  POOL_DISK_RETENTION_DAYS,
+  POOL_SLEEP_AFTER_MIN,
+  SESSION_SETTINGS_PROVIDERS,
+  allowedSessionSettings,
+  poolSessionSettingsSchema,
+  providerDescriptor,
+  type ManagedPoolView,
+  type PoolAgentEnvView,
+  type PoolSessionSettings,
+  type PoolViewStatus,
+  type Provider,
+  type ProviderSettings,
+} from '@agent-hub/shared';
 import type { Db, ManagedPoolsTable } from '../db/db.js';
 import type { Selectable } from 'kysely';
 import { decryptToken, encryptToken } from '../subscriptions/crypto.js';
@@ -13,6 +26,7 @@ import { checkSettings, secretFields, type ManagedLog, type ManagedProvider, typ
 import type { ManagedProviderRegistry } from './registry.js';
 import { managedError } from './messages.js';
 import { PROVIDER_CALL_TIMEOUT_MS, withDeadline } from './deadline.js';
+import { keyed } from '../texts.js';
 
 export type PoolRow = Selectable<ManagedPoolsTable>;
 
@@ -86,6 +100,8 @@ const poolFields = {
   sleepAfterMin: z.number().int().min(POOL_SLEEP_AFTER_MIN.min).max(POOL_SLEEP_AFTER_MIN.max).default(POOL_SLEEP_AFTER_MIN.default),
   diskRetentionDays: z.number().int().min(POOL_DISK_RETENTION_DAYS.min).max(POOL_DISK_RETENTION_DAYS.max).default(POOL_DISK_RETENTION_DAYS.default),
   hubUrl: z.url().max(2000).nullable().default(null),
+  /** managed-machines-polish D4: checked by `checkSessionSettings` (400 with `{provider}`), not here — the answer names the provider. */
+  sessionSettings: z.unknown().optional(),
   /** «Отключить»: no new machines, no wake-ups; running ones live until they fall asleep. */
   disabled: z.boolean().default(false),
 };
@@ -102,6 +118,7 @@ export const patchPoolSchema = z
     sleepAfterMin: z.number().int().min(POOL_SLEEP_AFTER_MIN.min).max(POOL_SLEEP_AFTER_MIN.max).optional(),
     diskRetentionDays: z.number().int().min(POOL_DISK_RETENTION_DAYS.min).max(POOL_DISK_RETENTION_DAYS.max).optional(),
     hubUrl: z.url().max(2000).nullable().optional(),
+    sessionSettings: z.unknown().optional(),
     disabled: z.boolean().optional(),
   })
   .strict();
@@ -111,6 +128,69 @@ export const checkPoolSchema = z.object({ id: z.guid().optional(), providerId: z
 type CreatePool = z.infer<typeof createPoolSchema>;
 type PatchPool = z.infer<typeof patchPoolSchema>;
 type AgentEnvInput = z.infer<typeof agentEnvItem>;
+
+/**
+ * managed-machines-polish D4: the settings of the sessions of a pool — a JSON object per provider with the capability `sessionSettings`, each an object of at most
+ * 32 KiB and 10 levels. Anything else is 400 `invalid_request` with `{provider}` (the provider of the field at fault; absent when the whole value is not an object).
+ * Review B2: each object holds only leaves of the allowlist of its provider (`sessionSettingsAllowed`, default-deny); any other key is 400 with `{provider, key}`.
+ * The stored object is the allowed one with dotted keys spelled as nested objects.
+ */
+export function checkSessionSettings(value: unknown): PoolSessionSettings {
+  const r = poolSessionSettingsSchema.safeParse(value);
+  if (r.success) return allowedOnly(r.data);
+  const issue = r.error.issues[0];
+  const unknownKey = issue?.code === 'unrecognized_keys' ? issue.keys[0] : undefined;
+  const provider = unknownKey ?? (typeof issue?.path[0] === 'string' ? issue.path[0] : undefined);
+  const reason = unknownKey ? `the provider ${unknownKey} takes no session settings` : (issue?.message ?? 'invalid session settings');
+  if (!provider) throw new HttpError(400, 'invalid_request', keyed('hub.managed.sessionSettingsNotObject'));
+  throw new HttpError(400, 'invalid_request', keyed('hub.managed.sessionSettingsInvalid', { provider, reason }), { provider });
+}
+
+/** B2: every object of the pool through the allowlist of its provider; the first key outside it is 400 naming the provider and the key. */
+function allowedOnly(settings: PoolSessionSettings): PoolSessionSettings {
+  const out: PoolSessionSettings = {};
+  for (const provider of SESSION_SETTINGS_PROVIDERS) {
+    const v = settings[provider];
+    if (!v) continue;
+    const r = allowedSessionSettings(provider, v);
+    const key = r.dropped[0];
+    if (key !== undefined) {
+      const reason = `the key ${key} is not allowed (only ${allowedList(provider)})`;
+      throw new HttpError(400, 'invalid_request', keyed('hub.managed.sessionSettingsInvalid', { provider, reason }), { provider, key });
+    }
+    out[provider] = r.settings ?? {};
+  }
+  return out;
+}
+
+function allowedList(provider: Provider): string {
+  const leaves = providerDescriptor(provider).sessionSettingsAllowed.map(leaf => leaf.path);
+  return leaves.length ? leaves.join(', ') : 'no keys';
+}
+
+/**
+ * The settings object of one provider of a pool; null — none (a missing key, an empty object or a stored value that is not an object). Review B2: only the
+ * allowed leaves are sent, also of an object stored before the allowlist.
+ */
+export function providerSettingsOf(p: Pick<PoolRow, 'session_settings'>, provider: Provider): ProviderSettings | null {
+  if (!(SESSION_SETTINGS_PROVIDERS as readonly string[]).includes(provider)) return null;
+  const v = (p.session_settings ?? {})[provider];
+  if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).length === 0) return null;
+  return allowedSessionSettings(provider, v as ProviderSettings).settings;
+}
+
+/**
+ * The settings of a pool as the administrator reads them: only the allowed leaves, also of an object stored before the allowlist (review B2), so the form never
+ * holds a key the next save would be refused for. A provider with nothing allowed left is left out.
+ */
+export function viewSessionSettings(stored: Pick<PoolRow, 'session_settings'>['session_settings'] | null | undefined): PoolSessionSettings {
+  const out: PoolSessionSettings = {};
+  for (const provider of SESSION_SETTINGS_PROVIDERS) {
+    const settings = providerSettingsOf({ session_settings: stored ?? {} }, provider);
+    if (settings) out[provider] = settings;
+  }
+  return out;
+}
 
 const poolAad = (id: string) => `managed-pool:${id}`;
 const envAad = (id: string) => `managed-pool:${id}:agent-env`;
@@ -170,6 +250,8 @@ export class PoolService {
       sleepAfterMin: p.sleep_after_min,
       diskRetentionDays: p.disk_retention_days,
       hubUrl: p.hub_url,
+      // only the administrator reads a pool (every route of the pools is his)
+      sessionSettings: viewSessionSettings(p.session_settings),
       status: this.statusOf(p),
       statusReason: p.status_reason,
       checkedAt: p.checked_at ? p.checked_at.toISOString() : null,
@@ -315,6 +397,7 @@ export class PoolService {
 
   async create(adminId: string, b: CreatePool): Promise<PoolRow> {
     const provider = this.provider(b.providerId);
+    const sessionSettings = checkSessionSettings(b.sessionSettings ?? {});
     const id = randomUUID();
     const { plain, secret } = this.split(provider, b.config, {});
     const env = this.splitEnv(b.agentEnv, {});
@@ -336,6 +419,7 @@ export class PoolService {
         sleep_after_min: b.sleepAfterMin,
         disk_retention_days: b.diskRetentionDays,
         hub_url: b.hubUrl,
+        session_settings: JSON.stringify(sessionSettings),
         status: b.disabled ? 'disabled' : checked?.ok ? 'ok' : 'error',
         status_reason: checked?.reason ?? null,
         checked_at: checked ? now : null,
@@ -371,6 +455,8 @@ export class PoolService {
     if (b.sleepAfterMin !== undefined) set.sleep_after_min = b.sleepAfterMin;
     if (b.diskRetentionDays !== undefined) set.disk_retention_days = b.diskRetentionDays;
     if (b.hubUrl !== undefined) set.hub_url = b.hubUrl;
+    // read by the hub at every start and resume: no check of the provider, no restart of a machine
+    if (b.sessionSettings !== undefined) set.session_settings = JSON.stringify(checkSessionSettings(b.sessionSettings));
     const disabled = b.disabled ?? p.status === 'disabled';
     if (disabled) {
       set.status = 'disabled';

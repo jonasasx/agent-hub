@@ -5,12 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useStore } from '../../store';
-import type { UserProjectView } from '../../api/types';
+import { PROTOCOL_VERSION, expectedProviders, type ManagedMachineView, type UserProjectView } from '../../api/types';
 import { mockFetch, providerRecord, resetStore, session } from '../../test/factories';
 import { isDraftTab } from '../layout/layout';
 import { handleServerMessage, openDraft } from '../workspace/actions';
 import { DraftView } from '../newSession/DraftView';
-import { subsResponse } from '../subscriptions/fixtures';
+import { SUB_C, subsResponse, subView } from '../subscriptions/fixtures';
 import { machineView, managedRunner, MANAGED_ID } from './fixtures';
 
 const APP = '0f0e0d0c-0b0a-4908-8706-050403020100';
@@ -139,5 +139,38 @@ describe('draft on a managed machine', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Запустить' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Добавьте подписку Claude в «Подписки»');
     expect(posts(calls)).toHaveLength(0);
+  });
+
+  // managed-machines-polish 8.2 (D5): a managed machine is never «outdated» — absent (the hub gives the providers of its build) and asleep (the last report)
+  describe.each([
+    ['absent', { providerRegistry: expectedProviders(PROTOCOL_VERSION), protocolVersion: null }],
+    // an old report without the capability: an ordinary machine would be «outdated», a managed one is not
+    ['asleep', { providerRegistry: [providerRecord('claude', { capabilities: {} }), providerRecord('codex', { capabilities: {} })], protocolVersion: '1.27' }],
+  ] as const)('the draft on a managed machine in phase %s', (phase, over) => {
+    const subs = () =>
+      subsResponse({
+        subscriptions: [subView(), subView({ id: SUB_C, name: 'Codex рабочая', provider: 'codex', tokenHint: 'e5f6' })],
+        byProvider: { claude: { lastChoiceId: null, defaultId: null }, codex: { lastChoiceId: null, defaultId: SUB_C } },
+      });
+    const showOn = () => {
+      mockFetch({
+        'GET /api/catalog/projects': () => ({ status: 200, body: CATALOG }),
+        'GET /api/preferences/launch': () => ({ status: 200, body: { runnerId: null, provider: null } }),
+      });
+      const r = managedRunner({ phase: phase as ManagedMachineView['phase'] }, { ...over, providerRegistry: [...over.providerRegistry] });
+      useStore.setState({ runners: [r], models: [{ value: 'opus', displayName: 'Opus 5.5' }], subs: subs() });
+      render(<Host />);
+      act(() => openDraft(MANAGED_ID));
+    };
+
+    it('Claude and Codex: the field «Подписка», no «агент устарел»', async () => {
+      showOn();
+      expect(screen.getByRole('button', { name: /^Подписка/ })).toBeInTheDocument();
+      expect(screen.queryByText(/устарел/)).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: 'Агент: Claude' }));
+      await userEvent.click(screen.getByRole('menuitemradio', { name: /Codex/ }));
+      expect(screen.getByRole('button', { name: /^Подписка/ })).toHaveTextContent('Codex рабочая');
+      expect(screen.queryByText(/устарел/)).not.toBeInTheDocument();
+    });
   });
 });

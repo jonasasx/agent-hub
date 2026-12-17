@@ -27,7 +27,7 @@ import {
   mcpRegistrySessionUpdateAckPayload,
 } from './mcpRegistry.js';
 import { fsListPayload, fsReadChunkPayload, fsReadPayload, fsWritePayload } from './files.js';
-import { WAKE_REASONS_MAX, wakeReasonSchema } from './managed.js';
+import { HELLO_TERMINALS_MAX, WAKE_REASONS_MAX, providerSettingsSchema, wakeReasonSchema } from './managed.js';
 import { PROVIDERS, deviceLoginProviderSchema, extraProviderSchema, providerDescriptor, providerSchema, reportedCapabilitiesSchema } from './providers.js';
 
 /**
@@ -69,15 +69,20 @@ import { PROVIDERS, deviceLoginProviderSchema, extraProviderSchema, providerDesc
  * hub -> agent: commands workspace.clone, machine.sleep.check, machine.sleep.cancel, terminal.open and the messages terminal.input, terminal.resize,
  * terminal.close (no answer, a keystroke is not worth a round trip); ops home_repo_get and home_repo_set in peers.request. The agent announces the
  * capabilities `terminal.pty`, `workspace.clone`, `git.credentials`, `machine.sleep`; the hub does not send these to an agent below 1.27.
+ * 1.28 (change `managed-machines-polish`, design D7): `hello.terminals` — the live shells an agent holds across a lost connection (the hub registers them as
+ * detached terminals), announced by the capability `terminal.reattach`; `providerSettings` in session.start/resume — the settings object of the pool of a managed
+ * machine for the provider of the session; the provider capability `sessionSettings`. All additive.
  * Minor versions talk to each other (D3); images need 1.2 on the agent, subscriptions 1.4, self-update 1.5, limits 1.6,
  * MCP management 1.7, MCP sign-out 1.8, session peers 1.9, providers other than Claude 1.10, negotiated fs.list-dirs 1.13, fs.browse 1.14,
- * the project catalogue in the session context 1.15, file download 1.16, file editing 1.26, managed machines 1.27.
+ * the project catalogue in the session context 1.15, file download 1.16, file editing 1.26, managed machines 1.27, terminal reattach and session settings 1.28.
  */
-export const PROTOCOL_VERSION = '1.27';
+export const PROTOCOL_VERSION = '1.28';
 /** The first protocol version whose agents answer fs.write and declare the capability `fs.write` (file-editing D1). */
 export const WRITE_PROTOCOL = '1.26';
 /** The first protocol version whose agents run as a managed machine and whose hubs serve one (compute-providers D12). */
 export const MANAGED_PROTOCOL = '1.27';
+/** The first protocol version of `hello.terminals`, `providerSettings` and the provider capability `sessionSettings` (managed-machines-polish D7). */
+export const TERMINAL_REATTACH_PROTOCOL = '1.28';
 /** The first protocol version whose agents list their current MCP gateway status rows in hello (mcp-status-actualization D3). */
 export const GATEWAY_ROWS_PROTOCOL = '1.25';
 /** The first protocol version whose agents take session.background and report the capability `backgroundCommand` (background-foreground-command D1). */
@@ -369,6 +374,15 @@ export const helloPayload = z.object({
     .catch(undefined),
   /** 1.27 (compute-providers D12): the agent runs as a managed machine (`AGENT_HUB_MANAGED=1`); `machineId` is `AGENT_HUB_MANAGED_MACHINE_ID`. Absent — an ordinary agent or one below 1.27. */
   managed: managedHelloSchema.optional().catch(undefined),
+  /**
+   * 1.28 (managed-machines-polish D3, D7): the shells the agent still holds (at most `TERMINALS_MAX`); the hub registers them as detached terminals of the owner of the
+   * machine. Sent only with the capability `terminal.reattach`; absent — none or an agent below 1.28.
+   */
+  terminals: z
+    .array(z.object({ termId: z.string().min(1).max(100) }))
+    .max(HELLO_TERMINALS_MAX)
+    .optional()
+    .catch(undefined),
 });
 
 export const sessionStatePayload = z.object({
@@ -920,6 +934,8 @@ export const sessionStartPayload = z.object({
   provider: providerSchema.optional(),
   /** 1.22: absent — the model's default. */
   effort: effortLevelSchema.optional(),
+  /** 1.28 (managed-machines-polish D4): the settings object of the pool of a managed machine for the provider of this session; absent — none. */
+  providerSettings: providerSettingsSchema.optional(),
 });
 
 export const sessionResumePayload = z.object({
@@ -944,6 +960,8 @@ export const sessionResumePayload = z.object({
   provider: providerSchema.optional(),
   /** 1.22: absent — the model's default. */
   effort: effortLevelSchema.optional(),
+  /** 1.28 (managed-machines-polish D4): the settings object of the pool of a managed machine for the provider of this session; absent — none. */
+  providerSettings: providerSettingsSchema.optional(),
 });
 
 export const sessionSendPayload = z.object({ sessionId, text: z.string(), promptUuid: z.guid(), attachments });

@@ -117,6 +117,8 @@ export default {
   'workspace.toolwindows.badgeActive': 'กำลังทำงาน {n}',
   'workspace.toolwindows.badgeOffline': '{names} ออฟไลน์',
   'workspace.toolwindows.badgeUpdating': '{names} กำลังอัปเดต',
+  'workspace.toolwindows.badgeFailed': '{names}: ขัดข้อง',
+  'workspace.toolwindows.badgePoolOff': '{names}: ปิดใช้งานพูลแล้ว',
   'workspace.sidebar.versions': 'เวอร์ชัน',
   'workspace.sidebar.versionClient': 'ไคลเอนต์',
   'workspace.sidebar.versionHub': 'ฮับ',

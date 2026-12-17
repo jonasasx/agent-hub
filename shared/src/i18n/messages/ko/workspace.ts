@@ -117,6 +117,8 @@ export default {
   'workspace.toolwindows.badgeActive': '활성 {n}',
   'workspace.toolwindows.badgeOffline': '{names} 오프라인',
   'workspace.toolwindows.badgeUpdating': '{names} 업데이트 중',
+  'workspace.toolwindows.badgeFailed': '{names}: 장애',
+  'workspace.toolwindows.badgePoolOff': '{names}: 풀 비활성화됨',
   'workspace.sidebar.versions': '버전',
   'workspace.sidebar.versionClient': '클라이언트',
   'workspace.sidebar.versionHub': '허브',

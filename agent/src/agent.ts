@@ -3,7 +3,7 @@
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { forkSession, query, type Options } from '@anthropic-ai/claude-agent-sdk';
-import { AGENT_CAPABILITIES, type HubMessage } from '@agent-hub/shared';
+import { AGENT_CAPABILITIES, TERMINAL_REATTACH_PROTOCOL, protocolAtLeast, type HubMessage } from '@agent-hub/shared';
 import type { BackoffOptions } from './backoff.js';
 import { HubClient } from './hubClient.js';
 import type { Logger } from './log.js';
@@ -274,6 +274,8 @@ export function createAgent(o: AgentOptions): Agent {
           log,
           projectsDir: o.claudeProjectsDir,
           agentVersion: AGENT_VERSION,
+          // managed-machines-polish D4: the system settings files of the pool — the private run folder of a managed agent, else the state folder
+          settingsDir: join(process.env.AGENT_HUB_RUN_DIR?.trim() || stateDir, 'provider-settings'),
           images: a => sessions.images(a),
           hubProtocol: () => hubProtocol ?? (registry ? registry.protocol : null),
           peers,
@@ -326,12 +328,15 @@ export function createAgent(o: AgentOptions): Agent {
       const registry = providers.registry(status.claude);
       const hello = buildHello({ vaultRoot: o.vaultRoot, status });
       const rows = gatewayRows.list();
+      // managed-machines-polish D3: the shells kept across the lost connection, for the hub to take over
+      const shells = terminals?.available ? terminals.list() : [];
       return {
         ...hello,
         ...(managed ? { capabilities: [...AGENT_CAPABILITIES, ...managedCapabilities(managed, terminals?.available === true)], managed: { machineId: managed.machineId } } : {}),
         liveSessions: providers.liveSessions(),
         files: [],
         ...(rows ? { gatewayRows: rows } : {}),
+        ...(shells.length ? { terminals: shells } : {}),
         ...(extra.length ? { providers: extra } : {}),
         ...(registry.length ? { providerRegistry: registry } : {}),
       };
@@ -542,6 +547,8 @@ export function createAgent(o: AgentOptions): Agent {
       providers.onWelcome();
       // compute-providers D5: the hub decides on sleep again after it reconnects
       sleep?.cancel();
+      // managed-machines-polish D3: a hub of 1.28+ took over the shells of hello.terminals; an older one cannot reach them again
+      terminals?.attach(protocolAtLeast(w.protocol, TERMINAL_REATTACH_PROTOCOL));
       // compute-providers D8: the author of the commits of the machine, unless the user set one on it
       const identity = managed ? w.managed?.gitIdentity : null;
       if (identity) {
@@ -585,8 +592,8 @@ export function createAgent(o: AgentOptions): Agent {
     peers.failAll('connection to the hub lost');
     mcpDraft.failAll();
     gitCredentials?.failAll();
-    // nobody sees a terminal without the hub: its shell ends (D7)
-    terminals?.closeAll();
+    // managed-machines-polish D3: the shells wait for the hub (60 s), their output waits too
+    terminals?.detach();
     replicator.onDisconnected();
   });
   client.on('message', (m: HubMessage) => {

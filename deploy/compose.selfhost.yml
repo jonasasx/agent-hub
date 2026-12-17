@@ -19,7 +19,7 @@ services:
       - "127.0.0.1:${HUB_PORT:-8080}:8080"
     environment:
       PORT: "8080"
-      NODE_OPTIONS: --max-old-space-size=1024
+      HUB_MAX_OLD_SPACE_MB: "1024"
       DATA_VOLUME_PATH: /hostdata
     volumes:
       - ../pgdata:/hostdata:ro

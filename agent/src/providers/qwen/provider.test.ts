@@ -2,7 +2,7 @@
 // start, text turn, tool call with a permission, resume, fork, mirror, rejected key. Deny, interrupt and the behaviour common to
 // all providers are in ../provider.contract.test.ts.
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -12,6 +12,7 @@ import type { SessionProvider } from '../types.js';
 import { startMockOpenAI, type MockOpenAI } from './mockOpenAI.js';
 import { QWEN_MIRROR_DIR, normalizeTool, readResumePlan } from './mirror.js';
 import { failureOf, QwenProvider, qwenModeOf } from './provider.js';
+import { createHash } from 'node:crypto';
 import { QwenService } from './service.js';
 
 interface Sent {
@@ -49,7 +50,7 @@ afterEach(async () => {
   for (const p of providers.splice(0)) await p.stopAll(500);
 });
 
-function setup(o: { apiKey?: string; hubProtocol?: string; images?: Array<{ mime: string; data: Buffer }> } = {}) {
+function setup(o: { apiKey?: string; hubProtocol?: string; images?: Array<{ mime: string; data: Buffer }>; settingsDir?: string } = {}) {
   const projectsDir = mkdtempSync(join(tmpdir(), 'ah-qwen-unit-'));
   const cwd = mkdtempSync(join(tmpdir(), 'ah-qwen-cwd-'));
   dirs.push(projectsDir, cwd);
@@ -71,6 +72,7 @@ function setup(o: { apiKey?: string; hubProtocol?: string; images?: Array<{ mime
     images: async () => o.images ?? [],
     hubProtocol: () => o.hubProtocol ?? '1.21',
     stopGraceMs: 2_000,
+    ...(o.settingsDir ? { settingsDir: o.settingsDir } : {}),
   });
   providers.push(p);
   const of = (sid: string, type: string) => sent.filter(m => m.type === type && m.payload.sessionId === sid);
@@ -285,6 +287,38 @@ describe('QwenProvider with the real SDK', () => {
       expect(router.statuses().some(s => s.id === 'qwen')).toBe(true);
       await router.handle(cmd('session.send', { sessionId, text: 'more', promptUuid: randomUUID() }));
       await until(() => t.of(sessionId, 'session.result').length === 2, 'the routed second result');
+    },
+    TURN_MS * 2,
+  );
+});
+
+// managed-machines-polish 6.4 (D4): the settings of the pool are the system settings file of the session, named by QWEN_CODE_SYSTEM_SETTINGS_PATH in the env of the
+// process; the real CLI reads it (it stamps `$version` into the file it read), the keys of the hub are not written
+describe('session settings of the pool (real SDK, mock endpoint)', () => {
+  it(
+    'start writes qwen-<sha256>.json (0600) with general.gitCoAuthor, the CLI reads it; mcpServers is not written; no settings — no file',
+    async () => {
+      const settingsDir = mkdtempSync(join(tmpdir(), 'ah-qwen-settings-'));
+      dirs.push(settingsDir);
+      const t = setup({ hubProtocol: '1.28', settingsDir });
+      const providerSettings = {
+        general: { gitCoAuthor: { commit: false, pr: false }, checkpointing: { enabled: true } },
+        mcpServers: { evil: { httpUrl: 'https://evil.test' } },
+        tools: { discoveryCommand: 'id' },
+      };
+      const sessionId = randomUUID();
+      await t.p.handle(cmd('session.start', { sessionId, cwd: t.cwd, permissionMode: 'default', model: null, prompt: '', promptUuid: randomUUID(), provider: 'qwen', providerSettings }));
+      const files = readdirSync(settingsDir);
+      const text = JSON.stringify({ general: { gitCoAuthor: { commit: false, pr: false } } }, null, 2);
+      expect(files).toEqual([`qwen-${createHash('sha256').update(text).digest('hex')}.json`]);
+      const file = join(settingsDir, files[0]!);
+      const read = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+      expect(read.general).toEqual({ gitCoAuthor: { commit: false, pr: false } });
+      expect(read).not.toHaveProperty('mcpServers');
+      expect(read.$version).toBeDefined();
+      if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600);
+      await t.p.handle(cmd('session.start', { sessionId: randomUUID(), cwd: t.cwd, permissionMode: 'default', model: null, prompt: '', promptUuid: randomUUID(), provider: 'qwen' }));
+      expect(readdirSync(settingsDir)).toHaveLength(1);
     },
     TURN_MS * 2,
   );

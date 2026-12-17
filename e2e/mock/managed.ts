@@ -9,6 +9,8 @@
  * the answers of the agent in words of a real session instead of a placeholder.
  */
 import type { Page, Route, WebSocketRoute } from '@playwright/test';
+import { allowedSessionSettings } from '../../shared/src/sessionSettings.js';
+import { SESSION_SETTINGS_PROVIDERS } from '../../shared/src/providers.js';
 import { MockHub, RUNNERS, type MockSession } from './hub.js';
 
 type Json = Record<string, unknown>;
@@ -18,6 +20,24 @@ export const MANAGED_ID = 'mm-1';
 const POOL = 'pool-1';
 
 const now = () => new Date().toISOString();
+
+/** The answer of the real hub to session settings outside the allowlist of a provider: 400 `{provider, key}` (the first key of the first provider). */
+function refusedSettings(settings: unknown): Json | null {
+  if (!settings || typeof settings !== 'object') return null;
+  for (const provider of SESSION_SETTINGS_PROVIDERS) {
+    const v = (settings as Json)[provider];
+    if (!v || typeof v !== 'object') continue;
+    const key = allowedSessionSettings(provider, v as Json).dropped[0];
+    if (key !== undefined) return { error: 'invalid_request', provider, key, message: `Настройки сессий ${provider}: the key ${key} is not allowed` };
+  }
+  return null;
+}
+
+/** What the hub of protocol 1.28 shows for a managed machine whose agent never connected (`expectedProviders`, shared/src/providers.ts). */
+const EXPECTED_PROVIDERS: Json[] = [
+  { id: 'claude', version: null, login: 'unknown', capabilities: { effort: true, contextUsage: 'breakdown', mcpRegistry: true, limits: 'probe-turn', subscriptions: true, sessionSettings: true } },
+  { id: 'codex', version: null, login: 'unknown', capabilities: { contextUsage: 'summary', mcpRegistry: true, limits: 'account-read', subscriptions: true, deviceLogin: true, sessionSettings: true } },
+];
 
 export const PROVIDER = {
   id: 'example',
@@ -50,6 +70,7 @@ const pool = (over: Json = {}): Json => ({
   sleepAfterMin: 120,
   diskRetentionDays: 30,
   hubUrl: null,
+  sessionSettings: { claude: { attribution: { commit: '', pr: '' } } },
   status: 'ok',
   statusReason: null,
   checkedAt: now(),
@@ -96,6 +117,10 @@ export class ManagedMock {
   online: boolean;
   reasons: Json[] = [];
   terminals = new Set<WebSocketRoute>();
+  /** managed-machines-polish 5.3: terminal sockets the web opened, `{type:'close'}` messages it sent. */
+  terminalSockets = 0;
+  terminalCloses = 0;
+  private termSeq = 0;
   starting: Promise<void> | null = null;
   requests: Array<{ method: string; path: string; body: unknown }> = [];
   pools: Json[];
@@ -168,7 +193,8 @@ export class ManagedMock {
       claudeLogin: known ? 'ok' : null,
       outdated: false,
       update: null,
-      providerRegistry: known ? [{ id: 'claude', version: '2.1.310', login: 'ok', capabilities: { effort: true, subscriptions: true, mcpRegistry: true } }] : [],
+      // managed-machines-polish D5: before the first hello the hub gives the providers of the build it will start (no endpoint provider)
+      providerRegistry: known ? [{ id: 'claude', version: '2.1.310', login: 'ok', capabilities: { effort: true, subscriptions: true, mcpRegistry: true } }] : EXPECTED_PROVIDERS,
       managed: this.view(),
     };
   }
@@ -250,8 +276,17 @@ export class ManagedMock {
     let line = '';
     // the hub sends the output of the shell as binary frames (the bytes of the pty)
     const out = (text: string) => ws.send(Buffer.from(text, 'utf8'));
+    this.terminalSockets++;
+    const termId = `term-${++this.termSeq}`;
     ws.onMessage(raw => {
       const f = JSON.parse(String(raw)) as { type: string; data?: string };
+      // managed-machines-polish D2: the tab is closed — the shell ends at once
+      if (f.type === 'close') {
+        this.terminalCloses++;
+        if (this.terminals.delete(ws)) this.setReasons(this.reasons.filter(r => r.kind !== 'terminal'));
+        void ws.close({ code: 1000, reason: 'closed' });
+        return;
+      }
       if (f.type !== 'input' || f.data === undefined) return;
       for (const ch of f.data) {
         if (ch !== '\r') {
@@ -279,14 +314,14 @@ export class ManagedMock {
     });
     // the hub says `waking` while it wakes the machine, `ready` once the shell is open
     // the handlers are on the socket at once (a route without them goes to the server); the hub may say nothing for a while — «Подключение…»
-    // every socket of the test waits (the dev build of React opens the first one twice)
+    // every socket of the test waits
     const hold = this.opts.terminalHoldMs ?? 0;
     setTimeout(() => {
       if (!this.up) ws.send(JSON.stringify({ type: 'status', status: 'waking' }));
       void this.start().then(() => {
         this.terminals.add(ws);
         this.setReasons([...this.reasons.filter(r => r.kind !== 'terminal'), { kind: 'terminal' }]);
-        ws.send(JSON.stringify({ type: 'status', status: 'ready' }));
+        ws.send(JSON.stringify({ type: 'status', status: 'ready', termId, resumed: false }));
         out(`Debian GNU/Linux 12 · managed machine\r\n${prompt}`);
       });
     }, hold);
@@ -356,6 +391,10 @@ export class ManagedMock {
       if (path === '/api/managed/pools' && method === 'GET') return ok(r, { pools: this.pools });
       if ((path === '/api/managed/pools/check' || (path === '/api/managed/pools' && method === 'POST')) && this.opts.slowMs) await new Promise(res => setTimeout(res, this.opts.slowMs));
       if (path === '/api/managed/pools/check') return ok(r, (body(r).config as Json | undefined)?.apiKey === 'bad' ? { ok: false, reason: 'ключ API отклонён провайдером' } : { ok: true });
+      if ((path === '/api/managed/pools' && method === 'POST') || (/^\/api\/managed\/pools\/[^/]+$/.test(path) && method === 'PATCH')) {
+        const refused = refusedSettings(body(r).sessionSettings);
+        if (refused) return ok(r, refused, 400);
+      }
       if (path === '/api/managed/pools' && method === 'POST') {
         const p = pool({ ...body(r), id: `pool-${this.pools.length + 1}`, secretsSet: ['apiKey'], machineCount: 0, agentEnv: [] });
         this.pools.push(p);

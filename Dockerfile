@@ -83,4 +83,7 @@ USER node
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
-CMD ["node", "hub/dist/server.js"]
+# HUB_MAX_OLD_SPACE_MB (managed-machines-polish D9 p. 5): the V8 heap limit, ~60% of the container memory limit (Buffers live outside the
+# heap); unset or empty — the default of V8. The expansion is quoted (review A14): the value is one argument of node, never more. exec keeps node as
+# PID 1, signals reach it.
+CMD ["sh", "-c", "exec node ${HUB_MAX_OLD_SPACE_MB:+\"--max-old-space-size=$HUB_MAX_OLD_SPACE_MB\"} hub/dist/server.js"]

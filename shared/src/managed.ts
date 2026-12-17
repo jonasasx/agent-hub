@@ -2,6 +2,7 @@
 // as the hub API and the web see them. The wire messages of the agent live in protocol.ts and import the schema of a wake reason from here.
 // Requirement: Управляемые машины; Причины бодрствования
 import { z } from 'zod';
+import { SESSION_SETTINGS_PROVIDERS, type Provider } from './providers.js';
 
 /** Phases of a managed machine (D4); `absent` — the row exists, no resources of the provider yet. */
 export const MACHINE_PHASES = ['absent', 'starting', 'running', 'stopping', 'asleep', 'failed', 'deleting'] as const;
@@ -28,6 +29,46 @@ export type WakeReason = z.infer<typeof wakeReasonSchema>;
 
 /** The most reasons a sleep check carries. */
 export const WAKE_REASONS_MAX = 100;
+
+/**
+ * The settings of the sessions of a pool (managed-machines-polish D4): an object of the vendor's settings per provider. `PROVIDER_SETTINGS_MAX_BYTES` is the size
+ * of its JSON, `PROVIDER_SETTINGS_MAX_DEPTH` the nesting of objects and arrays (the object itself is depth 1).
+ */
+export const PROVIDER_SETTINGS_MAX_BYTES = 32 * 1024;
+export const PROVIDER_SETTINGS_MAX_DEPTH = 10;
+
+/** Is the JSON value nested deeper than `max` (objects and arrays)? Without recursion, stops at the first level past `max` (A8 of the review). */
+function deeperThan(value: unknown, max: number): boolean {
+  const stack: Array<[unknown, number]> = [[value, 0]];
+  while (stack.length) {
+    const [v, depth] = stack.pop()!;
+    if (v === null || typeof v !== 'object') continue;
+    if (depth + 1 > max) return true;
+    for (const child of Array.isArray(v) ? v : Object.values(v)) stack.push([child, depth + 1]);
+  }
+  return false;
+}
+
+/** The settings object of one provider: a JSON object of at most 32 KiB serialized and 10 levels deep. Also the `providerSettings` of session.start/resume. */
+export const providerSettingsSchema = z.record(z.string(), z.unknown()).superRefine((value, ctx) => {
+  if (deeperThan(value, PROVIDER_SETTINGS_MAX_DEPTH)) {
+    ctx.addIssue({ code: 'custom', message: `session settings are nested deeper than ${PROVIDER_SETTINGS_MAX_DEPTH} levels` });
+    return;
+  }
+  if (new TextEncoder().encode(JSON.stringify(value)).length > PROVIDER_SETTINGS_MAX_BYTES) {
+    ctx.addIssue({ code: 'custom', message: `session settings are larger than ${PROVIDER_SETTINGS_MAX_BYTES} bytes` });
+  }
+});
+export type ProviderSettings = z.infer<typeof providerSettingsSchema>;
+
+/**
+ * `sessionSettings` of a pool: the keys are the providers with the capability `sessionSettings` (an unknown key is refused), a missing key — the vendor
+ * defaults. The path of an issue starts with the provider, the hub answers 400 `invalid_request` with `{provider}`.
+ */
+export const poolSessionSettingsSchema = z.strictObject(
+  Object.fromEntries(SESSION_SETTINGS_PROVIDERS.map(id => [id, providerSettingsSchema.optional()])) as Record<Provider, z.ZodOptional<typeof providerSettingsSchema>>,
+);
+export type PoolSessionSettings = z.infer<typeof poolSessionSettingsSchema>;
 
 /** Bounds of the settings of a pool (D11). */
 export const POOL_SLEEP_AFTER_MIN = { min: 15, max: 1440, default: 120 } as const;
@@ -62,6 +103,8 @@ export interface ManagedPoolView {
   sleepAfterMin: number;
   diskRetentionDays: number;
   hubUrl: string | null;
+  /** Settings of the sessions of the pool's machines per provider (D4); only for an administrator, absent otherwise and from an older hub. */
+  sessionSettings?: PoolSessionSettings;
   status: PoolViewStatus;
   statusReason: string | null;
   /** ISO time of the last `check`. */
@@ -157,6 +200,8 @@ export interface ManagedPoolRequest {
   sleepAfterMin: number;
   diskRetentionDays: number;
   hubUrl: string | null;
+  /** D4: a missing provider keeps the vendor defaults; on `PATCH` the whole object is replaced. */
+  sessionSettings?: PoolSessionSettings;
   disabled?: boolean;
 }
 
@@ -201,6 +246,13 @@ export const TERMINAL_PTY_CAPABILITY = 'terminal.pty' as const;
 export const WORKSPACE_CLONE_CAPABILITY = 'workspace.clone' as const;
 export const GIT_CREDENTIALS_CAPABILITY = 'git.credentials' as const;
 export const MACHINE_SLEEP_CAPABILITY = 'machine.sleep' as const;
+/**
+ * 1.28 (managed-machines-polish D3): the agent keeps its shells while the connection to the hub is down and lists them in `hello.terminals`; the hub accepts the
+ * list only from an agent that declares this capability (it needs `terminal.pty`). Not part of `MANAGED_CAPABILITIES`: the agent adds it with `terminal.pty`.
+ */
+export const TERMINAL_REATTACH_CAPABILITY = 'terminal.reattach' as const;
+/** The most shells `hello.terminals` lists; equals the most terminals an agent opens. */
+export const HELLO_TERMINALS_MAX = 8;
 export const MANAGED_CAPABILITIES = [TERMINAL_PTY_CAPABILITY, WORKSPACE_CLONE_CAPABILITY, GIT_CREDENTIALS_CAPABILITY, MACHINE_SLEEP_CAPABILITY] as const;
 
 /** WebSocket close codes of `/ws/terminal/:machineId` (D7); the browser closes with the same numbers. */
@@ -213,12 +265,17 @@ export const TerminalCloseCode = {
 export type TerminalCloseCode = (typeof TerminalCloseCode)[keyof typeof TerminalCloseCode];
 
 /**
- * `/ws/terminal/:machineId?cwd=&cols=&rows=` (D7), browser → hub: text frames of JSON. The output of the shell comes back as binary frames (the bytes of
- * the pty); the hub's own state as text frames of `TerminalServerMessage`.
+ * `/ws/terminal/:machineId?cwd=&cols=&rows=[&attach=<termId>]` (D7; `attach` — managed-machines-polish D2), browser → hub: text frames of JSON. The output of
+ * the shell comes back as binary frames (the bytes of the pty); the hub's own state as text frames of `TerminalServerMessage`. `close` — the tab is closed: the
+ * shell ends at once; a socket closed without it only detaches the terminal for TERMINAL_REATTACH_GRACE_MS of the hub.
  */
-export type TerminalClientMessage = { type: 'input'; data: string } | { type: 'resize'; cols: number; rows: number };
-/** hub → browser: `waking` — the machine is being woken («Бужу машину»), `ready` — the shell is open. */
-export type TerminalServerMessage = { type: 'status'; status: 'waking' | 'ready' };
+export type TerminalClientMessage = { type: 'input'; data: string } | { type: 'resize'; cols: number; rows: number } | { type: 'close' };
+/**
+ * hub → browser: `waking` — the machine is being woken («Бужу машину»), `ready` — the shell is open. `ready` carries `termId` (the id to attach to again with
+ * `?attach=<termId>`), `resumed` (the request had `attach` and the hub found that shell) and `skipped` (bytes of output dropped while no browser was attached,
+ * only when above 0). The web is served by its hub, so `ready` always has them.
+ */
+export type TerminalServerMessage = { type: 'status'; status: 'waking' } | { type: 'status'; status: 'ready'; termId: string; resumed: boolean; skipped?: number };
 
 /** `/ws/ui` event: a managed machine changed its phase or its reasons (D5); the web updates the runner. */
 export interface ManagedMachineEvent {

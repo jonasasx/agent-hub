@@ -126,6 +126,9 @@ export interface HubDeps {
     startFollowUpMs?: number;
     /** How long session_spawn waits for a managed machine before it answers «starting, retry» (A4 of the review). */
     spawnWaitMs?: number;
+    /** managed-machines-polish D2: how long a detached terminal waits and how much of its output it keeps (TerminalBridge). */
+    terminalGraceMs?: number;
+    terminalRingMax?: number;
     sleepCheckTimeoutMs?: number;
     sleepRetryMs?: number;
     now?: () => Date;
@@ -457,7 +460,17 @@ export async function buildHub(deps: HubDeps): Promise<Hub> {
     ...(deps.managed?.now ? { now: deps.managed.now } : {}),
   });
   managedRef.current = managed;
-  const terminals = new TerminalBridge({ db, bus, agents, managed, log: managedLog, publicOrigins: config.publicOrigins, parseCookie: h => app.parseCookie(h) });
+  const terminals = new TerminalBridge({
+    db,
+    bus,
+    agents,
+    managed,
+    log: managedLog,
+    publicOrigins: config.publicOrigins,
+    parseCookie: h => app.parseCookie(h),
+    ...(deps.managed?.terminalGraceMs ? { graceMs: deps.managed.terminalGraceMs } : {}),
+    ...(deps.managed?.terminalRingMax ? { ringMax: deps.managed.terminalRingMax } : {}),
+  });
   await managed.init(sessions, terminals);
   sessions.setManaged(managed);
   // a restart of the hub lost the messages that waited for a starting machine: their sessions get a note

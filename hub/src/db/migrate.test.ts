@@ -125,6 +125,7 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
       '069_user_groups_home_repo',
       '070_session_scheduled_work',
       '071_managed_update_target',
+      '072_managed_pool_session_settings',
     ]);
     const second = await migrate(t.pool);
     expect(second).toEqual([]);
@@ -408,6 +409,27 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
       expect((await q(`SELECT update_target, update_from FROM managed_machines WHERE runner_id = 'm071'`)).rows[0]).toEqual({ update_target: null, update_from: null });
       const list = await readFile(`${MIGRATIONS_DIR}/NON_BACKWARD_COMPATIBLE`, 'utf8');
       expect(list.split(/\r?\n/).some(line => line.startsWith('071'))).toBe(false);
+    } finally {
+      await db.drop();
+    }
+  });
+
+  // managed-machines-polish 2.1: 072 — the session settings of a pool, additive and reversible
+  it('072: up adds session_settings (an empty object for existing pools), down drops it, up again brings it back', async () => {
+    const db = await createTestDb();
+    try {
+      const q = (text: string, values: unknown[] = []) => db.pool.query(text, values);
+      const has = async () => ((await q(`SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='managed_pools' AND column_name='session_settings'`)).rowCount ?? 0) > 0;
+      expect(await has()).toBe(true);
+      await q(await readFile(`${MIGRATIONS_DIR}/072_managed_pool_session_settings.down.sql`, 'utf8'));
+      expect(await has()).toBe(false);
+      // a pool of the state before 072 keeps its meaning: no settings, the vendor defaults
+      await q(`INSERT INTO managed_pools(name, provider_id) VALUES ('P072', 'process')`);
+      await q(await readFile(`${MIGRATIONS_DIR}/072_managed_pool_session_settings.up.sql`, 'utf8'));
+      expect(await has()).toBe(true);
+      expect((await q(`SELECT session_settings FROM managed_pools WHERE name = 'P072'`)).rows[0].session_settings).toEqual({});
+      const list = await readFile(`${MIGRATIONS_DIR}/NON_BACKWARD_COMPATIBLE`, 'utf8');
+      expect(list.split(/\r?\n/).some(line => line.startsWith('072'))).toBe(false);
     } finally {
       await db.drop();
     }
@@ -758,6 +780,7 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
         '069_user_groups_home_repo',
         '070_session_scheduled_work',
         '071_managed_update_target',
+        '072_managed_pool_session_settings',
       ]);
       expect((await q(`SELECT count(*)::int AS n FROM events`)).rows[0].n).toBe(3);
       expect((await q(`SELECT rel_key, runner_id, provider_session_id, acked_line::int AS l FROM transcript_files`)).rows[0]).toEqual({
@@ -857,6 +880,7 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
         '069_user_groups_home_repo',
         '070_session_scheduled_work',
         '071_managed_update_target',
+        '072_managed_pool_session_settings',
       ]);
       expect((await q(`SELECT git_remote FROM sessions ORDER BY git_remote`)).rows.map(r => r.git_remote)).toEqual([
         'git@git.example.com:a/b.git',

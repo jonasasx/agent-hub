@@ -117,6 +117,8 @@ export default {
   'workspace.toolwindows.badgeActive': '{n} ativas',
   'workspace.toolwindows.badgeOffline': '{names} offline',
   'workspace.toolwindows.badgeUpdating': '{names} atualizando',
+  'workspace.toolwindows.badgeFailed': '{names}: falha',
+  'workspace.toolwindows.badgePoolOff': '{names}: pool desativado',
   'workspace.sidebar.versions': 'Versões',
   'workspace.sidebar.versionClient': 'Cliente',
   'workspace.sidebar.versionHub': 'Hub',
