@@ -36,6 +36,14 @@ const DEFAULT_LIMITS: GatewayLimits = {
   maxRestarts: 5,
   healthyResetMs: 10 * 60_000,
 };
+/**
+ * The time a tool call of a stdio server may take before the gateway answers 504 `MCP request timed out` (managed-open-access D7). The first call of a browser
+ * server starts Chromium and loads the page, that took more than the former 30 s in a cold pod: now 120 s, `AGENT_MCP_REQUEST_TIMEOUT_SEC` (1–3600) changes it.
+ */
+export function defaultRequestTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const sec = Number(env.AGENT_MCP_REQUEST_TIMEOUT_SEC);
+  return Number.isInteger(sec) && sec >= 1 && sec <= 3600 ? sec * 1000 : 120_000;
+}
 const HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'host', 'authorization', 'x-agent-session']);
 const RESPONSE_BODY_HEADERS = new Set(['content-encoding', 'content-length', 'transfer-encoding']);
 type ServerConfig = RegistrySnapshot['servers'][number];
@@ -615,7 +623,7 @@ export class McpGateway {
       const backendId = `${sid}:${randomUUID()}`;
       if (originalId !== undefined) {
         const pending: PendingRequest = { session: sid, response: res, originalId, ...(typeof rpc.method === 'string' ? { method: rpc.method } : {}) };
-        const timeoutMs = this.limits.requestTimeoutMs ?? 30_000;
+        const timeoutMs = this.limits.requestTimeoutMs ?? defaultRequestTimeoutMs();
         pending.timer = setTimeout(() => {
           entry!.pending.delete(backendId);
           if (!res.headersSent && !res.destroyed) res.writeHead(504, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'MCP request timed out' }));

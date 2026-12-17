@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '../log.js';
-import { McpGateway } from './gateway.js';
+import { McpGateway, defaultRequestTimeoutMs } from './gateway.js';
 import { McpRegistryQueue } from './registryQueue.js';
 
 function fakeProcessEntry() {
@@ -2521,5 +2521,15 @@ describe('McpGateway limits from the hub', () => {
     await request();
     const refusal = statuses.find(status => status.sessionId === sessionId && status.reason?.kind === 'backoff');
     expect(refusal).toMatchObject({ serverId, status: 'failed' });
+  });
+});
+
+// managed-open-access 3.4 (spec mcp-gateway «Срок вызова инструмента»): the default is 120 s, the variable changes it within 1–3600 s
+describe('defaultRequestTimeoutMs', () => {
+  it('is 120 s; AGENT_MCP_REQUEST_TIMEOUT_SEC changes it, a value out of 1–3600 or not a number is ignored', () => {
+    expect(defaultRequestTimeoutMs({})).toBe(120_000);
+    expect(defaultRequestTimeoutMs({ AGENT_MCP_REQUEST_TIMEOUT_SEC: '300' })).toBe(300_000);
+    expect(defaultRequestTimeoutMs({ AGENT_MCP_REQUEST_TIMEOUT_SEC: '1' })).toBe(1000);
+    for (const bad of ['0', '3601', '-5', 'abc', '', '1.5']) expect(defaultRequestTimeoutMs({ AGENT_MCP_REQUEST_TIMEOUT_SEC: bad })).toBe(120_000);
   });
 });
