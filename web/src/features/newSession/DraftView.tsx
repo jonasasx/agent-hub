@@ -295,6 +295,7 @@ function DraftChips({ draftId, d, l, folder }: { draftId: string; d: Draft; l: L
           <button type="button" className="linkish" onClick={() => openSettings('subscriptions')}>
             {t('managed.openSubscriptions')}
           </button>
+          {l.runner?.managed?.subscriptionHint && <span> {l.runner.managed.subscriptionHint}</span>}
         </span>
       )}
       {subField === 'outdated' && (

@@ -2281,6 +2281,70 @@ describe('MCP registry draft tools', () => {
     expect(stored.json()).not.toHaveProperty('oauthClientId');
   });
 
+  // managed-open-access 2.1 (spec mcp-registry «Возврат OAuth через хаб для заранее созданного клиента»)
+  it('returns a sign-in with a pre-registered client to the hub when oauthRedirect is hub, to the loopback address otherwise', async () => {
+    const created = await t.hub.app.inject({
+      method: 'POST',
+      url: '/api/mcp/registry',
+      cookies: { ah_session: cookie },
+      headers: { origin: PUBLIC_URL },
+      payload: {
+        server: {
+          ...candidate(`registry_oauth_hub_${randomUUID().slice(0, 8)}`).server,
+          transport: 'http',
+          mode: 'remote',
+          url: 'https://oauth-hub-redirect.example.test/mcp',
+          oauthClientId: 'client-hub',
+          oauthRedirect: 'hub',
+          machineScope: { allMachines: false, machineIds: [runnerId] },
+        },
+      },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    expect(created.json()).toMatchObject({ oauthClientId: 'client-hub', oauthRedirect: 'hub' });
+    const serverId = (created.json() as { id: string }).id;
+    const start = () =>
+      t.hub.app.inject({
+        method: 'POST',
+        url: `/api/mcp/registry/servers/${serverId}/oauth/start`,
+        cookies: { ah_session: cookie },
+        headers: { origin: PUBLIC_URL },
+        payload: { machineId: runnerId },
+      });
+    const lastStart = () => agent.messages.filter(message => message.type === 'mcp.oauth.start' && message.payload.serverId === serverId).at(-1)!;
+    const patch = (payload: Record<string, unknown>) =>
+      t.hub.app.inject({ method: 'PATCH', url: `/api/mcp/registry/servers/${serverId}`, cookies: { ah_session: cookie }, headers: { origin: PUBLIC_URL }, payload });
+
+    const viaHub = await start();
+    expect(viaHub.statusCode, viaHub.body).toBe(202);
+    expect(viaHub.json()).toMatchObject({ state: 'pending', callback: 'hub' });
+    expect(lastStart().payload).toMatchObject({ redirectUri: `${PUBLIC_URL}/mcp/oauth/callback`, oauthClientId: 'client-hub' });
+
+    const loopback = await patch({ revision: 1, oauthRedirect: 'loopback' });
+    expect(loopback.statusCode, loopback.body).toBe(200);
+    expect(loopback.json()).toMatchObject({ oauthRedirect: 'loopback' });
+    const viaLoopback = await start();
+    expect(viaLoopback.json()).toMatchObject({ state: 'pending', callback: 'manual' });
+    expect(lastStart().payload).toMatchObject({ redirectUri: OAUTH_LOOPBACK_REDIRECT_URI });
+
+    // null clears the choice: a client id without it is the loopback way of before
+    const cleared = await patch({ revision: 2, oauthRedirect: null });
+    expect(cleared.statusCode, cleared.body).toBe(200);
+    expect(cleared.json()).not.toHaveProperty('oauthRedirect');
+    expect((await start()).json()).toMatchObject({ callback: 'manual' });
+
+    // the view names the address to register in the OAuth client: PUBLIC_URL of the hub
+    const listed = await t.hub.app.inject({ method: 'GET', url: '/api/mcp/registry', cookies: { ah_session: cookie } });
+    expect((listed.json().servers as Array<{ id: string; oauthCallbackUrl?: string }>).find(server => server.id === serverId)?.oauthCallbackUrl).toBe(`${PUBLIC_URL}/mcp/oauth/callback`);
+
+    // without a client id the choice is gone with it: dynamic registration goes through the hub address, a later client id starts on the loopback way again
+    const dynamic = await patch({ revision: 3, oauthRedirect: 'hub', oauthClientId: null });
+    expect(dynamic.statusCode, dynamic.body).toBe(200);
+    expect(dynamic.json()).not.toHaveProperty('oauthRedirect');
+    expect((await start()).json()).toMatchObject({ callback: 'hub' });
+    expect(lastStart().payload).toMatchObject({ redirectUri: `${PUBLIC_URL}/mcp/oauth/callback` });
+  });
+
   it('returns only owner-visible drafts from mcp_list', async () => {
     const r = await request('list', { includeDrafts: true });
     expect(r.payload).toMatchObject({

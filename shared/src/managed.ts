@@ -98,8 +98,14 @@ export interface ManagedPoolView {
   /** Names of the secret fields of the settings that are stored (the values are never returned). */
   secretsSet: string[];
   agentEnv: PoolAgentEnvView[];
-  /** Groups whose members may use the pool; empty — everybody. */
+  /** Groups whose members may use the pool; with `accessUsers` empty too — everybody. */
   accessGroups: string[];
+  /** Email addresses (lower case) admitted besides the groups (change `managed-open-access`); absent — an older hub. */
+  accessUsers?: string[];
+  /** The text a user without access sees («Запросите доступ у …»); null — none, the pool is not shown to him. Absent — an older hub. */
+  accessHint?: string | null;
+  /** The text shown beside «Добавить подписку» (how the organization hands out subscriptions); null — none. Absent — an older hub. */
+  subscriptionHint?: string | null;
   sleepAfterMin: number;
   diskRetentionDays: number;
   hubUrl: string | null;
@@ -149,6 +155,20 @@ export interface ManagedMachineView {
   terminal?: boolean;
   /** Why the home repository was not cloned at the last connection of the machine («Домашний репозиторий не склонирован: …»); null — cloned or none. */
   homeRepoError?: string | null;
+  /** The hint of the pool for a user without a subscription (change `managed-open-access`); null or absent — none. */
+  subscriptionHint?: string | null;
+}
+
+/** A pool the user has no access to and whose administrator set a hint for him (`GET /api/managed/denied`). */
+export interface ManagedDeniedPool {
+  id: string;
+  name: string;
+  hint: string;
+}
+
+/** `GET /api/managed/denied`. */
+export interface ManagedDeniedResponse {
+  pools: ManagedDeniedPool[];
 }
 
 /** `GET /api/managed/pools/:id/machines` (admin): a machine of the pool with its owner. */
@@ -197,6 +217,9 @@ export interface ManagedPoolRequest {
   config: Record<string, unknown>;
   agentEnv: PoolAgentEnvInput[];
   accessGroups: string[];
+  accessUsers?: string[];
+  accessHint?: string | null;
+  subscriptionHint?: string | null;
   sleepAfterMin: number;
   diskRetentionDays: number;
   hubUrl: string | null;

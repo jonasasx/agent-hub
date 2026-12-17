@@ -57,7 +57,7 @@ export type McpRegistryImportCommitRequest = Infer<typeof mcpImportCommitPayload
 export type McpImportCommitResponse = Infer<typeof mcpImportCommitResponseSchema>;
 export type McpRegistryServerMachine = Infer<typeof mcpRegistryServerMachineSchema>;
 /** A registry server as `GET /api/mcp/registry` returns it: the config plus its state on each machine (D2). */
-export type McpRegistryServerView = McpServerConfig & { machines?: McpRegistryServerMachine[] };
+export type McpRegistryServerView = McpServerConfig & { machines?: McpRegistryServerMachine[]; oauthCallbackUrl?: string };
 
 export interface McpRegistryResponse {
   revision: number;

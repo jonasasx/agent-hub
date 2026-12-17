@@ -140,8 +140,14 @@ function PoolCard({ pool, providers, onEdit, onChanged }: { pool: ManagedPoolVie
         </div>
         <div>
           <dt>{t('managed.pool.groups')}</dt>
-          <dd>{pool.accessGroups.length ? pool.accessGroups.join(', ') : t('managed.pool.everybody')}</dd>
+          <dd>{pool.accessGroups.length ? pool.accessGroups.join(', ') : (pool.accessUsers ?? []).length ? '—' : t('managed.pool.everybody')}</dd>
         </div>
+        {(pool.accessUsers ?? []).length > 0 && (
+          <div>
+            <dt>{t('managed.pool.users')}</dt>
+            <dd>{pool.accessUsers!.join(', ')}</dd>
+          </div>
+        )}
         <div>
           <dt>{t('managed.pool.sleepAfter')}</dt>
           <dd>{t('managed.pool.minutes', { count: pool.sleepAfterMin })}</dd>

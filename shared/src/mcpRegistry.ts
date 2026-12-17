@@ -75,6 +75,8 @@ const mcpServerConfigBaseSchema = z.object({
   machineScope: mcpMachineScopeSchema,
   projectIds: z.array(id).max(100).default([]),
   oauthClientId: z.string().min(1).max(256).optional(),
+  /** managed-open-access D4: where a sign-in with `oauthClientId` returns — the hub callback or the loopback address (default; the user pastes the address). */
+  oauthRedirect: z.enum(['hub', 'loopback']).optional(),
   revision: z.number().int().nonnegative(),
 });
 const mcpServerConfigInputBaseSchema = mcpServerConfigBaseSchema.extend({
@@ -100,7 +102,7 @@ function validateSensitiveInputs(
 export const mcpServerConfigPatchInputSchema = mcpServerConfigInputBaseSchema
   .partial()
   .omit({ id: true, revision: true, secrets: true })
-  .extend({ oauthClientId: z.string().trim().min(1).max(256).nullable().optional() })
+  .extend({ oauthClientId: z.string().trim().min(1).max(256).nullable().optional(), oauthRedirect: z.enum(['hub', 'loopback']).nullable().optional() })
   .superRefine(validateSensitiveInputs);
 export const mcpServerConfigSchema = mcpServerConfigBaseSchema.superRefine((server, ctx) => {
   if (server.transport === 'stdio' && !server.command) ctx.addIssue({ code: 'custom', path: ['command'], message: 'stdio requires command' });

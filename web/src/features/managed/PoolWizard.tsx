@@ -50,6 +50,9 @@ export function forbiddenEnvName(name: string): boolean {
   return n === 'AGENT_TOKEN' || n === 'HUB_URL' || n.startsWith('AGENT_HUB_');
 }
 
+/** An address of the list of users: something@something.tld, without spaces (the hub checks it again). */
+const EMAIL_ADDRESS = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
+
 /** «agents-pilot, staff» or one per line → the list; empty — everybody. */
 export function parseGroups(text: string): string[] {
   return [
@@ -94,6 +97,10 @@ export function PoolWizard({ providers, pool, onClose, onSaved }: { providers: M
   const [values, setValues] = useState<SchemaValues>(() => initialValues(fields, provider?.settingsSchema, pool?.config ?? {}));
   const [name, setName] = useState(pool?.name ?? '');
   const [groups, setGroups] = useState((pool?.accessGroups ?? []).join(', '));
+  // managed-open-access: the users admitted by address, the text for a user without access, the text about subscriptions
+  const [users, setUsers] = useState((pool?.accessUsers ?? []).join(', '));
+  const [accessHint, setAccessHint] = useState(pool?.accessHint ?? '');
+  const [subscriptionHint, setSubscriptionHint] = useState(pool?.subscriptionHint ?? '');
   const [sleepAfter, setSleepAfter] = useState(String(pool?.sleepAfterMin ?? POOL_SLEEP_AFTER_MIN.default));
   const [retention, setRetention] = useState(String(pool?.diskRetentionDays ?? POOL_DISK_RETENTION_DAYS.default));
   const [hubUrl, setHubUrl] = useState(pool?.hubUrl ?? '');
@@ -134,6 +141,8 @@ export function PoolWizard({ providers, pool, onClose, onSaved }: { providers: M
     if (!Number.isInteger(days) || days < POOL_DISK_RETENTION_DAYS.min || days > POOL_DISK_RETENTION_DAYS.max)
       found.retention = t('managed.form.range', { min: POOL_DISK_RETENTION_DAYS.min, max: POOL_DISK_RETENTION_DAYS.max });
     if (hubUrl.trim() && !/^https?:\/\/\S+$/i.test(hubUrl.trim())) found.hubUrl = t('managed.pool.hubUrlInvalid');
+    const badAddress = parseGroups(users).find(a => !EMAIL_ADDRESS.test(a));
+    if (badAddress) found.users = t('managed.pool.usersInvalid', { value: badAddress });
     const seen = new Set<string>();
     for (const row of env) {
       const n = row.name.trim();
@@ -216,6 +225,9 @@ export function PoolWizard({ providers, pool, onClose, onSaved }: { providers: M
       config,
       agentEnv,
       accessGroups: parseGroups(groups),
+      accessUsers: parseGroups(users).map(a => a.toLowerCase()),
+      accessHint: accessHint.trim() || null,
+      subscriptionHint: subscriptionHint.trim() || null,
       sleepAfterMin: Number(sleepAfter),
       diskRetentionDays: Number(retention),
       hubUrl: hub,
@@ -230,6 +242,9 @@ export function PoolWizard({ providers, pool, onClose, onSaved }: { providers: M
       if (envSignature(env) !== opened.current?.env) patch.agentEnv = agentEnv;
       if (body.name !== pool.name) patch.name = body.name;
       if (!sameJson(body.accessGroups, pool.accessGroups)) patch.accessGroups = body.accessGroups;
+      if (!sameJson(body.accessUsers, pool.accessUsers ?? [])) patch.accessUsers = body.accessUsers;
+      if (body.accessHint !== (pool.accessHint ?? null)) patch.accessHint = body.accessHint;
+      if (body.subscriptionHint !== (pool.subscriptionHint ?? null)) patch.subscriptionHint = body.subscriptionHint;
       if (body.sleepAfterMin !== pool.sleepAfterMin) patch.sleepAfterMin = body.sleepAfterMin;
       if (body.diskRetentionDays !== pool.diskRetentionDays) patch.diskRetentionDays = body.diskRetentionDays;
       if (hub !== pool.hubUrl) patch.hubUrl = hub;
@@ -352,6 +367,37 @@ export function PoolWizard({ providers, pool, onClose, onSaved }: { providers: M
                 <input id={`${id}-groups`} className="input" value={groups} placeholder="agents-pilot, staff" onChange={e => setGroups(e.target.value)} aria-describedby={`${id}-groups-h`} />
                 <span className="hint" id={`${id}-groups-h`}>
                   {t('managed.pool.groupsHint')}
+                </span>
+              </div>
+              <div className="field">
+                <label htmlFor={`${id}-users`}>{t('managed.pool.users')}</label>
+                <input
+                  id={`${id}-users`}
+                  className="input"
+                  value={users}
+                  placeholder="anna@example.org, boris@example.org"
+                  onChange={e => setUsers(e.target.value)}
+                  aria-invalid={!!errors.users || undefined}
+                  aria-describedby={described('users', true)}
+                />
+                {fieldError('users') ?? (
+                  <span className="hint" id={`${id}-users-h`}>
+                    {t('managed.pool.usersHint')}
+                  </span>
+                )}
+              </div>
+              <div className="field">
+                <label htmlFor={`${id}-access-hint`}>{t('managed.pool.accessHint')}</label>
+                <input id={`${id}-access-hint`} className="input" value={accessHint} maxLength={500} onChange={e => setAccessHint(e.target.value)} aria-describedby={`${id}-access-hint-h`} />
+                <span className="hint" id={`${id}-access-hint-h`}>
+                  {t('managed.pool.accessHintHelp')}
+                </span>
+              </div>
+              <div className="field">
+                <label htmlFor={`${id}-sub-hint`}>{t('managed.pool.subscriptionHint')}</label>
+                <input id={`${id}-sub-hint`} className="input" value={subscriptionHint} maxLength={500} onChange={e => setSubscriptionHint(e.target.value)} aria-describedby={`${id}-sub-hint-h`} />
+                <span className="hint" id={`${id}-sub-hint-h`}>
+                  {t('managed.pool.subscriptionHintHelp')}
                 </span>
               </div>
               <div className="pool-row">

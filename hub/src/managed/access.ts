@@ -5,11 +5,25 @@ import { createHmac } from 'node:crypto';
 import type { Db } from '../db/db.js';
 import { newRunnerId } from '../runners/repo.js';
 
-/** The list of a pool allows the user: empty — everybody; else one of the groups of the user, without case. */
-export function poolAllows(accessGroups: readonly string[], userGroups: readonly string[]): boolean {
-  if (accessGroups.length === 0) return true;
-  const mine = new Set(userGroups.map(g => g.toLowerCase()));
-  return accessGroups.some(g => mine.has(g.toLowerCase()));
+/** The access lists of a pool (change `managed-open-access`, D1). */
+export interface PoolAccess {
+  access_groups: readonly string[];
+  access_users: readonly string[];
+}
+
+/** What of a user the access decision reads. */
+export interface AccessUser {
+  groups: readonly string[];
+  email: string;
+}
+
+/** The lists of a pool allow the user: both empty — everybody; else one of his groups is listed or his address is, without case. */
+export function poolAllows(pool: PoolAccess, user: AccessUser): boolean {
+  if (pool.access_groups.length === 0 && pool.access_users.length === 0) return true;
+  const mine = new Set(user.groups.map(g => g.toLowerCase()));
+  if (pool.access_groups.some(g => mine.has(g.toLowerCase()))) return true;
+  const email = user.email.toLowerCase();
+  return pool.access_users.some(a => a.toLowerCase() === email);
 }
 
 /** The stored name of the runner of a managed machine; the list shows the name of the pool instead (renaming the pool is seen at once). */
@@ -27,11 +41,11 @@ export function ownerKeyOf(secret: string, userId: string): string {
  * A disabled user gets none. Returns the number created.
  */
 export async function ensureMachineRows(db: Db, userId: string): Promise<number> {
-  const user = await db.selectFrom('users').select(['status', 'groups']).where('id', '=', userId).executeTakeFirst();
+  const user = await db.selectFrom('users').select(['status', 'groups', 'email']).where('id', '=', userId).executeTakeFirst();
   if (!user || user.status !== 'active') return 0;
-  const pools = await db.selectFrom('managed_pools').select(['id', 'access_groups']).execute();
+  const pools = await db.selectFrom('managed_pools').select(['id', 'access_groups', 'access_users']).execute();
   const have = await db.selectFrom('managed_machines').select('pool_id').where('user_id', '=', userId).execute();
-  const missing = pools.filter(p => poolAllows(p.access_groups, user.groups) && !have.some(h => h.pool_id === p.id));
+  const missing = pools.filter(p => poolAllows(p, user) && !have.some(h => h.pool_id === p.id));
   let created = 0;
   for (const p of missing) {
     const made = await db.transaction().execute(async tx => {

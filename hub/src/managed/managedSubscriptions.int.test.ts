@@ -80,4 +80,23 @@ describe('subscriptions on a managed machine (integration, every provider)', () 
     for (const id of ids) await waitFor(() => a.messages.some(m => m.type === 'provider.credentials.sync' && (m.payload.keep as string[]).includes(id)));
     a.ws.close();
   });
+
+  // managed-open-access 1.6 (spec managed-pool-access «Подсказка подписки площадки»)
+  it('the refusal without a subscription carries the hint of the pool, the same for every provider with subscriptions', async () => {
+    const hint = 'The office hands out subscriptions';
+    expect((await t.api(t.admin, 'PATCH', `/api/managed/pools/${poolId}`, { subscriptionHint: hint })).statusCode).toBe(200);
+    try {
+      const cookie = await t.loginAs('hint-sub@example.com');
+      const m = await t.machineOf(cookie, poolId);
+      expect(m.managed?.subscriptionHint).toBe(hint);
+      for (const provider of PROVIDERS.filter(p => providerHas(p, 'subscriptions'))) {
+        const refused = await t.api(cookie, 'POST', '/api/sessions', { runnerId: m.id, model: 'm1', prompt: 'hi', permissionMode: 'default', provider });
+        expect(refused.statusCode).toBe(422);
+        expect(refused.json()).toMatchObject({ error: 'subscription_required', provider, hint });
+        expect(JSON.stringify(refused.json())).toContain(hint);
+      }
+    } finally {
+      await t.api(t.admin, 'PATCH', `/api/managed/pools/${poolId}`, { subscriptionHint: null });
+    }
+  });
 });

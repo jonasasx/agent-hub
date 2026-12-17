@@ -109,6 +109,14 @@ describe('PoolsAdmin', () => {
     // common settings and variables
     await userEvent.type(within(dialog).getByLabelText(/^Имя в списке машин/), 'Корпоративные машины');
     await userEvent.type(within(dialog).getByLabelText('Группы допуска'), 'agents-pilot, staff');
+    // managed-open-access: the users by address (lower case, checked before saving), the text for a user without access and the text about subscriptions
+    await userEvent.type(within(dialog).getByLabelText('Допуск по адресу'), 'Anna@Example.org, not-an-address');
+    await userEvent.type(within(dialog).getByLabelText('Текст для пользователя без допуска'), 'Запросите доступ у отдела ИТ');
+    await userEvent.type(within(dialog).getByLabelText('Текст про подписки'), 'Подписки выдаёт отдел ИТ');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+    expect(within(dialog).getByText('Не адрес электронной почты: not-an-address')).toBeInTheDocument();
+    await userEvent.clear(within(dialog).getByLabelText('Допуск по адресу'));
+    await userEvent.type(within(dialog).getByLabelText('Допуск по адресу'), 'Anna@Example.org');
     await userEvent.click(within(dialog).getByText('Переменные агента (0)'));
     await userEvent.click(within(dialog).getByRole('button', { name: 'Добавить переменную' }));
     await userEvent.type(within(dialog).getByRole('textbox', { name: 'Имя' }), 'AGENT_HUB_X');
@@ -128,12 +136,37 @@ describe('PoolsAdmin', () => {
       config: { region: 'eu-1', size: 2, flavor: 'standard', public: false, apiKey: 'k-123' },
       agentEnv: [{ name: 'QWEN_OPENAI_API_KEY', secret: true, value: 'sk-1' }],
       accessGroups: ['agents-pilot', 'staff'],
+      accessUsers: ['anna@example.org'],
+      accessHint: 'Запросите доступ у отдела ИТ',
+      subscriptionHint: 'Подписки выдаёт отдел ИТ',
       sleepAfterMin: 120,
       diskRetentionDays: 30,
       hubUrl: null,
       sessionSettings: {},
     });
     await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  // managed-open-access, spec managed-pool-access: a saved pool sends only what changed; the card shows the users
+  it('edit a pool: the users and the hints are in the form, only a changed one is sent, the card names the users', async () => {
+    const withAccess = pool({ accessUsers: ['anna@example.org'], accessHint: 'Запросите доступ у отдела ИТ', subscriptionHint: null });
+    const calls = mockFetch({
+      'GET /api/managed/providers': () => ({ status: 200, body: { providers: [PROVIDER] } }),
+      'GET /api/managed/pools': () => ({ status: 200, body: { pools: [withAccess] } }),
+      'PATCH /api/managed/pools/pool-1': () => ({ status: 200, body: withAccess }),
+    });
+    render(<PoolsAdmin />);
+    const card = await screen.findByRole('listitem', { name: 'Корпоративные машины' });
+    expect(within(card).getByText('anna@example.org')).toBeInTheDocument();
+    await userEvent.click(within(card).getByRole('button', { name: 'Изменить' }));
+    const dialog = screen.getByRole('dialog', { name: 'Изменить площадку' });
+    expect(within(dialog).getByLabelText('Допуск по адресу')).toHaveValue('anna@example.org');
+    expect(within(dialog).getByLabelText('Текст для пользователя без допуска')).toHaveValue('Запросите доступ у отдела ИТ');
+    expect(within(dialog).getByLabelText('Текст про подписки')).toHaveValue('');
+    await userEvent.type(within(dialog).getByLabelText('Текст про подписки'), 'Подписки выдаёт отдел ИТ');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+    await vi.waitFor(() => expect(calls.some(c => c.method === 'PATCH')).toBe(true));
+    expect(calls.find(c => c.method === 'PATCH')!.body).toEqual({ subscriptionHint: 'Подписки выдаёт отдел ИТ' });
   });
 
   it('edit a pool: secrets show «задано», an empty secret is not sent; 503 encryption_key_missing is explained', async () => {

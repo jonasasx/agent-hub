@@ -459,7 +459,8 @@ export class McpRegistryService {
     );
     return {
       ...registry,
-      servers: registry.servers.map(server => ({ ...server, machines: machines.get(server.id) ?? [] })),
+      // managed-open-access D4: the address the administrator registers in the OAuth client for the return through the hub (PUBLIC_URL, not the address of the browser)
+      servers: registry.servers.map(server => ({ ...server, machines: machines.get(server.id) ?? [], oauthCallbackUrl: new URL('/mcp/oauth/callback', this.o.publicUrl).toString() })),
       drafts: drafts.map(draft => ({
         draftId: draft.id,
         revision: Number(draft.revision),
@@ -694,8 +695,10 @@ export class McpRegistryService {
     if (!connection) throw new HttpError(409, 'machine_offline', 'Target machine is offline');
     let flowId = randomUUID();
     const oauthClientId = typeof server.config.oauthClientId === 'string' ? server.config.oauthClientId : undefined;
-    // A pre-registered client accepts only loopback redirects: the user pastes the address back (completeOAuth).
-    let redirectUri = oauthClientId ? OAUTH_LOOPBACK_REDIRECT_URI : new URL('/mcp/oauth/callback', this.o.publicUrl).toString();
+    // A pre-registered client accepts only loopback redirects unless the administrator of the organization registered the hub address in it and set
+    // `oauthRedirect: 'hub'` (managed-open-access D4): the user pastes the address back (completeOAuth) only on the loopback way.
+    const hubRedirect = new URL('/mcp/oauth/callback', this.o.publicUrl).toString();
+    let redirectUri = oauthClientId && server.config.oauthRedirect !== 'hub' ? OAUTH_LOOPBACK_REDIRECT_URI : hubRedirect;
     const start = async () =>
       mcpOAuthStartResultSchema.parse(
         await connection.request('mcp.oauth.start', {
@@ -1212,6 +1215,8 @@ export class McpRegistryService {
       secrets: owned.config.secrets ?? [],
     } as Cfg;
     if (merged.oauthClientId === null) delete merged.oauthClientId;
+    // the choice of the return belongs to the client id: without it a later client id would come back with a choice nobody sees
+    if (merged.oauthRedirect === null || merged.oauthClientId === undefined) delete merged.oauthRedirect;
     const resolved = await this.resolveConfigSecretBindings(userId, merged, secretWrites, new Map(), { serverId: id }, owned.config);
     const patch = parse(mcpServerConfigSchema, resolved.config) as Cfg & { name: string; enabled: boolean; secrets: Array<{ secretId: string; name: string; state: string }> };
     const editedAt = new Date();

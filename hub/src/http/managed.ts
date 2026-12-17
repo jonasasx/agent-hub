@@ -3,7 +3,7 @@
 // Requirements: Площадка управляемых машин; Личная машина пользователя в списке машин; Ручное усыпление машины; Деактивация пользователя
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { ManagedPoolMachineView, ManagedPoolView, ManagedProviderView } from '@agent-hub/shared';
+import type { ManagedDeniedResponse, ManagedPoolMachineView, ManagedPoolView, ManagedProviderView } from '@agent-hub/shared';
 import { HttpError } from '../sessions/service.js';
 import { requireAdmin } from './multiUser.js';
 import { checkPoolSchema, createPoolSchema, patchPoolSchema } from '../managed/pools.js';
@@ -68,6 +68,9 @@ export function registerManagedApi(app: FastifyInstance, deps: { managed: Manage
       })),
     };
   });
+
+  // managed-open-access D2: the pools the user may not use and the administrator explained to him (every signed-in user asks for his own list)
+  app.get('/api/managed/denied', async (req): Promise<ManagedDeniedResponse> => ({ pools: await managed.deniedPools(req.user!.id) }));
 
   // «Усыпить машину»: the owner of the machine or an administrator; anyone else — as a missing machine
   app.post('/api/managed/machines/:id/sleep', async (req, reply) => {

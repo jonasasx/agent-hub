@@ -126,6 +126,7 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
       '070_session_scheduled_work',
       '071_managed_update_target',
       '072_managed_pool_session_settings',
+      '073_managed_pool_open_access',
     ]);
     const second = await migrate(t.pool);
     expect(second).toEqual([]);
@@ -430,6 +431,32 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
       expect((await q(`SELECT session_settings FROM managed_pools WHERE name = 'P072'`)).rows[0].session_settings).toEqual({});
       const list = await readFile(`${MIGRATIONS_DIR}/NON_BACKWARD_COMPATIBLE`, 'utf8');
       expect(list.split(/\r?\n/).some(line => line.startsWith('072'))).toBe(false);
+    } finally {
+      await db.drop();
+    }
+  });
+
+  // managed-open-access 1.1: 073 — users and hints of a pool, additive and reversible
+  it('073: up adds access_users and the hints (existing pools keep their meaning), down drops them, up again brings them back', async () => {
+    const db = await createTestDb();
+    try {
+      const q = (text: string, values: unknown[] = []) => db.pool.query(text, values);
+      const columns = async () =>
+        (
+          await q(
+            `SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='managed_pools' AND column_name IN ('access_users','access_hint','subscription_hint') ORDER BY column_name`,
+          )
+        ).rows.map(r => r.column_name);
+      expect(await columns()).toEqual(['access_hint', 'access_users', 'subscription_hint']);
+      await q(await readFile(`${MIGRATIONS_DIR}/073_managed_pool_open_access.down.sql`, 'utf8'));
+      expect(await columns()).toEqual([]);
+      await q(`INSERT INTO managed_pools(name, provider_id, access_groups) VALUES ('P073', 'process', '{IT}')`);
+      await q(await readFile(`${MIGRATIONS_DIR}/073_managed_pool_open_access.up.sql`, 'utf8'));
+      expect(await columns()).toEqual(['access_hint', 'access_users', 'subscription_hint']);
+      const row = (await q(`SELECT access_groups, access_users, access_hint, subscription_hint FROM managed_pools WHERE name = 'P073'`)).rows[0];
+      expect(row).toEqual({ access_groups: ['IT'], access_users: [], access_hint: null, subscription_hint: null });
+      const list = await readFile(`${MIGRATIONS_DIR}/NON_BACKWARD_COMPATIBLE`, 'utf8');
+      expect(list.split(/\r?\n/).some(line => line.startsWith('073'))).toBe(false);
     } finally {
       await db.drop();
     }
@@ -781,6 +808,7 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
         '070_session_scheduled_work',
         '071_managed_update_target',
         '072_managed_pool_session_settings',
+        '073_managed_pool_open_access',
       ]);
       expect((await q(`SELECT count(*)::int AS n FROM events`)).rows[0].n).toBe(3);
       expect((await q(`SELECT rel_key, runner_id, provider_session_id, acked_line::int AS l FROM transcript_files`)).rows[0]).toEqual({
@@ -881,6 +909,7 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
         '070_session_scheduled_work',
         '071_managed_update_target',
         '072_managed_pool_session_settings',
+        '073_managed_pool_open_access',
       ]);
       expect((await q(`SELECT git_remote FROM sessions ORDER BY git_remote`)).rows.map(r => r.git_remote)).toEqual([
         'git@git.example.com:a/b.git',

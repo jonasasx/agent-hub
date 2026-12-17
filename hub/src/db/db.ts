@@ -799,6 +799,11 @@ export interface ManagedPoolsTable {
   agent_env: ColumnType<Array<{ name: string; secret: boolean; value?: string }>, string | undefined, string>;
   agent_env_enc: Buffer | null;
   access_groups: Generated<string[]>;
+  /** managed-open-access (073, D1): email addresses admitted besides the groups, lower case; both lists empty — everybody. */
+  access_users: Generated<string[]>;
+  /** managed-open-access (073, D2, D3): plain texts for the user without access and without a subscription. */
+  access_hint: string | null;
+  subscription_hint: string | null;
   sleep_after_min: Generated<number>;
   disk_retention_days: Generated<number>;
   hub_url: string | null;

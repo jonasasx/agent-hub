@@ -14,6 +14,7 @@ import type {
   HomeRepoView,
   ManagedPoolCheckRequest,
   ManagedPoolCheckResult,
+  ManagedDeniedResponse,
   ManagedPoolMachinesResponse,
   ManagedPoolPatch,
   ManagedPoolRequest,
@@ -46,6 +47,8 @@ export const managedApi = {
   patchPool: (id: string, body: ManagedPoolPatch) => call<ManagedPoolView>(`/api/managed/pools/${enc(id)}`, 'PATCH', body),
   deletePool: (id: string) => call<void>(`/api/managed/pools/${enc(id)}`, 'DELETE'),
   checkPool: (body: ManagedPoolCheckRequest) => call<ManagedPoolCheckResult>('/api/managed/pools/check', 'POST', body),
+  /** managed-open-access: the pools the user has no access to and the administrator explained to him; an older hub answers 404 (the caller reads it as none). */
+  denied: () => call<ManagedDeniedResponse>('/api/managed/denied'),
   poolMachines: (id: string) => call<ManagedPoolMachinesResponse>(`/api/managed/pools/${enc(id)}/machines`),
   /** «Усыпить машину»: 202 `{ok}`; 409 `machine_busy {reasons}` unless `force`. */
   sleepMachine: (runnerId: string, force = false) => call<{ ok: boolean }>(`/api/managed/machines/${enc(runnerId)}/sleep`, 'POST', force ? { force: true } : {}),

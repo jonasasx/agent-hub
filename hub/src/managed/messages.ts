@@ -26,9 +26,16 @@ export function managedError(status: number, code: ManagedErrorCode, detail?: st
   return new HttpError(status, code, text, extra);
 }
 
-/** 422 `subscription_required` with the label of the provider of the session. */
-export function subscriptionRequired(providerLabel: string, extra?: Record<string, unknown>): HttpError {
-  return new HttpError(422, 'subscription_required', keyed('hub.managed.subscriptionRequiredFor', { provider: providerLabel }), extra);
+/** 403 `managed_access_denied`; the text of the administrator of the pool (`access_hint`) follows the general text when there is one. */
+export function accessDenied(hint?: string | null): HttpError {
+  if (!hint) return managedError(403, 'managed_access_denied');
+  return new HttpError(403, 'managed_access_denied', keyed('hub.managed.accessDeniedHint', { hint }));
+}
+
+/** 422 `subscription_required` with the label of the provider of the session; `hint` — the text of the pool for a user without a subscription. */
+export function subscriptionRequired(providerLabel: string, extra?: Record<string, unknown>, hint?: string | null): HttpError {
+  const text = hint ? keyed('hub.managed.subscriptionRequiredForHint', { provider: providerLabel, hint }) : keyed('hub.managed.subscriptionRequiredFor', { provider: providerLabel });
+  return new HttpError(422, 'subscription_required', text, hint ? { ...extra, hint } : extra);
 }
 
 /** Notes of the feed of a session on a managed machine. */

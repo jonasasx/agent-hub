@@ -46,13 +46,24 @@ RUN npm install --omit=dev --no-audit --no-fund \
 FROM ${NODE_IMAGE}
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # the tools of the sessions and of the terminal; no sudo: the user of the machine has no administrator rights.
-# The packages follow the base image (its Debian release), not pinned versions: hadolint DL3008 is accepted here.
+# Change managed-open-access D5: a headless Chromium with fonts (the browser of the Playwright MCP server), python with venv and pipx (the stdio MCP servers
+# written in Python) and uv. The packages follow the base image (its Debian release), not pinned versions: hadolint DL3008 is accepted here.
 # hadolint ignore=DL3008
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git python3 python3-pip openssh-client procps ca-certificates curl jq \
+ && apt-get install -y --no-install-recommends git python3 python3-pip python3-venv pipx openssh-client procps ca-certificates curl jq \
+    chromium fonts-liberation fonts-noto-color-emoji \
  && rm -rf /var/lib/apt/lists/* \
  && userdel --remove node \
  && useradd --uid 1000 --user-group --create-home --home-dir /home/agent --shell /bin/bash agent
+# uv for every user, pinned (an installer for the user would put it on the disk of every machine); the system pip only here
+# hadolint ignore=DL3013
+RUN pip install --no-cache-dir --break-system-packages "uv==0.13.17" \
+ && uv --version
+# Chromium in a container of a user without rights: no sandbox (the pod is the isolation), no shared-memory segment (the temporary file system of a pod is small), no GPU.
+# The wrapper is the browser the Playwright MCP server launches: `npx @playwright/mcp` needs no arguments.
+RUN printf '#!/bin/sh\nexec /usr/bin/chromium --no-sandbox --disable-dev-shm-usage --disable-gpu "$@"\n' > /usr/local/bin/chromium-headless \
+ && chmod 0755 /usr/local/bin/chromium-headless \
+ && chromium --version
 COPY --from=app /app /app
 # D8: git of every process of the machine asks the agent for credentials; the helper keeps the token in memory, never on disk.
 # `claude`, `codex` and `qwen` on PATH for the terminal: the same binaries the sessions run.
@@ -66,14 +77,19 @@ RUN chmod 0755 /app/bin/git-credential-agent-hub \
  && claude --version \
  && codex --version \
  && qwen --version
-# The user installs tools into ~/.local on the persistent disk (npm -g, pip --user): they survive the sleep of the machine.
-# PIP_BREAK_SYSTEM_PACKAGES only lets `pip install --user` past the marker of the system Python; the system packages stay untouched.
+# The user installs tools into ~/.local on the persistent disk (npm -g, pip, pipx, uv tool): they survive the sleep of the machine. `pip install` outside a virtual
+# environment falls back to the user site (~/.local) by itself, because the system site-packages is not writable for the user; PIP_USER is NOT set: it breaks
+# pipx, `python -m venv` and every `pip install` inside a virtual environment («Can not perform a '--user' install»).
+# PIP_BREAK_SYSTEM_PACKAGES only lets that user install past the marker of the system Python; the system packages stay untouched.
 ENV NODE_ENV=production \
     AGENT_HUB_MANAGED=1 \
     HOME=/home/agent \
     NPM_CONFIG_PREFIX=/home/agent/.local \
-    PIP_USER=1 \
     PIP_BREAK_SYSTEM_PACKAGES=1 \
+    PLAYWRIGHT_MCP_BROWSER=chromium \
+    PLAYWRIGHT_MCP_EXECUTABLE_PATH=/usr/local/bin/chromium-headless \
+    PLAYWRIGHT_MCP_HEADLESS=true \
+    PLAYWRIGHT_MCP_NO_SANDBOX=true \
     PATH=/home/agent/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 USER 1000:1000
 WORKDIR /home/agent

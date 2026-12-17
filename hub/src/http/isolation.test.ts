@@ -466,6 +466,8 @@ describe('isolation of users (integration)', () => {
     // compute-providers: pools and providers are the administrator's; the machine of another user (or an ordinary one) → 404
     'GET /api/managed/providers': { url: '/api/managed/providers', list: true, admin: true },
     'GET /api/managed/pools': { url: '/api/managed/pools', list: true, admin: true },
+    // managed-open-access: everybody asks for his own list of pools without access (only the pools with a hint of the administrator)
+    'GET /api/managed/denied': { url: '/api/managed/denied', list: true },
     'POST /api/managed/pools': { url: '/api/managed/pools', body: {}, admin: true },
     'POST /api/managed/pools/check': { url: '/api/managed/pools/check', body: {}, admin: true },
     'PATCH /api/managed/pools/:id': { url: `/api/managed/pools/${randomUUID()}`, body: { name: 'x' }, admin: true },

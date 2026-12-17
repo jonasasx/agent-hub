@@ -90,6 +90,28 @@ describe('poolSessionSettingsSchema', () => {
   });
 });
 
+describe('open access of a pool (change managed-open-access)', () => {
+  it('carries users and the hints in the request, the view and the denied list', () => {
+    const request: ManagedPoolRequest = {
+      name: 'p',
+      providerId: 'process',
+      config: {},
+      agentEnv: [],
+      accessGroups: [],
+      accessUsers: ['a@example.org'],
+      accessHint: 'Ask the administrator',
+      subscriptionHint: 'Subscriptions are handed out by the office',
+      sleepAfterMin: 120,
+      diskRetentionDays: 30,
+      hubUrl: null,
+    };
+    const view: Pick<ManagedPoolView, 'accessUsers' | 'accessHint' | 'subscriptionHint'> = request;
+    const denied: ManagedDeniedResponse = { pools: [{ id: 'p1', name: 'p', hint: 'Ask the administrator' }] };
+    expect(view.accessUsers).toEqual(['a@example.org']);
+    expect(denied.pools[0]?.hint).toBe(request.accessHint);
+  });
+});
+
 describe('terminal messages of the browser and the hub', () => {
   it('has the client message `close` and the `ready` status with termId, resumed and skipped', () => {
     const close: TerminalClientMessage = { type: 'close' };

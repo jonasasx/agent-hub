@@ -231,6 +231,8 @@ export interface ManagedLaunchPort {
   markDirty(runnerId: string): void;
   /** The name of the machine: the name of its pool. */
   poolName(runnerId: string): Promise<string | null>;
+  /** managed-open-access D3: the text of the pool for a user without a subscription; null — none. */
+  subscriptionHint(runnerId: string): Promise<string | null>;
   /** managed-machines-polish D4: the settings object of the pool for the provider (read at every start and resume); null — none. */
   sessionSettings(runnerId: string, provider: Provider): Promise<ProviderSettings | null>;
 }
@@ -902,7 +904,7 @@ export class SessionService {
     // a managed machine always speaks the protocol of the managed machines, also before its first hello
     const cred = await this.credFor(userId, { ...runner, protocol_version: runner.protocol_version ?? MANAGED_PROTOCOL }, subscriptionId, provider);
     if (isSubscriptionProvider(provider) && !cred && runnerProvider(runner, provider)?.login !== 'ok') {
-      throw subscriptionRequired(PROVIDER_LABELS[provider], { provider });
+      throw subscriptionRequired(PROVIDER_LABELS[provider], { provider }, await port.subscriptionHint(runnerId));
     }
     const conn = wait ? await this.waitManaged(port, userId, runnerId) : await port.readyOrStart(userId, runnerId);
     if (!conn) throw managedError(202, 'machine_starting');

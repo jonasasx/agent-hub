@@ -91,12 +91,28 @@ const envName = z
 
 const agentEnvItem = z.object({ name: envName, secret: z.boolean().default(false), value: z.string().max(10_000).optional() });
 
+/** managed-open-access D1: an address of the list of users, kept in lower case; the list is unique. */
+const accessUsersList = z
+  .array(z.string().trim().toLowerCase().pipe(z.email().max(200)))
+  .max(500)
+  .transform(list => [...new Set(list)]);
+/** managed-open-access D2, D3: a plain text for the user; an empty text is no text. */
+const hintText = z
+  .string()
+  .trim()
+  .max(500)
+  .nullable()
+  .transform(v => (v ? v : null));
+
 const poolFields = {
   name: z.string().trim().min(1).max(200),
   providerId: z.string().min(1).max(63),
   config: z.record(z.string(), z.unknown()).default({}),
   agentEnv: z.array(agentEnvItem).max(100).default([]),
   accessGroups: z.array(z.string().trim().min(1).max(200)).max(200).default([]),
+  accessUsers: accessUsersList.default([]),
+  accessHint: hintText.default(null),
+  subscriptionHint: hintText.default(null),
   sleepAfterMin: z.number().int().min(POOL_SLEEP_AFTER_MIN.min).max(POOL_SLEEP_AFTER_MIN.max).default(POOL_SLEEP_AFTER_MIN.default),
   diskRetentionDays: z.number().int().min(POOL_DISK_RETENTION_DAYS.min).max(POOL_DISK_RETENTION_DAYS.max).default(POOL_DISK_RETENTION_DAYS.default),
   hubUrl: z.url().max(2000).nullable().default(null),
@@ -115,6 +131,9 @@ export const patchPoolSchema = z
     config: z.record(z.string(), z.unknown()).optional(),
     agentEnv: z.array(agentEnvItem).max(100).optional(),
     accessGroups: z.array(z.string().trim().min(1).max(200)).max(200).optional(),
+    accessUsers: accessUsersList.optional(),
+    accessHint: hintText.optional(),
+    subscriptionHint: hintText.optional(),
     sleepAfterMin: z.number().int().min(POOL_SLEEP_AFTER_MIN.min).max(POOL_SLEEP_AFTER_MIN.max).optional(),
     diskRetentionDays: z.number().int().min(POOL_DISK_RETENTION_DAYS.min).max(POOL_DISK_RETENTION_DAYS.max).optional(),
     hubUrl: z.url().max(2000).nullable().optional(),
@@ -247,6 +266,9 @@ export class PoolService {
       secretsSet: stored.filter(n => secrets.length === 0 || secrets.includes(n)),
       agentEnv: this.envView(p),
       accessGroups: p.access_groups,
+      accessUsers: p.access_users,
+      accessHint: p.access_hint,
+      subscriptionHint: p.subscription_hint,
       sleepAfterMin: p.sleep_after_min,
       diskRetentionDays: p.disk_retention_days,
       hubUrl: p.hub_url,
@@ -416,6 +438,9 @@ export class PoolService {
         agent_env: JSON.stringify(env.list),
         agent_env_enc: envEnc,
         access_groups: b.accessGroups,
+        access_users: b.accessUsers,
+        access_hint: b.accessHint,
+        subscription_hint: b.subscriptionHint,
         sleep_after_min: b.sleepAfterMin,
         disk_retention_days: b.diskRetentionDays,
         hub_url: b.hubUrl,
@@ -452,6 +477,9 @@ export class PoolService {
     }
     if (b.name !== undefined) set.name = b.name;
     if (b.accessGroups !== undefined) set.access_groups = b.accessGroups;
+    if (b.accessUsers !== undefined) set.access_users = b.accessUsers;
+    if (b.accessHint !== undefined) set.access_hint = b.accessHint;
+    if (b.subscriptionHint !== undefined) set.subscription_hint = b.subscriptionHint;
     if (b.sleepAfterMin !== undefined) set.sleep_after_min = b.sleepAfterMin;
     if (b.diskRetentionDays !== undefined) set.disk_retention_days = b.diskRetentionDays;
     if (b.hubUrl !== undefined) set.hub_url = b.hubUrl;

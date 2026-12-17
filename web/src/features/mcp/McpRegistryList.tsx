@@ -248,7 +248,7 @@ function RegistryOAuthControl({
   // A loopback sign-in returns the browser to localhost: the user pastes that address here.
   // The start response knows it first; after a reload the status does; an older hub sends neither.
   const statusCallback = selectedStatus?.callback;
-  const fallbackManual = statusCallback ? statusCallback === 'manual' : Boolean(server.oauthClientId);
+  const fallbackManual = statusCallback ? statusCallback === 'manual' : Boolean(server.oauthClientId) && server.oauthRedirect !== 'hub';
   const manualCallback = displayedState === 'pending' && (startResponse ? startResponse.callback === 'manual' : fallbackManual);
 
   useEffect(() => {
@@ -412,6 +412,7 @@ function ServerConfigEditor({ server, machines, onSave }: { server: McpRegistryR
   const [allMachines, setAllMachines] = useState(server.machineScope.allMachines);
   const [machineIds, setMachineIds] = useState(server.machineScope.machineIds);
   const [oauthClientId, setOauthClientId] = useState(server.oauthClientId ?? '');
+  const [oauthRedirect, setOauthRedirect] = useState<'hub' | 'loopback'>(server.oauthRedirect ?? 'loopback');
   const remote = server.transport !== 'stdio';
 
   useEffect(() => {
@@ -419,7 +420,8 @@ function ServerConfigEditor({ server, machines, onSave }: { server: McpRegistryR
     setAllMachines(server.machineScope.allMachines);
     setMachineIds(server.machineScope.machineIds);
     setOauthClientId(server.oauthClientId ?? '');
-  }, [server.revision, server.mode, server.machineScope.allMachines, server.machineScope.machineIds, server.oauthClientId]);
+    setOauthRedirect(server.oauthRedirect ?? 'loopback');
+  }, [server.revision, server.mode, server.machineScope.allMachines, server.machineScope.machineIds, server.oauthClientId, server.oauthRedirect]);
 
   const toggleMachine = (machineId: string) => {
     const selected = machineIds.includes(machineId);
@@ -438,6 +440,8 @@ function ServerConfigEditor({ server, machines, onSave }: { server: McpRegistryR
       machineScope: { allMachines, machineIds: allMachines ? [] : machineIds },
       // Only a changed client id is sent: the hub signs the server out on every machine when it changes.
       ...(remote && clientId !== (server.oauthClientId ?? '') ? { oauthClientId: clientId || null } : {}),
+      // managed-open-access D4: where a sign-in with a pre-registered client returns; only a changed choice is sent
+      ...(remote && oauthRedirect !== (server.oauthRedirect ?? 'loopback') ? { oauthRedirect } : {}),
     });
   };
 
@@ -476,6 +480,20 @@ function ServerConfigEditor({ server, machines, onSave }: { server: McpRegistryR
             <input className="input" value={oauthClientId} onChange={event => setOauthClientId(event.target.value)} />
           </label>
           <small>{t('mcp.list.editor.oauthClientIdHint')}</small>
+          {oauthClientId.trim() && (
+            <>
+              <McpSegment
+                label={t('mcp.list.editor.oauthRedirect')}
+                value={oauthRedirect}
+                options={[
+                  { value: 'loopback', label: t('mcp.list.editor.oauthRedirectLoopback'), description: t('mcp.list.editor.oauthRedirectLoopbackHint') },
+                  { value: 'hub', label: t('mcp.list.editor.oauthRedirectHub'), description: t('mcp.list.editor.oauthRedirectHubShort') },
+                ]}
+                onChange={setOauthRedirect}
+              />
+              {oauthRedirect === 'hub' && <small role="note">{t('mcp.list.editor.oauthRedirectHubHint', { url: server.oauthCallbackUrl ?? `${window.location.origin}/mcp/oauth/callback` })}</small>}
+            </>
+          )}
         </>
       )}
       <button className="btn" disabled={!allMachines && machineIds.length === 0} onClick={save}>

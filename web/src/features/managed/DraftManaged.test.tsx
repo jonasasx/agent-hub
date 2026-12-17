@@ -141,6 +141,38 @@ describe('draft on a managed machine', () => {
     expect(posts(calls)).toHaveLength(0);
   });
 
+  // managed-open-access, spec managed-pool-access «Подсказка подписки площадки»
+  it('the hint of the pool for a user without a subscription stands beside «Открыть «Подписки»»; without a hint only the general text', async () => {
+    mockFetch({
+      'GET /api/catalog/projects': () => ({ status: 200, body: CATALOG }),
+      'GET /api/preferences/launch': () => ({ status: 200, body: { runnerId: null, provider: null } }),
+    });
+    const registry = [providerRecord('claude', { login: 'missing', capabilities: { subscriptions: true } })];
+    const hinted = { ...managedRunner({ phase: 'running', subscriptionHint: 'Подписки выдаёт отдел ИТ' }), providerRegistry: registry };
+    useStore.setState({ runners: [hinted], models: [{ value: 'opus', displayName: 'Opus 5.5' }], subs: subsResponse({ subscriptions: [] }) });
+    render(<Host />);
+    act(() => openDraft(MANAGED_ID));
+    expect(screen.getByRole('note')).toHaveTextContent('Добавьте подписку Claude в «Подписки»');
+    expect(screen.getByRole('note')).toHaveTextContent('Подписки выдаёт отдел ИТ');
+    expect(screen.getByRole('button', { name: 'Открыть «Подписки»' })).toBeInTheDocument();
+  });
+
+  it('no hint on the pool: the note has the general text only', async () => {
+    mockFetch({
+      'GET /api/catalog/projects': () => ({ status: 200, body: CATALOG }),
+      'GET /api/preferences/launch': () => ({ status: 200, body: { runnerId: null, provider: null } }),
+    });
+    const registry = [providerRecord('claude', { login: 'missing', capabilities: { subscriptions: true } })];
+    useStore.setState({
+      runners: [{ ...managedRunner({ phase: 'running' }), providerRegistry: registry }],
+      models: [{ value: 'opus', displayName: 'Opus 5.5' }],
+      subs: subsResponse({ subscriptions: [] }),
+    });
+    render(<Host />);
+    act(() => openDraft(MANAGED_ID));
+    expect(screen.getByRole('note').textContent).toBe('Добавьте подписку Claude в «Подписки» Открыть «Подписки»');
+  });
+
   // managed-machines-polish 8.2 (D5): a managed machine is never «outdated» — absent (the hub gives the providers of its build) and asleep (the last report)
   describe.each([
     ['absent', { providerRegistry: expectedProviders(PROTOCOL_VERSION), protocolVersion: null }],

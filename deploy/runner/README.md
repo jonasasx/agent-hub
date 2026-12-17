@@ -28,11 +28,36 @@ AGENT_HUB_IMAGE_TEST=1 npx vitest run --project agent agent/src/runner.image.tes
 | `node-pty` для терминала, собран под Linux | `/app/node_modules/node-pty` |
 | Credential helper git | `/app/bin/git-credential-agent-hub`, системный `credential.helper` в `/etc/gitconfig`, `credential.useHttpPath = true` |
 | `claude`, `codex`, `qwen` | `/usr/local/bin`, те же бинарники, что запускают сессии |
-| Инструменты сессий | `git`, `python3`, `pip`, `openssh-client`, `procps`, `ca-certificates`, `curl`, `jq` |
+| Инструменты сессий | `git`, `python3` (с `venv`), `pip`, `pipx`, `uv`, `node`/`npm`/`npx`, `openssh-client`, `procps`, `ca-certificates`, `curl`, `jq` |
+| Браузер | `chromium` и шрифты; `/usr/local/bin/chromium-headless` — обёртка без песочницы, без `/dev/shm`, без GPU; `PLAYWRIGHT_MCP_BROWSER`, `PLAYWRIGHT_MCP_EXECUTABLE_PATH`, `PLAYWRIGHT_MCP_HEADLESS`, `PLAYWRIGHT_MCP_NO_SANDBOX` заданы, поэтому `npx -y @playwright/mcp` работает без аргументов |
 | Пользователь | `agent`, uid 1000, gid 1000, `HOME=/home/agent`, без `sudo` |
-| Пользовательские установки | `NPM_CONFIG_PREFIX=/home/agent/.local`, `PIP_USER=1`, `/home/agent/.local/bin` первым в `PATH` |
+| Пользовательские установки | `NPM_CONFIG_PREFIX=/home/agent/.local`, `PIP_BREAK_SYSTEM_PACKAGES=1` (`pip` вне виртуального окружения сам ставит в `~/.local`; `PIP_USER` не задан — он ломает `pipx` и `venv`), `/home/agent/.local/bin` первым в `PATH` |
 
 `AGENT_HUB_MANAGED=1` задан в образе: агент без него на управляемую машину не допускается.
+
+## Что ставит пользователь и администратор
+
+**Пользователь** ставит инструменты в свой домашний каталог на постоянном диске без прав администратора: `npm install -g <пакет>`, `pip install <пакет>`, `pipx install <пакет>`,
+`uv tool install <пакет>`, `uvx <пакет>`, готовые бинарные файлы в `~/.local/bin`. Всё это остаётся после сна машины, `~/.local/bin` — первым в `PATH` каждого процесса, включая
+stdio-серверы MCP, которые запускает агент. Свой сервер MCP пользователь добавляет в реестр хаба командой из `~/.local/bin` (`mcp_add` из сессии или «Настройки → MCP»); общий
+способ для серверов на Python — `uvx <пакет>` или `pipx run <пакет>` в поле команды.
+
+**Администратор площадки** добавляет в образ то, что нужно всем пользователям (офисные утилиты, клиенты баз, корпоративные сертификаты), производным образом, не форком ядра:
+
+```dockerfile
+FROM registry.example.org/agent-hub-runner:0.15.0
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends libreoffice-calc && rm -rf /var/lib/apt/lists/*
+COPY corporate-ca.crt /usr/local/share/ca-certificates/
+RUN update-ca-certificates
+USER 1000:1000
+```
+
+Точку входа и пользователя производный образ наследует. Ссылку на него (с тегом или дайджестом) администратор указывает в настройках площадки у провайдера платформы; такой образ
+не обновляется вместе с агентом: после выхода новой версии агента его нужно пересобрать на новом базовом теге и опубликовать с тегом этой версии.
+
+Chromium запускается без песочницы (`--no-sandbox`): под пользователя без прав и без capability изолирован сетевыми правилами и пользователем 1000, а песочница Chromium в нём
+не стартует.
 
 ## Переменные окружения запуска
 

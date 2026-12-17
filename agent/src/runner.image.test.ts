@@ -23,7 +23,7 @@ const run = promisify(execFile);
 const DOCKER_ENV = { ...process.env, MSYS_NO_PATHCONV: '1', MSYS2_ARG_CONV_EXCL: '*' };
 
 const docker = async (args: string[], timeout = 120_000): Promise<string> => (await run('docker', args, { timeout, env: DOCKER_ENV, maxBuffer: 16 << 20 })).stdout;
-const inImage = (script: string) => docker(['run', '--rm', '--entrypoint', 'sh', IMAGE, '-c', script]);
+const inImage = (script: string, timeout?: number) => docker(['run', '--rm', '--entrypoint', 'sh', IMAGE, '-c', script], timeout);
 
 /** Forwards connections on all interfaces to 127.0.0.1:`targetPort`. */
 function relay(targetPort: number): Promise<Server> {
@@ -38,19 +38,63 @@ function relay(targetPort: number): Promise<Server> {
 
 describe.skipIf(!RUN)('the image of a managed machine (D15)', () => {
   it('runs as uid 1000 «agent» without sudo, HOME and ~/.local on PATH, npm and pip install for the user', async () => {
-    const out = await inImage('id -u; id -un; id -g; command -v sudo || echo no-sudo; echo "$HOME"; echo "$PATH"; npm config get prefix; echo "pip=$PIP_USER"; echo "managed=$AGENT_HUB_MANAGED"');
-    const [uid, name, gid, sudo, home, path, prefix, pip, managed] = out.trim().split('\n');
-    expect({ uid, name, gid, sudo, home, prefix, pip, managed }).toEqual({
+    const out = await inImage(
+      [
+        'id -u; id -un; id -g; command -v sudo || echo no-sudo',
+        'echo "$HOME"; echo "$PATH"; npm config get prefix',
+        'echo "pipuser=${PIP_USER:-unset}"; echo "pipbreak=$PIP_BREAK_SYSTEM_PACKAGES"; echo "managed=$AGENT_HUB_MANAGED"',
+      ].join('; '),
+    );
+    const [uid, name, gid, sudo, home, path, prefix, pipuser, pipbreak, managed] = out.trim().split('\n');
+    expect({ uid, name, gid, sudo, home, prefix, pipuser, pipbreak, managed }).toEqual({
       uid: '1000',
       name: 'agent',
       gid: '1000',
       sudo: 'no-sudo',
       home: '/home/agent',
       prefix: '/home/agent/.local',
-      pip: 'pip=1',
+      // PIP_USER would break pipx and every virtual environment (managed-open-access); pip falls back to ~/.local by itself
+      pipuser: 'pipuser=unset',
+      pipbreak: 'pipbreak=1',
       managed: 'managed=1',
     });
     expect(path!.split(':')[0]).toBe('/home/agent/.local/bin');
+  });
+
+  // managed-open-access 3.1 (spec managed-runner-image): the browser and the tools of the user, without administrator rights
+  it('has a headless Chromium that renders a page, python with venv and pipx, uv, and the variables of the Playwright MCP server', async () => {
+    const out = await inImage(
+      [
+        'chromium --version | cut -d" " -f1',
+        'uv --version | cut -d" " -f1',
+        'pipx --version >/dev/null && echo pipx',
+        'python3 -m venv /tmp/venv-check && echo venv',
+        'echo "$PLAYWRIGHT_MCP_BROWSER|$PLAYWRIGHT_MCP_EXECUTABLE_PATH|$PLAYWRIGHT_MCP_HEADLESS|$PLAYWRIGHT_MCP_NO_SANDBOX"',
+        // the wrapper is the browser of the Playwright MCP server: a page is rendered by a user without rights, no sandbox, no /dev/shm segment
+        `/usr/local/bin/chromium-headless --headless=new --dump-dom 'data:text/html,<title>image-ok</title><p id=x>rendered</p>' 2>/dev/null | grep -o 'image-ok\\|rendered' | sort -u | tr '\\n' ' '`,
+      ].join('; echo ---; '),
+    );
+    const [chromium, uv, pipx, venv, vars, page] = out.split('---\n').map(part => part.trim());
+    expect(chromium).toBe('Chromium');
+    expect(uv).toBe('uv');
+    expect(pipx).toBe('pipx');
+    expect(venv).toBe('venv');
+    expect(vars).toBe('chromium|/usr/local/bin/chromium-headless|true|true');
+    expect(page).toBe('image-ok rendered');
+  });
+
+  it('installs a tool of the user into ~/.local without sudo: pip, pipx, a virtual environment and uv tool, found on PATH afterwards', async () => {
+    const out = await inImage(
+      [
+        'pip install --quiet cowsay >/dev/null 2>&1 && test -x "$HOME/.local/bin/cowsay" && echo pip',
+        'pipx install pycowsay >/dev/null 2>&1 && command -v pycowsay | grep -q "^$HOME/.local/bin/" && echo pipx',
+        'python3 -m venv "$HOME/v" && "$HOME/v/bin/pip" install --quiet cowsay >/dev/null 2>&1 && test -x "$HOME/v/bin/cowsay" && echo venv-pip',
+        'uv tool install --quiet pyjokes >/dev/null 2>&1 && command -v pyjoke | grep -q "^$HOME/.local/bin/" && echo uv',
+        'npm install -g --silent is-odd >/dev/null 2>&1 && test -d "$HOME/.local/lib/node_modules/is-odd" && echo npm',
+      ].join('; '),
+      240_000,
+    );
+    expect(out.trim().split('\n')).toEqual(['pip', 'pipx', 'uv', 'npm']);
   });
 
   it('git names the credential helper of the agent in the system config; the helper answers nothing without the agent', async () => {

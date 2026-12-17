@@ -1333,6 +1333,44 @@ describe('MCP registry wizard', () => {
     await waitFor(() => expect(calls.filter(call => call.method === 'PATCH')[1]?.body).toMatchObject({ revision: server.revision, oauthClientId: null }));
   });
 
+  // managed-open-access 2.2, spec mcp-registry «Возврат OAuth через хаб для заранее созданного клиента»
+  it('chooses the return through the hub for a pre-registered client: the address to register is shown, only the changed choice is sent', async () => {
+    const server = { ...draft().server, transport: 'http' as const, mode: 'remote' as const, url: 'https://example.test/mcp', oauthClientId: 'client-1' };
+    const calls = mockFetch({
+      'GET /api/mcp/registry': reply({ revision: 1, servers: [server], drafts: [] }),
+      'GET /api/mcp/registry/status': reply({}),
+      'GET /api/catalog/projects': reply([]),
+      [`PATCH /api/mcp/registry/servers/${server.id}`]: reply({ ...server, oauthRedirect: 'hub' }),
+    });
+    render(<McpRegistry onClose={() => undefined} />);
+    await screen.findByRole('region', { name: server.name });
+    await userEvent.click(screen.getByText('Изменить режим и доступ по машинам'));
+    const group = screen.getByRole('radiogroup', { name: 'Возврат после входа' });
+    expect(within(group).getByRole('radio', { name: /Вставить адрес/ })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.queryByText(/Зарегистрируйте этот адрес возврата/)).toBeNull();
+    await userEvent.click(within(group).getByRole('radio', { name: /Через хаб/ }));
+    const address = `${window.location.origin}/mcp/oauth/callback`;
+    expect(screen.getByText(`Зарегистрируйте этот адрес возврата в OAuth-клиенте сервера авторизации: ${address}`)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Сохранить настройки' }));
+    await waitFor(() => expect(calls.filter(call => call.method === 'PATCH')).toHaveLength(1));
+    const body = calls.find(call => call.method === 'PATCH')!.body as Record<string, unknown>;
+    expect(body).toMatchObject({ revision: server.revision, oauthRedirect: 'hub' });
+    expect(body).not.toHaveProperty('oauthClientId');
+  });
+
+  it('a server without a client id has no choice of the return', async () => {
+    const server = { ...draft().server, transport: 'http' as const, mode: 'remote' as const, url: 'https://example.test/mcp' };
+    mockFetch({
+      'GET /api/mcp/registry': reply({ revision: 1, servers: [server], drafts: [] }),
+      'GET /api/mcp/registry/status': reply({}),
+      'GET /api/catalog/projects': reply([]),
+    });
+    render(<McpRegistry onClose={() => undefined} />);
+    await screen.findByRole('region', { name: server.name });
+    await userEvent.click(screen.getByText('Изменить режим и доступ по машинам'));
+    expect(screen.queryByRole('radiogroup', { name: 'Возврат после входа' })).toBeNull();
+  });
+
   it('explains a rejected client registration when signing in from the card', async () => {
     const server = { ...draft().server, transport: 'http' as const, url: 'https://example.test/mcp' };
     vi.spyOn(window, 'open').mockReturnValue({ opener: window, location: { href: '' }, close: vi.fn() } as unknown as Window);

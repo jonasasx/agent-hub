@@ -17,6 +17,7 @@ import {
   projectDir,
   type I18nText,
   type ManagedMachineEvent,
+  type ManagedDeniedPool,
   type ManagedMachineView,
   type Provider,
   type ProviderSettings,
@@ -36,7 +37,7 @@ import { KeyedSerial } from '../util/serial.js';
 import { ensureMachineRows, ownerKeyOf, poolAllows } from './access.js';
 import { machineSleepsAt, nextIdleSince, sameReasons, wakeReasons } from './activity.js';
 import { keyed } from '../texts.js';
-import { MANAGED_NOTES, managedError, startTimeoutReason } from './messages.js';
+import { MANAGED_NOTES, accessDenied, managedError, startTimeoutReason } from './messages.js';
 import { PROVIDER_CALL_TIMEOUT_MS, ProviderTimeoutError, withDeadline } from './deadline.js';
 
 import { providerSettingsOf, type PoolRow, type PoolService } from './pools.js';
@@ -226,8 +227,8 @@ export class ManagedService {
   }
 
   private async userAccess(userId: string, pool: PoolRow): Promise<boolean> {
-    const u = await this.o.db.selectFrom('users').select(['status', 'groups']).where('id', '=', userId).executeTakeFirst();
-    return !!u && u.status === 'active' && poolAllows(pool.access_groups, u.groups);
+    const u = await this.o.db.selectFrom('users').select(['status', 'groups', 'email']).where('id', '=', userId).executeTakeFirst();
+    return !!u && u.status === 'active' && poolAllows(pool, u);
   }
 
   /** The machine rows of the pools the user may use, created when missing (D3). */
@@ -243,14 +244,14 @@ export class ManagedService {
     const machines = await this.o.db.selectFrom('managed_machines').selectAll().where('user_id', '=', userId).orderBy('created_at').execute();
     if (!machines.length) return [];
     // the user and each pool are read once
-    const u = await this.o.db.selectFrom('users').select(['status', 'groups']).where('id', '=', userId).executeTakeFirst();
+    const u = await this.o.db.selectFrom('users').select(['status', 'groups', 'email']).where('id', '=', userId).executeTakeFirst();
     if (!u || u.status !== 'active') return [];
     const pools = new Map<string, PoolRow | undefined>();
     const out: RunnerView[] = [];
     for (const m of machines) {
       if (!pools.has(m.pool_id)) pools.set(m.pool_id, await this.o.pools.get(m.pool_id));
       const pool = pools.get(m.pool_id);
-      if (!pool || !poolAllows(pool.access_groups, u.groups)) continue;
+      if (!pool || !poolAllows(pool, u)) continue;
       const r = await getRunner(this.o.db, m.runner_id);
       if (r) out.push(await this.viewOf(r, m, pool));
     }
@@ -262,6 +263,24 @@ export class ManagedService {
     const m = await this.machine(runnerId);
     const pool = m ? await this.o.pools.get(m.pool_id) : undefined;
     return pool?.name ?? null;
+  }
+
+  /** managed-open-access D3: the text of the pool of a managed machine for a user without a subscription (null — none). */
+  async subscriptionHint(runnerId: string): Promise<string | null> {
+    const m = await this.machine(runnerId);
+    const pool = m ? await this.o.pools.get(m.pool_id) : undefined;
+    return pool?.subscription_hint ?? null;
+  }
+
+  /**
+   * managed-open-access D2: the pools the user has no access to and whose administrator set a hint for him; a pool without a hint is not named (its existence
+   * is not told), a disabled one is not shown.
+   */
+  async deniedPools(userId: string): Promise<ManagedDeniedPool[]> {
+    const u = await this.o.db.selectFrom('users').select(['status', 'groups', 'email']).where('id', '=', userId).executeTakeFirst();
+    if (!u || u.status !== 'active') return [];
+    const pools = await this.o.pools.list();
+    return pools.filter(p => !!p.access_hint && p.status !== 'disabled' && !poolAllows(p, u)).map(p => ({ id: p.id, name: p.name, hint: p.access_hint! }));
   }
 
   /**
@@ -322,6 +341,7 @@ export class ManagedService {
       poolStatus: pool ? this.o.pools.statusOf(pool) : 'provider_missing',
       cloning: this.cloning.get(m.runner_id) ?? null,
       homeRepoError: this.homeErrors.get(m.runner_id) ?? null,
+      subscriptionHint: pool?.subscription_hint ?? null,
     };
   }
 
@@ -375,7 +395,7 @@ export class ManagedService {
     const m = await this.machine(runnerId);
     if (!m || m.user_id !== userId) throw new HttpError(404, 'runner_not_found', 'Runner not found');
     const pool = await this.pool(m.pool_id);
-    if (!(await this.userAccess(userId, pool))) throw managedError(403, 'managed_access_denied');
+    if (!(await this.userAccess(userId, pool))) throw accessDenied(pool.access_hint);
     const provider = this.o.registry.get(pool.provider_id);
     const block = poolBlock(pool, provider);
     if (block) throw managedError(409, 'pool_unavailable', block.reason);
@@ -1173,12 +1193,12 @@ export class ManagedService {
       .innerJoin('users as u', 'u.id', 'm.user_id')
       .innerJoin('managed_pools as p', 'p.id', 'm.pool_id')
       .selectAll('m')
-      .select(['u.status as user_status', 'u.groups as user_groups', 'p.access_groups', 'p.disk_retention_days'])
+      .select(['u.status as user_status', 'u.groups as user_groups', 'u.email as user_email', 'p.access_groups', 'p.access_users', 'p.disk_retention_days'])
       .execute();
     const now = this.now();
     for (const m of rows) {
       if (this.flights.has(m.runner_id) || this.stopping.has(m.runner_id) || this.destroying.has(m.runner_id) || m.phase === 'deleting') continue;
-      const allowed = m.user_status === 'active' && poolAllows(m.access_groups, m.user_groups);
+      const allowed = m.user_status === 'active' && poolAllows(m, { groups: m.user_groups, email: m.user_email });
       if (allowed) {
         if (m.disk_delete_after) {
           await this.o.db.updateTable('managed_machines').set({ disk_delete_after: null, updated_at: now }).where('runner_id', '=', m.runner_id).execute();
