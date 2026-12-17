@@ -20,13 +20,15 @@ describe('service worker navigate denylist', () => {
       '/id/realms/agent-hub/account',
       '/id/realms/agent-hub/protocol/openid-connect/auth?client_id=agent-hub',
       '/id',
+      '/git/oauth/start?hostId=h1',
+      '/git/oauth/callback?code=c&state=s',
     ]) {
       expect(denied(p), p).toBe(true);
     }
   });
 
   it('serves the shell for app routes', () => {
-    for (const p of ['/', '/s/abc', '/settings/users', '/settings/machines', '/agents', '/invites', '/mcpx', '/ideas', '/identity']) {
+    for (const p of ['/', '/s/abc', '/settings/users', '/settings/machines', '/settings/git', '/settings/git-hosts', '/gitx', '/agents', '/invites', '/mcpx', '/ideas', '/identity']) {
       expect(denied(p), p).toBe(false);
     }
   });
