@@ -282,4 +282,34 @@ describe('loadConfig: PaaS-provided names (paas-deployment D1)', () => {
     expect(() => loadConfig(noAdmins)).toThrow(/OIDC_ALLOWED_EMAILS or HUB_ADMIN_EMAILS/);
     expect(() => loadConfig({ ...noAdmins, HUB_ADMIN_EMAILS: '' })).toThrow(/OIDC_ALLOWED_EMAILS or HUB_ADMIN_EMAILS/);
   });
+
+  it('compute-providers D14: the defaults of the managed machines, git and the groups claim', () => {
+    const c = loadConfig(base);
+    expect(c.MANAGED_PROVIDER_MODULES).toEqual([]);
+    expect(c.MANAGED_PROCESS_PROVIDER).toBe(false);
+    expect(c.MANAGED_START_TIMEOUT_SEC).toBe(180);
+    expect(c.MANAGED_RECONCILE_SEC).toBe(300);
+    expect(c.MANAGED_IDLE_CHECK_SEC).toBe(30);
+    expect(c.OIDC_GROUPS_CLAIM).toBe('groups');
+    expect(c.GIT_CREDENTIAL_RATE_PER_MIN).toBe(60);
+    expect(c.HUB_DATA_DIR).toBeUndefined();
+    // NODE_ENV defaults to production: no `process` provider unless asked
+    expect(c.managedProcessProvider).toBe(false);
+    expect(loadConfig({ ...base, MANAGED_PROCESS_PROVIDER: '1' }).managedProcessProvider).toBe(true);
+    expect(loadConfig({ ...base, NODE_ENV: 'development' }).managedProcessProvider).toBe(true);
+    expect(loadConfig({ ...base, MANAGED_PROVIDER_MODULES: ' /opt/ext/a.mjs, pkg-b ,' }).MANAGED_PROVIDER_MODULES).toEqual(['/opt/ext/a.mjs', 'pkg-b']);
+    expect(loadConfig({ ...base, MANAGED_START_TIMEOUT_SEC: '', OIDC_GROUPS_CLAIM: '' }).MANAGED_START_TIMEOUT_SEC).toBe(180);
+  });
+
+  it('compute-providers D14: the bounds of the managed machine settings', () => {
+    expect(loadConfig({ ...base, MANAGED_START_TIMEOUT_SEC: '10' }).MANAGED_START_TIMEOUT_SEC).toBe(10);
+    expect(() => loadConfig({ ...base, MANAGED_START_TIMEOUT_SEC: '9' })).toThrow(/MANAGED_START_TIMEOUT_SEC/);
+    expect(() => loadConfig({ ...base, MANAGED_START_TIMEOUT_SEC: '3601' })).toThrow(/MANAGED_START_TIMEOUT_SEC/);
+    expect(() => loadConfig({ ...base, MANAGED_RECONCILE_SEC: '5' })).toThrow(/MANAGED_RECONCILE_SEC/);
+    expect(() => loadConfig({ ...base, MANAGED_IDLE_CHECK_SEC: '4' })).toThrow(/MANAGED_IDLE_CHECK_SEC/);
+    expect(() => loadConfig({ ...base, GIT_CREDENTIAL_RATE_PER_MIN: '0' })).toThrow(/GIT_CREDENTIAL_RATE_PER_MIN/);
+    expect(() => loadConfig({ ...base, MANAGED_PROCESS_PROVIDER: 'yes' })).toThrow(/MANAGED_PROCESS_PROVIDER/);
+    expect(() => loadConfig({ ...base, OIDC_GROUPS_CLAIM: 'a b' })).toThrow(/OIDC_GROUPS_CLAIM/);
+    expect(loadConfig({ ...base, OIDC_GROUPS_CLAIM: 'realm_access.groups' }).OIDC_GROUPS_CLAIM).toBe('realm_access.groups');
+  });
 });

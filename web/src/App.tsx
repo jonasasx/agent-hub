@@ -29,6 +29,7 @@ import { openMcpPanel, reloadMcp } from './features/mcp/actions';
 import { LimitCard } from './features/limits/LimitCard';
 import { SwitchConfirm } from './features/subscriptions/SwitchConfirm';
 import { RestartConfirm } from './features/chat/RestartConfirm';
+import { MachineSleepDialog } from './features/managed/SleepDialog';
 import { HiddenProjects } from './features/projects/HiddenProjects';
 import { closeHiddenProjects, loadHiddenGroups } from './features/projects/hiddenGroups';
 import { trackCtrlKey } from './features/ui/a11y';
@@ -368,6 +369,7 @@ export function App() {
           {hiddenProjectsOpen && <HiddenProjects onClose={closeHiddenProjects} />}
           <SwitchConfirm />
           <RestartConfirm />
+          <MachineSleepDialog />
           <UtilityChoiceHost />
           <LimitCard />
           <Lightbox />

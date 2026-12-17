@@ -58,7 +58,6 @@ export default {
   'workspace.panes.subagentTitle': 'Subagente · {title}',
   'workspace.panes.subagentLoading': 'Subagente…',
   'workspace.panes.loading': 'Cargando…',
-  'workspace.panes.previewHint': 'vista previa; haz doble clic para conservarla',
   'workspace.panes.subagentOf': 'subagente de la sesión “{title}”',
   'workspace.panes.removeTab': 'Quitar de las pestañas: {title}',
   'workspace.panes.tabList': 'Pestañas del panel',

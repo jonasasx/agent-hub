@@ -268,6 +268,8 @@ export class MockHub {
   sockets: WebSocketRoute[] = [];
   received: Json[] = [];
   requests: { method: string; path: string; body: unknown }[] = [];
+  /** The answer of the agent to a message; undefined — «Принято: «…». Готово.» (ManagedMock gives realistic ones). */
+  answerFor?: (s: MockSession, text: string) => string | undefined;
   private seq = 0;
   /** Objects of `blobs/<sha256>` (D19): images from replicas, uploads and shown local files. */
   blobs = new Map<string, { bytes: Buffer; mime: string }>();
@@ -779,7 +781,7 @@ export class MockHub {
     ev.push(u);
     this.upsert({ ...s, status: 'working', processAlive: true, lastInputAt: new Date().toISOString(), lastEventAt: new Date().toISOString() });
     this.push({ type: 'session.events', sessionId: s.id, events: [u] });
-    const answer = `Принято: «${text}». Готово.`;
+    const answer = this.answerFor?.(s, text) ?? `Принято: «${text}». Готово.`;
     setTimeout(() => this.push({ type: 'session.partial', sessionId: s.id, messageId: msgId, blockIndex: 0, textDelta: answer.slice(0, 10) }), 150);
     setTimeout(() => {
       const a = assistantLine(`a${this.seq}`, msgId, answer);
@@ -1025,7 +1027,8 @@ export class MockHub {
         title: String(body.prompt).slice(0, 40),
         provider: String(body.provider ?? 'claude'),
         runnerId: String(body.runnerId),
-        cwd: String(body.cwd),
+        // a draft without a folder (a managed machine): the session has none until the agent reports it
+        cwd: body.cwd ? String(body.cwd) : null,
         status: 'working',
         processAlive: true,
         permissionMode: String(body.permissionMode),

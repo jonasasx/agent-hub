@@ -44,6 +44,11 @@ export class HubClient extends EventEmitter<HubClientEvents> {
     return this._state;
   }
 
+  /** Data queued on the socket and not yet sent (bytes): a terminal's output waits while it is large (compute-providers D7). */
+  get bufferedAmount(): number {
+    return this.ws?.bufferedAmount ?? 0;
+  }
+
   start(): void {
     if (this._state !== 'idle') return;
     this.connect();

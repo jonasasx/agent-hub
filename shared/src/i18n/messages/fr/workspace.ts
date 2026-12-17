@@ -58,7 +58,6 @@ export default {
   'workspace.panes.subagentTitle': 'Sous-agent · {title}',
   'workspace.panes.subagentLoading': 'Sous-agent…',
   'workspace.panes.loading': 'Chargement…',
-  'workspace.panes.previewHint': 'aperçu, double-cliquez pour le conserver',
   'workspace.panes.subagentOf': 'sous-agent de la session « {title} »',
   'workspace.panes.removeTab': 'Retirer des onglets : {title}',
   'workspace.panes.tabList': 'Onglets du volet',

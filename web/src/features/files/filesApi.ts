@@ -1,7 +1,8 @@
 /**
  * Client of the file routes of the hub (change tool-windows-file-explorer, design D3).
  * Requirements (file-explorer): Ленивое дерево; Просмотрщик; Машина не в сети и ошибки; Совместимость со старым агентом.
- * Routes: GET /api/runners/:runnerId/fs/list, …/fs/file and …/fs/download (change file-download). The browser never sends a root:
+ * Routes: GET /api/runners/:runnerId/fs/list, …/fs/file and …/fs/download (change file-download), PUT …/fs/file (change file-editing).
+ * The browser never sends a root:
  * the hub takes the cwd of `sessionId` or the home folder of the machine.
  */
 import {
@@ -14,6 +15,8 @@ import {
   type FsFileKind,
   type FsListResponse,
   type FsStatResponse,
+  type FsWriteBody,
+  type FsWriteResponse,
   type MessageKey,
 } from '@agent-hub/shared';
 import { t } from '../../i18n';
@@ -42,6 +45,7 @@ export const FS_MESSAGES = {
   agent_timeout: 'files.error.agent_timeout',
   permission_denied: 'files.error.permission_denied',
   unsupported: 'files.error.unsupported',
+  conflict: 'files.error.conflict',
   network: 'files.error.network',
   bad_response: 'files.error.bad_response',
   aborted: 'files.error.aborted',
@@ -69,6 +73,10 @@ const KNOWN_CODES = new Set<string>(Object.keys(FS_ERROR_STATUS));
 /** Time budget of the client, a little above the hub's 8 s / 30 s: the hub's 504 comes first, this is a backstop. */
 export const LIST_TIMEOUT_MS = 10_000;
 export const READ_TIMEOUT_MS = 35_000;
+/** A write waits for the agent like a read (the hub gives it 30 s). */
+export const WRITE_TIMEOUT_MS = 35_000;
+/** Largest body a browser sends with `keepalive` (a save while the page goes away). */
+export const KEEPALIVE_MAX_BYTES = 64 * 1024;
 
 const enc = encodeURIComponent;
 
@@ -250,6 +258,46 @@ export async function fsStat(runnerId: string, path: string, sessionId?: string,
   let raw: Partial<FsStatResponse> | null;
   try {
     raw = (await res.json()) as Partial<FsStatResponse> | null;
+  } catch {
+    throw new FsError('bad_response');
+  }
+  if (!raw || typeof raw.size !== 'number' || typeof raw.mtimeMs !== 'number') throw new FsError('bad_response');
+  return { size: raw.size, mtimeMs: raw.mtimeMs };
+}
+
+/**
+ * Writes the text of a file (change file-editing, D4): `baseMtimeMs` — the modification time the editor started from, the hub
+ * answers 409 `conflict` when the file changed since; without it the file is overwritten. `keepalive` lets a save outlive the
+ * page (the browser takes up to 64 KiB of body that way, a larger one goes as an ordinary request).
+ */
+export async function fsWriteFile(runnerId: string, path: string, sessionId: string | undefined, body: FsWriteBody, opts: { keepalive?: boolean } = {}): Promise<FsWriteResponse> {
+  const json = JSON.stringify(body);
+  const keepalive = opts.keepalive === true && new TextEncoder().encode(json).length <= KEEPALIVE_MAX_BYTES;
+  const ctl = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ctl.abort();
+  }, WRITE_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetch(fsFileUrl(runnerId, path, sessionId), {
+      method: 'PUT',
+      credentials: 'same-origin',
+      signal: ctl.signal,
+      keepalive,
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: json,
+    });
+  } catch {
+    throw new FsError(timedOut ? 'agent_timeout' : 'network');
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!res.ok) throw await failure(res);
+  let raw: Partial<FsWriteResponse> | null;
+  try {
+    raw = (await res.json()) as Partial<FsWriteResponse> | null;
   } catch {
     throw new FsError('bad_response');
   }

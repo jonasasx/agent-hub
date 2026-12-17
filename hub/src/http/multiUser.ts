@@ -24,8 +24,10 @@ import type { HubBus } from '../bus.js';
 import type { AgentGateway } from '../runners/agentGateway.js';
 import type { UiGateway } from '../ui/uiGateway.js';
 import type { HubLimits } from './limits.js';
+import type { ManagedService } from '../managed/service.js';
 import { agentWsUrl, type AgentBuild } from '../runners/agentBuild.js';
 import { HttpError } from '../sessions/service.js';
+import { managedError } from '../managed/messages.js';
 import { CommandError } from '../runners/agentGateway.js';
 import { tr } from '../i18n.js';
 import { SESSION_COOKIE, deleteUserSessions, findSession } from '../auth/sessions.js';
@@ -67,21 +69,34 @@ export function uninstallCommands(publicUrl: string): { unix: string; windows: s
   return { unix: '~/.agent-hub/uninstall.sh', windows: `irm ${publicUrl}/install.ps1 | iex; Uninstall-AgentHub` };
 }
 
-export function registerMultiUser(app: FastifyInstance, deps: { config: Config; db: Db; bus: HubBus; agents: AgentGateway; ui: UiGateway; limits: HubLimits; build: AgentBuild }): void {
+export function registerMultiUser(
+  app: FastifyInstance,
+  deps: { config: Config; db: Db; bus: HubBus; agents: AgentGateway; ui: UiGateway; limits: HubLimits; build: AgentBuild; managed?: ManagedService | null },
+): void {
   const { config, db, bus, agents, ui, limits, build } = deps;
+  const managed = deps.managed ?? null;
   const latest = () => build.latest?.version ?? null;
   const view = (r: RunnerRow) => toRunnerView(r, latest());
+  /** compute-providers D3: a managed machine shows the name of its pool, its phase and the default folder the hub computes. */
+  const viewOf = async (r: RunnerRow) => (r.kind === 'managed' && managed ? managed.viewOf(r) : view(r));
+  /** compute-providers D13: what the hub does for a managed machine is not done by hand (409 `managed_machine`). */
+  const notManaged = (r: RunnerRow) => {
+    if (r.kind === 'managed') throw managedError(409, 'managed_machine');
+  };
   const security = (req: FastifyRequest, e: Parameters<typeof logSecurity>[1]) =>
     logSecurity(db, { ip: req.ip, userAgent: req.headers['user-agent'] ?? null, ...e }).catch((err: unknown) => req.log.warn({ err }, 'security log write failed'));
   const idParam = (req: FastifyRequest) => (req.params as { id: string }).id;
   /** Requirement: Разделение пространств — another user's runner answers like a missing one. */
   const owned = async (req: FastifyRequest): Promise<RunnerRow> => {
     const r = await getOwnedRunner(db, req.user!.id, idParam(req));
-    if (!r) throw new HttpError(404, 'not_found', { key: 'hub.sessions.runnerNotFound' });
+    // a managed machine on a pool that no longer admits the user is not his to see (managed-machines «Допуск к площадке»)
+    if (!r || (r.kind === 'managed' && r.state !== 'disabled' && managed && !(await managed.visible(req.user!.id, r.id)))) {
+      throw new HttpError(404, 'not_found', { key: 'hub.sessions.runnerNotFound' });
+    }
     return r;
   };
   const detail = async (r: RunnerRow): Promise<RunnerDetail> => ({
-    ...view(r),
+    ...(await viewOf(r)),
     hostname: r.hostname,
     createdAt: r.created_at.toISOString(),
     enroll: await latestEnroll(db, r.id),
@@ -174,7 +189,10 @@ export function registerMultiUser(app: FastifyInstance, deps: { config: Config; 
 
   app.get('/api/runners', async (req): Promise<RunnersResponse> => {
     await build.refresh().catch(() => null);
-    return { runners: await listRunnerViews(db, req.user!.id, { all: true, latestAgent: latest() }), agentVersion: latest() };
+    const own = await listRunnerViews(db, req.user!.id, { all: true, latestAgent: latest() });
+    // compute-providers D3: one row per pool the user may use, created ahead of the first session
+    const pools = managed ? await managed.runnerViews(req.user!.id) : [];
+    return { runners: [...own, ...pools], agentVersion: latest() };
   });
 
   // Requirement: Код подключения.
@@ -195,6 +213,7 @@ export function registerMultiUser(app: FastifyInstance, deps: { config: Config; 
   app.patch('/api/runners/:id', async (req): Promise<RunnerDetail> => {
     const b = parse(patchRunnerRequestSchema, req.body);
     const current = await owned(req);
+    notManaged(current);
     if (b.defaultDir !== undefined) await checkDefaultDir(current, b.defaultDir);
     let r: RunnerRow | undefined;
     try {
@@ -211,13 +230,14 @@ export function registerMultiUser(app: FastifyInstance, deps: { config: Config; 
   // «Новый код» and «Переподключить»: the current token keeps working until the agent connects with the new one.
   app.post('/api/runners/:id/enroll-code', async (req): Promise<EnrollCodeResponse> => {
     const r = await owned(req);
+    notManaged(r);
     if (r.state === 'disabled') throw new HttpError(409, 'runner_disabled', { key: 'hub.users.machineDisabled' });
     return codeResponse(req, r);
   });
 
   // Requirement: Экран «Машины» — «Отключить».
   app.post('/api/runners/:id/disable', async (req): Promise<RunnerDetail> => {
-    await owned(req);
+    notManaged(await owned(req));
     const r = await disableRunner(db, req.user!.id, idParam(req));
     if (!r) throw new HttpError(404, 'not_found', { key: 'hub.sessions.runnerNotFound' });
     agents.revoke(r.id);

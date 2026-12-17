@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RunnerView } from '../../api/types';
-import { agentMark, formatLastSeen, runnerStatusText, runnerTooltip } from './runnerInfo';
+import { fmt } from '../../i18n';
+import { agentMark, runnerStatusText, runnerTooltip } from './runnerInfo';
 
 const NOW = new Date(2026, 9, 25, 12, 0);
 const today641 = new Date(2026, 9, 25, 6, 41).toISOString();
@@ -21,11 +22,11 @@ const base: RunnerView = {
   homeDir: null,
 };
 
-describe('formatLastSeen', () => {
-  it('shows time for today and date + time for earlier days', () => {
-    expect(formatLastSeen(today641, NOW)).toBe('06:41');
-    expect(formatLastSeen(yesterday, NOW)).toBe('24.10 23:05');
-    expect(formatLastSeen(null, NOW)).toBeNull();
+describe('the last-seen time through the shared format (fmt.when)', () => {
+  it('time for today, day, month and time this year, the year otherwise', () => {
+    expect(fmt.when(today641, NOW)).toBe('06:41');
+    expect(fmt.when(yesterday, NOW)).toBe('24 окт, 23:05');
+    expect(fmt.when(new Date(2025, 0, 10, 9, 0).toISOString(), NOW)).toBe('10 янв 2025');
   });
 });
 
@@ -38,7 +39,7 @@ describe('runnerTooltip and runnerStatusText', () => {
   it('offline machine: the last connection time', () => {
     const hp = { ...base, online: false };
     expect(runnerTooltip(hp, NOW)).toBe('Windows 11 Pro · агент 0.1.0 · не в сети с 06:41');
-    expect(runnerTooltip({ ...hp, os: 'Ubuntu 24.04.1 LTS', lastSeenAt: yesterday }, NOW)).toBe('Ubuntu 24.04.1 LTS · агент 0.1.0 · не в сети с 24.10 23:05');
+    expect(runnerTooltip({ ...hp, os: 'Ubuntu 24.04.1 LTS', lastSeenAt: yesterday }, NOW)).toBe('Ubuntu 24.04.1 LTS · агент 0.1.0 · не в сети с 24 окт, 23:05');
     expect(runnerStatusText(hp)).toBe('не в сети');
   });
 

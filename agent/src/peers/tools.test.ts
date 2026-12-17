@@ -67,7 +67,12 @@ describe('agent-hub tools', () => {
   it('three tools; the read-only ones are exactly those allowed without a request', () => {
     const { tools } = setup();
     expect(Object.keys(tools).sort()).toEqual(['session_get', 'session_send', 'sessions_list']);
-    expect(PEERS_READ_TOOL_NAMES).toEqual([`mcp__${PEERS_SERVER_NAME}__sessions_list`, `mcp__${PEERS_SERVER_NAME}__session_get`, `mcp__${PEERS_SERVER_NAME}__projects_list`]);
+    expect(PEERS_READ_TOOL_NAMES).toEqual([
+      `mcp__${PEERS_SERVER_NAME}__sessions_list`,
+      `mcp__${PEERS_SERVER_NAME}__session_get`,
+      `mcp__${PEERS_SERVER_NAME}__projects_list`,
+      `mcp__${PEERS_SERVER_NAME}__home_repo_get`,
+    ]);
   });
 
   it('the caller is always the closure session, whatever the model passes', async () => {

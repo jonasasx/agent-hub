@@ -49,9 +49,7 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 
-/** «27.10.2026 06:41» in the browser time zone. */
+/** A date for a person through the shared format (`fmt.when`: «06:41», «27 окт, 06:41», «27 окт 2025»); null — «—». */
 export function dateTime(iso: string | null | undefined): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  return `${fmt.date(d, { day: '2-digit', month: '2-digit', year: 'numeric' })} ${fmt.time(d)}`;
+  return iso ? fmt.when(iso) : '—';
 }

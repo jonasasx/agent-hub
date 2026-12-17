@@ -9,6 +9,7 @@ import { initLocale } from './i18n';
 import './styles/tokens.css';
 import './styles/app.css';
 import './styles/files.css';
+import './styles/managed.css';
 
 applyStoredWidths();
 // the explorer shows its window through the dock: a hidden one comes back, an inactive slot tab is activated, the phone opens it over the home screen

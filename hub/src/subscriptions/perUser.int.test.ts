@@ -62,7 +62,7 @@ describe('subscriptions per user (integration, multi-user 3.5)', () => {
     bob = await t.login({ email: 'bob@example.com' }, { invite: (inv.json().url as string).split('/invite/')[1]! });
     bobId = (await api(bob, 'GET', '/api/me')).json().user.id as string;
     await t.tdb.pool.query(`INSERT INTO runners (id, user_id, name, hostname) VALUES ('r-bobhp01', $1, 'Ноутбук Кати', 'k-host')`, [bobId]);
-    const kMachine = machine('r-bobhp01', await issueRunnerToken(t.tdb.db, 'r-bobhp01'));
+    const kMachine = machine('r-bobhp01', await issueRunnerToken(t.tdb.db, 'r-bobhp01', { notify: false }));
     await kMachine.next('welcome');
   }, 120_000);
   afterAll(async () => {

@@ -1,6 +1,7 @@
 // Read-only file explorer for the browser: GET /api/runners/:runnerId/fs/list and /fs/file (change `tool-windows-file-explorer`, design D2-D3),
-// /fs/download (change `file-download`, design D1-D6).
-// Requirement: Безопасный доступ к файлам машины; Машина не в сети и ошибки; Ленивое дерево; Просмотрщик файлов; Скачивание файла.
+// /fs/download (change `file-download`, design D1-D6), PUT /fs/file — the new text of a file (change `file-editing`, design D4).
+// Requirement: Безопасный доступ к файлам машины; Машина не в сети и ошибки; Ленивое дерево; Просмотрщик файлов; Скачивание файла;
+// Команда fs.write хаб↔агент.
 // The root is set here (session cwd or the machine's home), never taken from the browser. The agent checks the path against it.
 // Neither paths nor contents go to the log: only the runner, the class, the size and the error code.
 import { Readable } from 'node:stream';
@@ -11,12 +12,15 @@ import {
   FS_ERROR_CODES,
   FS_ERROR_STATUS,
   FS_FILE_HEADERS,
+  FS_TEXT_MAX,
   fsDownloadQuerySchema,
   fsFileQuerySchema,
   fsListQuerySchema,
   fsListResultSchema,
   fsReadChunkResultSchema,
   fsReadResultSchema,
+  fsWriteBodySchema,
+  fsWriteResultSchema,
   pathFitsPlatform,
   platformOfHome,
   type FsDownloadProbe,
@@ -26,6 +30,7 @@ import {
   type FsStatResponse,
   type FsReadChunkResult,
   type FsUnsupportedResponse,
+  type FsWriteResponse,
 } from '@agent-hub/shared';
 import type { Db } from '../db/db.js';
 import type { AgentConnection, AgentGateway, CommandError } from '../runners/agentGateway.js';
@@ -42,11 +47,13 @@ export interface FsRouteOptions {
   ratePerMinute: number;
   /** fs/stat requests of one user per minute: the viewers poll it, so it has a budget of its own (change file-live-refresh). */
   statRatePerMinute: number;
+  /** PUT fs/file requests of one user per minute: the editor saves every few seconds, so writes have a budget of their own (file-editing D4). */
+  writeRatePerMinute: number;
   listTimeoutMs: number;
   readTimeoutMs: number;
 }
 
-export const FS_ROUTE_DEFAULTS: FsRouteOptions = { concurrency: 4, queue: 10, ratePerMinute: 60, statRatePerMinute: 300, listTimeoutMs: 8000, readTimeoutMs: 30_000 };
+export const FS_ROUTE_DEFAULTS: FsRouteOptions = { concurrency: 4, queue: 10, ratePerMinute: 60, statRatePerMinute: 300, writeRatePerMinute: 120, listTimeoutMs: 8000, readTimeoutMs: 30_000 };
 
 /** At most `limit` holders per key; the next `queue` wait, the rest are refused. */
 export class KeyedGate {
@@ -102,7 +109,11 @@ const MESSAGES: Record<FsErrorCode, I18nText> = {
   agent_timeout: { key: 'hub.files.agentTimeout' },
   permission_denied: { key: 'hub.files.permissionDenied' },
   unsupported: { key: 'hub.files.unsupported' },
+  conflict: { key: 'hub.files.conflict' },
 };
+
+/** Body of PUT fs/file: 2 MiB of text and room for the JSON escapes of any character (file-editing D4); the bytes are checked after. */
+export const FS_WRITE_BODY_LIMIT = 8 * 1024 * 1024;
 
 function fail(code: FsErrorCode): HttpError {
   return new HttpError(FS_ERROR_STATUS[code], code, MESSAGES[code]);
@@ -180,15 +191,26 @@ async function rootOf(db: Db, userId: string, runner: { id: string; home_dir: st
   return session.cwd;
 }
 
-export function registerFileRoutes(app: FastifyInstance, deps: { db: Db; agents: AgentGateway; options?: Partial<FsRouteOptions> }): void {
+export function registerFileRoutes(
+  app: FastifyInstance,
+  deps: {
+    db: Db;
+    agents: AgentGateway;
+    options?: Partial<FsRouteOptions>;
+    /** compute-providers, A10 of the review: the access of a managed machine (its pool still admits the user) is checked on each request. */
+    runnerAllowed?: (userId: string, runnerId: string) => Promise<boolean>;
+  },
+): void {
   const { db, agents } = deps;
   const o: FsRouteOptions = { ...FS_ROUTE_DEFAULTS, ...deps.options };
   const gate = new KeyedGate(o.concurrency, o.queue);
   const rate = new RateLimiter(o.ratePerMinute);
   const statRate = new RateLimiter(o.statRatePerMinute);
+  const writeRate = new RateLimiter(o.writeRatePerMinute);
   app.addHook('onClose', async () => {
     rate.stop();
     statRate.stop();
+    writeRate.stop();
   });
 
   /** Ownership, root, path syntax, rate limit, machine state: everything before the agent hears about the request. */
@@ -197,6 +219,8 @@ export function registerFileRoutes(app: FastifyInstance, deps: { db: Db; agents:
     const userId = req.user!.id;
     const runner = await getOwnedRunner(db, userId, runnerId);
     if (!runner) throw fail('runner_not_found');
+    // a managed machine of a pool that no longer admits the user is not his to read (as a missing one)
+    if (deps.runnerAllowed && !(await deps.runnerAllowed(userId, runnerId))) throw fail('runner_not_found');
     const root = await rootOf(db, userId, runner, sessionId, agents.get(runnerId) !== undefined);
     const target = path ?? root;
     if (!pathFitsPlatform(target, platformOfHome(runner.home_dir)) || target.split(/[\\/]+/).includes('..')) throw fail('invalid_path');
@@ -278,6 +302,26 @@ export function registerFileRoutes(app: FastifyInstance, deps: { db: Db; agents:
     reply.header(FS_FILE_HEADERS.size, String(body.length));
     reply.header(FS_FILE_HEADERS.mtime, String(r.mtimeMs));
     return reply.type(type).send(body);
+  });
+
+  // Requirement (file-editing): Команда fs.write хаб↔агент — the new text of an existing text file of the root. `conflict` (409)
+  // when the file changed since `baseMtimeMs`; the Origin of this mutating request is checked by the guard of auth.ts.
+  app.put('/api/runners/:runnerId/fs/file', { bodyLimit: FS_WRITE_BODY_LIMIT }, async (req, reply: FastifyReply): Promise<FsWriteResponse> => {
+    const q = parse(fsFileQuerySchema, req.query);
+    const body = parse(fsWriteBodySchema, req.body);
+    // the size in bytes, before the agent hears about it: a refused text costs neither a slot of the machine nor a write
+    if (Buffer.byteLength(body.text, 'utf8') > FS_TEXT_MAX) throw fail('too_large');
+    const { runnerId, root, target, connection } = await prepare(req, req.params, q.sessionId, q.path, 'fs.write', writeRate);
+    const payload = { path: target, root, text: body.text, ...(body.baseMtimeMs === undefined ? {} : { baseMtimeMs: body.baseMtimeMs }) };
+    const raw = await run(req, connection, runnerId, () => connection.request('fs.write', payload, o.readTimeoutMs));
+    const parsed = fsWriteResultSchema.safeParse(raw);
+    if (!parsed.success) {
+      req.log.warn({ runnerId }, 'fs.write: malformed agent answer');
+      throw fail('io_error');
+    }
+    req.log.info({ runnerId, size: parsed.data.size, overwrite: body.baseMtimeMs === undefined }, 'fs file written');
+    reply.header('Cache-Control', 'private, no-store');
+    return { size: parsed.data.size, mtimeMs: parsed.data.mtimeMs };
   });
 
   // Requirement: Просмотрщик — an HTML file as a page for the viewer frame (change `file-viewer-html`, D2).

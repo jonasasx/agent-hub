@@ -171,7 +171,7 @@ describe('multi-user shell', () => {
     expect(window.location.pathname).toBe('/settings/subscriptions');
     expect(await screen.findByRole('heading', { level: 2, name: 'Подписки' })).toBeInTheDocument();
     const nav = screen.getByRole('navigation', { name: 'Разделы настроек' });
-    expect([...nav.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Машины', 'MCP', 'Подписки', 'Расход', 'Сессии', 'Уведомления', 'Язык', 'Безопасность']);
+    expect([...nav.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Машины', 'MCP', 'Git', 'Подписки', 'Расход', 'Сессии', 'Уведомления', 'Язык', 'Безопасность']);
     await user.click(screen.getByRole('button', { name: 'Расход' }));
     expect(window.location.pathname).toBe('/settings/usage');
     expect(await screen.findByRole('heading', { level: 2, name: 'Расход' })).toBeInTheDocument();

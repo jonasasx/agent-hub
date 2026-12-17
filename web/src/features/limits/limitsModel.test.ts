@@ -4,7 +4,7 @@ import { clock } from '../subscriptions/model';
 import { subView } from '../subscriptions/fixtures';
 import { runner } from '../../test/factories';
 import { NOW, isoAt, limView, win } from './fixtures';
-import { beforeQuiet, effectivePct, heldOverQuiet, noFiveHour, outdatedMachines, refreshLeft, relIn, rowModel, topWindow, windowLevel } from './limitsModel';
+import { beforeQuiet, effectivePct, heldOverQuiet, noFiveHour, orderedWindows, outdatedMachines, refreshLeft, relIn, rowModel, topWindow, windowLevel } from './limitsModel';
 import { reasonText, windowText } from './limitTexts';
 
 const hm = (iso: string) => clock(iso, new Date(NOW));
@@ -162,5 +162,21 @@ describe('summary, time, refresh', () => {
     expect(refreshLeft(limView({ refreshableAt: new Date(NOW + 29_200).toISOString() }), NOW)).toBe(30);
     expect(refreshLeft(limView({ refreshableAt: isoAt(-1) }), NOW)).toBe(0);
     expect(refreshLeft(undefined, NOW)).toBe(0);
+  });
+});
+
+describe('window order (Requirement: Постоянный порядок окон лимитов)', () => {
+  const types = (ws: { type: string }[]) => ws.map(w => w.type);
+
+  it('known types go in the fixed order whatever the stored order', () => {
+    const stored = [win({ type: 'seven_day_opus' }), win({ type: 'seven_day' }), win({ type: 'five_hour' })];
+    expect(types(orderedWindows(stored))).toEqual(['five_hour', 'seven_day', 'seven_day_opus']);
+    expect(types(orderedWindows([win({ type: 'seven_day' }), win({ type: 'five_hour' })]))).toEqual(['five_hour', 'seven_day']);
+  });
+
+  it('unknown types go after the known ones in the stored order; the input is not changed', () => {
+    const stored = [win({ type: 'seven_day_future' }), win({ type: 'seven_day' }), win({ type: 'x_window' }), win({ type: 'five_hour' })];
+    expect(types(orderedWindows(stored))).toEqual(['five_hour', 'seven_day', 'seven_day_future', 'x_window']);
+    expect(types(stored)).toEqual(['seven_day_future', 'seven_day', 'x_window', 'five_hour']);
   });
 });

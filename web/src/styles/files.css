@@ -112,7 +112,6 @@
 .tab.file .fx-ic.k-html { color: var(--warn); }
 .tab.file .fx-ic.k-img { color: var(--ok); }
 .tab.file .fx-ic.k-pdf { color: var(--bad); }
-.tab.preview .t-title { font-style: italic; }
 .fx-tab-hint { color: var(--faint); font-size: 11px; font-style: normal; }
 
 /* the viewer */
@@ -229,6 +228,5 @@
 .fx-ph-open { border: 0; background: transparent; color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
 .fx-ph-open .tx { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
 .fx-ph-open .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
-.fx-ph-open.preview .nm { font-style: italic; }
 .fx-ph-open small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--faint); font-family: var(--f-mono); }
 .fx-ph-x { width: 44px; min-height: 44px; border: 0; background: transparent; color: var(--muted); font-size: 18px; cursor: pointer; }

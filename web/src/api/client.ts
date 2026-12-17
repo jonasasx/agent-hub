@@ -137,7 +137,8 @@ export function onUnauthorized(handler: (() => void) | null): void {
   unauthorizedHandler = handler;
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+/** A request to the hub API: JSON answer, `ApiError` with the code and the body of the hub otherwise; 401 calls the sign-out handler. */
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   // change i18n D5: the hub answers human-readable texts in the interface language
   const headers = { Accept: 'application/json', 'X-Agent-Hub-Locale': currentLocale(), ...init.headers };
   const res = await fetch(path, { credentials: 'same-origin', ...init, headers });
@@ -157,7 +158,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (res.status === 204 ? undefined : await res.json()) as T;
 }
 
-const json = (method: string, body?: unknown): RequestInit => ({
+export const json = (method: string, body?: unknown): RequestInit => ({
   method,
   headers: { 'Content-Type': 'application/json' },
   body: body === undefined ? undefined : JSON.stringify(body),

@@ -43,8 +43,8 @@ const oldHello = helloPayload.omit({ providerRegistry: true });
 const oldStatus = agentStatusPayload.omit({ providerRegistry: true });
 
 describe('hello and agent.status compatibility, 1.22 and 1.23', () => {
-  it('is 1.25 (the provider registry stays from 1.23)', () => {
-    expect(PROTOCOL_VERSION).toBe('1.25');
+  it('is 1.27 (the provider registry stays from 1.23)', () => {
+    expect(PROTOCOL_VERSION).toBe('1.27');
     expect(PROVIDER_REGISTRY_PROTOCOL).toBe('1.23');
   });
 

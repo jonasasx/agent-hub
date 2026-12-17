@@ -56,7 +56,10 @@ export type Modal = null | { type: 'search' } | { type: 'fork'; sessionId: strin
  * «Настройки» (change `multi-user`): `/settings/<tab>`; «Пользователи» — only for role admin. claude-subscriptions P12:
  * «Подписки» and «Расход» for every user, absent when the hub has no subscriptions API.
  */
-export type SettingsTab = 'index' | 'machines' | 'mcp' | 'subscriptions' | 'usage' | 'users' | 'security' | 'notifications' | 'sessions' | 'language' | 'desktop';
+export type SettingsTab = 'index' | 'machines' | 'mcp' | 'git' | 'subscriptions' | 'usage' | 'users' | 'git-hosts' | 'security' | 'notifications' | 'sessions' | 'language' | 'desktop';
+
+/** The kinds of runners of the panel: a connected machine and a managed machine of a pool. */
+const panelKind = (r: RunnerView) => r.kind === 'machine' || r.kind === 'managed';
 
 /** A runner of the user that can run sessions: connected at least once and not disabled. */
 export const usableRunner = (r: RunnerView) => r.state !== 'pending' && r.state !== 'disabled';
@@ -231,18 +234,20 @@ export const useStore = create<State>()((set, get) => ({
   mcpPanel: null,
 
   setAuth: auth => set({ auth }),
-  // a pending machine (no agent yet) is not a machine of the panel: it lives in the enrollment window and «Машины»
-  setRunners: runners => set({ runners: runners.filter(r => r.kind === 'machine' && r.state !== 'pending') }),
+  // a pending machine (no agent yet) is not a machine of the panel: it lives in the enrollment window and «Машины»;
+  // a managed machine (compute-providers D3) is listed from its first read, before it has resources
+  setRunners: runners => set({ runners: runners.filter(r => panelKind(r) && r.state !== 'pending') }),
   upsertRunner: r => {
-    if (r.kind !== 'machine') return;
+    if (!panelKind(r)) return;
     const prev = get().runners.find(x => x.id === r.id);
     if (r.state === 'pending') {
       if (prev) set({ runners: get().runners.filter(x => x.id !== r.id) });
       return;
     }
     set({ runners: prev ? get().runners.map(x => (x.id === r.id ? r : x)) : [...get().runners, r] });
-    // Requirement: Онлайн-статус и переподключение — scenario «Машина возвращается».
-    if (prev && !prev.online && r.online) {
+    // Requirement: Онлайн-статус и переподключение — scenario «Машина возвращается». A managed machine wakes by itself many times a day
+    // (compute-providers D4): its own stages say so, no toast.
+    if (prev && !prev.online && r.online && r.kind === 'machine') {
       get().pushToast({ title: t('workspace.app.runnerBackTitle', { name: r.name }), text: t('workspace.app.runnerBackText', { name: r.name }), color: 'var(--ok)' });
     }
   },

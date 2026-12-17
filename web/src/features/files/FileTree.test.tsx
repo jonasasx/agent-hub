@@ -23,7 +23,7 @@ describe('FileTree', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it('is a tree with levels; folders first; a click expands a folder (lazy) and a click on a file opens a preview tab', async () => {
+  it('is a tree with levels; folders first; a click expands a folder (lazy) and a click on a file opens its tab', async () => {
     stubFs({ list: { '/home/u': dir('/home/u', ['b.md', 'docs', 'a.txt']), '/home/u/docs': dir('/home/u/docs', ['inner.md']) }, files: {} });
     render(<FileTree src={mkSrc()} />);
     const tree = await screen.findByRole('tree', { name: 'Файлы' });
@@ -37,7 +37,6 @@ describe('FileTree', () => {
     expect(inner).toHaveAttribute('aria-level', '2');
     await userEvent.click(inner);
     expect(allTabs(useStore.getState().ws)).toContain('file:vm:/home/u/docs/inner.md');
-    expect(useFiles.getState().pinned).toEqual([]);
   });
 
   it('«Скачать» in a file row downloads without opening a tab; a folder has none; an old agent dims it', async () => {
@@ -63,11 +62,12 @@ describe('FileTree', () => {
     expect(old.querySelector('[data-testid="file-download"]')).toBeDisabled();
   });
 
-  it('a double click pins the tab', async () => {
-    stubFs({ list: { '/home/u': dir('/home/u', ['a.txt']) }, files: {} });
+  it('a click on another file opens a second tab, the first stays; a double click does not duplicate (change file-tabs-no-preview)', async () => {
+    stubFs({ list: { '/home/u': dir('/home/u', ['a.txt', 'b.txt']) }, files: {} });
     render(<FileTree src={mkSrc()} />);
-    await userEvent.dblClick(await screen.findByRole('treeitem', { name: /a\.txt/ }));
-    expect(useFiles.getState().pinned).toContain('file:vm:/home/u/a.txt');
+    await userEvent.click(await screen.findByRole('treeitem', { name: /a\.txt/ }));
+    await userEvent.dblClick(screen.getByRole('treeitem', { name: /b\.txt/ }));
+    expect(allTabs(useStore.getState().ws).filter(t => t.startsWith('file:'))).toEqual(['file:vm:/home/u/a.txt', 'file:vm:/home/u/b.txt']);
   });
 
   it('keyboard: arrows move, right expands, left collapses, Enter opens a file', async () => {

@@ -3,7 +3,7 @@
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { forkSession, query, type Options } from '@anthropic-ai/claude-agent-sdk';
-import type { HubMessage } from '@agent-hub/shared';
+import { AGENT_CAPABILITIES, type HubMessage } from '@agent-hub/shared';
 import type { BackoffOptions } from './backoff.js';
 import { HubClient } from './hubClient.js';
 import type { Logger } from './log.js';
@@ -17,7 +17,7 @@ import { PeersClient } from './peers/client.js';
 import { Replicator } from './transcripts/replicator.js';
 import { httpBase, restoreFile } from './transcripts/restore.js';
 import { readImageFile } from './sessions/images.js';
-import { FsError, listFolder, readFileChunk, readFileForView } from './fs/browse.js';
+import { FsError, listFolder, readFileChunk, readFileForView, writeTextFile } from './fs/browse.js';
 import { ClaudeProvider } from './providers/claude.js';
 import { ClaudeModels } from './sessions/claudeModels.js';
 import { ProviderRouter } from './providers/router.js';
@@ -37,6 +37,11 @@ import { McpImportPreviewer } from './mcp/importPreview.js';
 import { McpOAuthManager } from './mcp/oauth.js';
 import { McpRegistryQueue } from './mcp/registryQueue.js';
 import { RegistryCacheWriter } from './mcp/registryCacheWriter.js';
+import { managedCapabilities, prepareRunDir, type ManagedConfig } from './managed/mode.js';
+import { SleepGuard } from './managed/sleep.js';
+import { GitCredentialServer, applyGitIdentity, type GitRunner } from './git/credentials.js';
+import { cloneWorkspace } from './workspace/clone.js';
+import { TerminalManager, type PtyModule } from './terminal/pty.js';
 
 const MAX_MESSAGES_BEFORE_WELCOME = 256;
 
@@ -90,6 +95,16 @@ export interface AgentOptions {
    * through AGENT_CLAUDE_MODELS=off (agent/vitest.config.ts): their fake or real SDK would otherwise get one more process.
    */
   claudeModelsProbe?: boolean;
+  /**
+   * compute-providers D12: the agent of a managed machine (AGENT_HUB_MANAGED=1): hello.managed, the managed capabilities, the git credential
+   * socket, clones, the terminal and the sleep check; no self-update. null/undefined — an ordinary machine.
+   */
+  managed?: ManagedConfig | null;
+  /** Tests: `node-pty` or a fake of it (null — none); the environment of git for clones; the runner of `git config`; the shell of the terminal. */
+  ptyLoad?: () => Promise<PtyModule | null>;
+  cloneEnv?: NodeJS.ProcessEnv;
+  gitConfig?: GitRunner;
+  terminalShell?: string;
 }
 
 export interface Agent {
@@ -102,7 +117,11 @@ export interface Agent {
   replicator: Replicator;
   turns: TurnTracker;
   updater: Updater;
-  start(): void;
+  /** compute-providers: the managed parts; null on an ordinary machine. */
+  sleep: SleepGuard | null;
+  terminals: TerminalManager | null;
+  gitCredentials: GitCredentialServer | null;
+  start(): Promise<void>;
   /** Stops sessions (aborting those that do not end within graceMs), then the connection. */
   stop(graceMs?: number): Promise<void>;
 }
@@ -284,6 +303,19 @@ export function createAgent(o: AgentOptions): Agent {
   const claudeProvider = new ClaudeProvider(sessions, (o.claudeModelsProbe ?? process.env.AGENT_CLAUDE_MODELS !== 'off') ? claudeModels : undefined);
   // the commands of the machine (fs.stat, attachments, handoff, MCP probe) stay with the session manager, as before
   const providers = new ProviderRouter([claudeProvider, ...(codex ? [codex] : []), ...(qwen ? [qwen] : [])], sessions);
+  // compute-providers D7, D8, D5: the parts of a managed machine
+  const managed = o.managed ?? null;
+  const gitCredentials = managed ? new GitCredentialServer({ runDir: managed.runDir, send: (type, payload, extra) => client.send(type, payload, extra), log }) : null;
+  const terminals = managed
+    ? new TerminalManager({
+        send: (type, payload) => client.send(type, payload),
+        log,
+        backlog: () => client.bufferedAmount,
+        ...(o.ptyLoad ? { load: o.ptyLoad } : {}),
+        ...(o.terminalShell ? { shell: o.terminalShell } : {}),
+      })
+    : null;
+  const sleep = managed ? new SleepGuard({ sources: [() => turns.wakeReasons(), () => terminals?.wakeReasons() ?? []], log }) : null;
   const client: HubClient = new HubClient({
     url: o.hubUrl,
     token: o.token,
@@ -296,6 +328,7 @@ export function createAgent(o: AgentOptions): Agent {
       const rows = gatewayRows.list();
       return {
         ...hello,
+        ...(managed ? { capabilities: [...AGENT_CAPABILITIES, ...managedCapabilities(managed, terminals?.available === true)], managed: { machineId: managed.machineId } } : {}),
         liveSessions: providers.liveSessions(),
         files: [],
         ...(rows ? { gatewayRows: rows } : {}),
@@ -366,7 +399,37 @@ export function createAgent(o: AgentOptions): Agent {
     if (m.type === 'file.restore') {
       return restoreFile(m.payload, { hubUrl: o.hubUrl, token: o.token, projectsDir: o.claudeProjectsDir, projectDirFor: cwd => replicator.projectDirFor(cwd) });
     }
+    if (m.type === 'machine.sleep.check' || m.type === 'machine.sleep.cancel' || m.type === 'workspace.clone' || m.type === 'terminal.open') return handleManaged(m);
+    // compute-providers D5: a machine that agreed to fall asleep starts no session process
+    try {
+      sleep?.assertAwake(m.type);
+    } catch (err) {
+      return Promise.reject(err);
+    }
     return providers.handle(m);
+  };
+
+  /** The commands of a managed machine (D5, D7, D9); an ordinary agent does not offer them, the hub does not send them. */
+  const handleManaged = async (m: HubMessage): Promise<unknown> => {
+    if (!managed) throw new CmdError('not_implemented', `${m.type} is available on a managed machine only`);
+    if (m.type === 'machine.sleep.check') return sleep!.check();
+    if (m.type === 'machine.sleep.cancel') {
+      sleep!.cancel();
+      return {};
+    }
+    if (m.type === 'workspace.clone') {
+      const cmdId = m.id;
+      return cloneWorkspace(m.payload, {
+        log,
+        secrets: () => gitCredentials?.secrets() ?? [],
+        onProgress: text => {
+          if (cmdId) client.send('workspace.clone.progress', { cmdId, text });
+        },
+        ...(o.cloneEnv ? { env: o.cloneEnv } : {}),
+      });
+    }
+    if (m.type === 'terminal.open') return terminals!.open(m.payload);
+    throw new CmdError('not_implemented', `${m.type} is not supported by agent`);
   };
 
   const updater = new Updater({
@@ -388,19 +451,37 @@ export function createAgent(o: AgentOptions): Agent {
     if (m.type === 'side.reject') return replicator.onSideReject(m.payload);
     if (m.type === 'peers.reply') return peers.onReply(m.re, m.payload);
     if (m.type === 'mcp.draft.result') return mcpDraft.onResult(m.payload);
+    if (m.type === 'git.credential.reply') return gitCredentials?.onReply(m.re, m.payload);
+    // compute-providers D7: the keys and the size of a terminal need no answer
+    if (m.type === 'terminal.input') return terminals?.input(m.payload);
+    if (m.type === 'terminal.resize') return terminals?.resize(m.payload);
+    if (m.type === 'terminal.close') return terminals?.close(m.payload.termId);
+    if (m.type === 'agent.update' && managed) {
+      // Requirement «Управляемый режим агента»: the version of a managed machine is the version of its image; the hub recreates the machine
+      log.warn('agent.update ignored: a managed machine does not update itself', { version: m.payload.version });
+      client.send('agent.update.result', { version: m.payload.version, status: 'failed', error: 'managed: the version of a managed machine is the version of its image' });
+      return;
+    }
     if (m.type === 'agent.update') {
       void updater.handle(m.payload).catch((err: unknown) => log.error('agent update crashed', { error: (err as Error).message }));
       return;
     }
     const id = m.id;
-    if (m.type === 'fs.list' || m.type === 'fs.read' || m.type === 'fs.read_chunk') {
-      // Read-only file explorer (tool-windows-file-explorer). A failure carries a protocol code and no path.
+    if (m.type === 'fs.list' || m.type === 'fs.read' || m.type === 'fs.read_chunk' || m.type === 'fs.write') {
+      // File explorer (tool-windows-file-explorer, file-editing). A failure carries a protocol code and no path.
       const failed = (err: unknown): void => {
         const code = err instanceof FsError ? err.code : 'io_error';
         if (id) client.send('cmd.error', { code, message: code }, { re: id });
       };
       if (m.type === 'fs.list') {
         listFolder(m.payload.path, m.payload.root, m.payload.showHidden === true).then(result => {
+          if (id) client.send('cmd.ok', { result }, { re: id });
+        }, failed);
+        return;
+      }
+      if (m.type === 'fs.write') {
+        // the new content of an existing text file (file-editing D1-D2); `conflict` when it changed since baseMtimeMs
+        writeTextFile(m.payload.path, m.payload.root, m.payload.text, m.payload.baseMtimeMs).then(result => {
           if (id) client.send('cmd.ok', { result }, { re: id });
         }, failed);
         return;
@@ -459,6 +540,16 @@ export function createAgent(o: AgentOptions): Agent {
       replicator.onWelcome(w.cursors, w.protocol);
       updater.reportPending();
       providers.onWelcome();
+      // compute-providers D5: the hub decides on sleep again after it reconnects
+      sleep?.cancel();
+      // compute-providers D8: the author of the commits of the machine, unless the user set one on it
+      const identity = managed ? w.managed?.gitIdentity : null;
+      if (identity) {
+        void applyGitIdentity(identity, o.gitConfig).then(
+          keys => (keys.length ? log.info('git author of the machine set', { keys }) : undefined),
+          (err: unknown) => log.warn('git author of the machine not set', { error: (err as Error).message }),
+        );
+      }
       void claudeProvider.refreshModels();
       if (modelsPending) {
         modelsPending = false;
@@ -493,6 +584,9 @@ export function createAgent(o: AgentOptions): Agent {
     if (droppedMessages.length) log.warn('dropping buffered hub messages after disconnect', { count: droppedMessages.length });
     peers.failAll('connection to the hub lost');
     mcpDraft.failAll();
+    gitCredentials?.failAll();
+    // nobody sees a terminal without the hub: its shell ends (D7)
+    terminals?.closeAll();
     replicator.onDisconnected();
   });
   client.on('message', (m: HubMessage) => {
@@ -521,7 +615,16 @@ export function createAgent(o: AgentOptions): Agent {
     replicator,
     turns,
     updater,
+    sleep,
+    terminals,
+    gitCredentials,
     async start() {
+      if (managed) {
+        // D8: the socket of the credential helper lives in the private run folder; D7: the terminal is offered once node-pty loaded
+        prepareRunDir(managed.runDir);
+        await gitCredentials!.start();
+        await terminals!.init();
+      }
       registry = await registryCache.read();
       if (registry) gateway.setRegistry(registry);
       await gateway.start();
@@ -532,6 +635,7 @@ export function createAgent(o: AgentOptions): Agent {
     async stop(graceMs?: number) {
       if (codexTimer) clearInterval(codexTimer);
       if (qwenTimer) clearInterval(qwenTimer);
+      terminals?.closeAll();
       await providers.stopAll(graceMs);
       mcpOAuth.clear();
       await gateway.stop();
@@ -543,6 +647,7 @@ export function createAgent(o: AgentOptions): Agent {
         log.warn('MCP registry cache writes remained pending during shutdown');
       }
       turns.dispose();
+      await gitCredentials?.stop();
       caffeinator.setBusy(false);
     },
   };

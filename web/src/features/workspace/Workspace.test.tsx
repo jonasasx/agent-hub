@@ -268,6 +268,28 @@ describe('Panes', () => {
     expect(isDraftTab(ws.panes[ws.focus]!.active!)).toBe(true);
   });
 
+  it('phone: the bar of a file says «только чтение» only when the file cannot be edited (change file-editing)', () => {
+    const r = RUNNERS[0]!;
+    const bar = (runnerVersion: string, path: string) => {
+      const view = render(<Workspace />);
+      act(() =>
+        useStore.setState({
+          device: 'phone',
+          inChat: true,
+          runners: [{ ...r, protocolVersion: runnerVersion }],
+          ws: emptyWorkspace([`file:${r.id}:${path}`]),
+        }),
+      );
+      const text = document.querySelector('.fx-mt-file small')?.textContent ?? '';
+      view.unmount();
+      return text;
+    };
+    mockFetch({});
+    expect(bar('1.26', '/home/u/a.md')).toBe(r.name);
+    expect(bar('1.25', '/home/u/a.md')).toBe(`${r.name} · только чтение`);
+    expect(bar('1.26', '/home/u/p.png')).toBe(`${r.name} · только чтение`);
+  });
+
   it('phone: one pane without tab strip, «←» returns to the list', async () => {
     const list = [session({ title: 'A' }), session({ title: 'B' })];
     setup(list);

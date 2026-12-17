@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
 import { sql } from 'kysely';
 import {
+  MANAGED_PROTOCOL,
   PEERS_PROTOCOL,
   PROJECT_TOOLS_PROTOCOL,
   createUserProjectSchema,
@@ -42,6 +43,8 @@ import { HttpError, inheritMode, type SessionService } from '../sessions/service
 import { isLiveStatus } from '../sessions/status.js';
 import { createCatalogProject, isNameConflict, linkSessionToProject, updateCatalogProject, type CatalogProjectRow } from '../projects/catalogWrite.js';
 import { countRecent, peerCatalog, recordPeerMessage, type PeerJournalKind, type PeerResult } from './repo.js';
+import { getHomeRepo, setHomeRepo } from '../managed/homeRepo.js';
+import type { ManagedService } from '../managed/service.js';
 
 export interface PeersServiceOptions {
   db: Db;
@@ -50,6 +53,8 @@ export interface PeersServiceOptions {
   sessions: SessionService;
   log: Pick<FastifyBaseLogger, 'info' | 'warn' | 'error'>;
   now?: () => Date;
+  /** compute-providers: the managed machines (spawn by the name of a pool, the home repository tools). */
+  managed?: ManagedService | null;
   /** Per ordered pair (from, to) in `windowMs`. */
   pairLimit?: number;
   /** Per sender, all addressees, in `windowMs`. */
@@ -60,6 +65,8 @@ export interface PeersServiceOptions {
 export const PEER_PAIR_LIMIT = 20;
 export const PEER_SENDER_LIMIT = 60;
 export const PEER_WINDOW_MS = 10 * 60_000;
+/** compute-providers, A4 of the review: a spawn on a managed machine that still starts is retried after this long. */
+export const SPAWN_RETRY_SEC = 30;
 
 /** hub-subagents D5: the end of a report cut to the peer limit; the text when the turn left none. */
 export const REPORT_CUT_NOTE = '\n… (truncated, the full answer is in the session)';
@@ -207,7 +214,28 @@ export class PeersService {
       });
       return run;
     }
+    if ((req.op === 'home_repo_get' || req.op === 'home_repo_set') && !protocolAtLeast(runner.protocol_version, MANAGED_PROTOCOL)) {
+      throw new PeerError('unsupported', 'the machine agent does not support the home repository tools: update the agent');
+    }
+    if (req.op === 'home_repo_get') return this.homeRepo(caller.user_id);
+    if (req.op === 'home_repo_set') {
+      // compute-providers D9: no confirmation of the user (Q29); a running managed machine of the user clones it at once
+      try {
+        const v = await setHomeRepo(this.o.db, this.o.managed ?? null, caller.user_id, req.remote, req.folder);
+        this.o.log.info({ sessionId: caller.id, set: v.remote !== null }, 'home repository set by a session');
+        return v.remote ? v : null;
+      } catch (err) {
+        if (err instanceof HttpError && err.status === 400) throw new PeerError('invalid_request', err.message);
+        throw err;
+      }
+    }
     return this.send(caller, runner.name, req.to, req.text, req.inReplyTo);
+  }
+
+  /** compute-providers D9: `home_repo_get` — the same answer for the sessions of every provider: `{remote, folder}` or null. */
+  private async homeRepo(userId: string): Promise<{ remote: string; folder: string } | null> {
+    const v = await getHomeRepo(this.o.db, userId);
+    return v.remote && v.folder ? { remote: v.remote, folder: v.folder } : null;
   }
 
   /** agent-project-tools: the active catalogue of the caller's owner with the folder of each project on the caller's machine. */
@@ -348,22 +376,33 @@ export class PeersService {
     } catch (err) {
       if (!(err instanceof HttpError)) throw new PeerError('spawn_failed', err instanceof Error ? err.message : String(err));
       if (err.code === 'runner_offline') throw new PeerError('runner_offline', err.message);
+      // compute-providers, A4 of the review: the managed machine still starts — no child was made, a retry makes one
+      if (err.code === 'machine_starting') throw new PeerError('runner_offline', `the machine "${target.name}" is starting, retry in ${SPAWN_RETRY_SEC} s`, SPAWN_RETRY_SEC);
       if (err.status === 404) throw new PeerError('not_found', err.message);
-      throw new PeerError('spawn_failed', err.code === 'cwd_not_found' ? `cwd_not_found: ${err.message}` : err.message);
+      throw new PeerError('spawn_failed', err.code === 'cwd_not_found' || err.code === 'machine_failed' ? `${err.code}: ${err.message}` : err.message);
     }
     await recordPeerMessage(this.o.db, { id, userId: caller.user_id, from: caller.id, to: view.id, text: task, result: 'resumed', at, kind: 'spawn' });
     this.o.log.info({ from: caller.id, to: view.id, id, machine: target.name, provider }, 'peer spawn');
     return { sessionId: view.id, title: view.title, machine: target.name, provider, cwd: view.cwd ?? '', model };
   }
 
-  /** The machine of a spawn by name, case-insensitive, among the owner's active machines; none given — the caller's. */
+  /**
+   * The machine of a spawn by name, case-insensitive, among the owner's active machines and his managed machines (by the name of the pool); none given —
+   * the caller's.
+   */
   private async machine(userId: string, own: RunnerRow, name: string | undefined): Promise<RunnerRow> {
     const want = name?.trim().toLowerCase();
-    if (!want || want === own.name.toLowerCase()) return own;
+    const managed = this.o.managed ? await this.o.managed.runnerViews(userId) : [];
+    const ownName = managed.find(v => v.id === own.id)?.name ?? own.name;
+    if (!want || want === ownName.toLowerCase()) return own;
     const rows = await this.o.db.selectFrom('runners').selectAll().where('user_id', '=', userId).where('kind', '=', 'machine').where('state', '=', 'active').orderBy('created_at').execute();
     const hit = rows.find(r => r.name.toLowerCase() === want);
-    if (!hit) throw new PeerError('not_found', `machine "${name}" not found, available: ${rows.map(r => r.name).join(', ')}`);
-    return hit;
+    if (hit) return hit;
+    const pool = managed.find(v => v.name.toLowerCase() === want);
+    const row = pool ? await getRunner(this.o.db, pool.id) : undefined;
+    // a managed machine is named by its pool
+    if (row && pool) return { ...row, name: pool.name };
+    throw new PeerError('not_found', `machine "${name}" not found, available: ${[...rows.map(r => r.name), ...managed.map(v => v.name)].join(', ')}`);
   }
 
   /**

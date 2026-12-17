@@ -8,6 +8,7 @@ import type { CanUseTool, ModelInfo, Options, PermissionResult, PermissionUpdate
 import {
   CONTEXT_PROTOCOL,
   LIMITS_PROTOCOL,
+  MANAGED_PROTOCOL,
   MCP_REGISTRY_PROTOCOL,
   PEERS_PROTOCOL,
   PEERS_READ_TOOL_NAMES,
@@ -24,6 +25,7 @@ import {
   type PayloadOf,
   type PermissionMode,
   type McpProbeResult,
+  type ScheduledItem,
 } from '@agent-hub/shared';
 import type { Logger } from '../log.js';
 import { isActiveTask, type BackgroundTask } from '../turns.js';
@@ -51,6 +53,7 @@ import { buildTurnResult } from '../providers/common/input.js';
 import { assertLocalPath } from '../providers/common/paths.js';
 import { composeSystemAppend, HUB_SYSTEM_PROMPT_APPEND, PEERS_SYSTEM_PROMPT_APPEND, PROJECTS_SYSTEM_PROMPT_APPEND, SPAWN_SYSTEM_PROMPT_APPEND } from '../providers/common/prompt.js';
 import { renderProjectCatalog } from '../projectContext.js';
+import { scheduledStopHook, withScheduledHook } from './scheduled.js';
 
 /** limits.event of a session (subscription-limits L1): at least this often with no change, and quiet at most this often. */
 export const LIMITS_EVENT_EVERY_MS = 60_000;
@@ -884,6 +887,7 @@ export class SessionManager {
     const peersOn = !!this.deps.peers && protocolAtLeast(this.deps.hubProtocol?.() ?? null, PEERS_PROTOCOL);
     const spawnOn = peersOn && protocolAtLeast(this.deps.hubProtocol?.() ?? null, SPAWN_PROTOCOL);
     const projectsOn = peersOn && protocolAtLeast(this.deps.hubProtocol?.() ?? null, PROJECT_TOOLS_PROTOCOL);
+    const homeRepoOn = peersOn && protocolAtLeast(this.deps.hubProtocol?.() ?? null, MANAGED_PROTOCOL);
     const { registryMode, servers: registryList } = sessionRegistryServers({
       registry: this.deps.registry?.(),
       hubProtocol: this.deps.hubProtocol?.() ?? null,
@@ -901,6 +905,7 @@ export class SessionManager {
       ? createPeersServer(p.sessionId, this.deps.peers!, {
           spawn: spawnOn,
           projects: projectsOn,
+          homeRepo: homeRepoOn,
           ...(mcpToolsOn && machineId ? { mcpDraft: this.deps.mcpDraft, machineId } : {}),
         })
       : null;
@@ -931,6 +936,11 @@ export class SessionManager {
       abortController: s.abort,
       stderr: d => this.deps.log.debug('claude stderr', { sessionId: p.sessionId, text: d.slice(0, 2000) }),
       ...this.deps.extraOptions,
+      // compute-providers D6: the scheduled work of the process at the end of every turn; after extraOptions, the hooks of the tests stay
+      hooks: withScheduledHook(
+        this.deps.extraOptions?.hooks,
+        scheduledStopHook(items => this.onScheduled(s, items)),
+      ),
       // after extraOptions: a subscription replaces the environment (its base — the tests' env, else the agent's)
       ...envFor(p.subscription, this.deps.extraOptions),
     };
@@ -1315,6 +1325,18 @@ export class SessionManager {
     }
   }
 
+  /** compute-providers D6: `session.scheduled` goes to hubs of 1.27+ only (an older hub would log an unknown type). */
+  private scheduledOn(): boolean {
+    return protocolAtLeast(this.deps.hubProtocol?.() ?? null, MANAGED_PROTOCOL);
+  }
+
+  /** The `Stop` hook of the current process of the session: the whole list replaces the previous one at the hub. */
+  private onScheduled(s: LiveSession, items: ScheduledItem[]): void {
+    if (this.sessions.get(s.id) !== s || !this.scheduledOn()) return;
+    this.deps.log.info('scheduled work of the session', { sessionId: s.id, items: items.length });
+    this.deps.send('session.scheduled', { sessionId: s.id, items });
+  }
+
   /** Requirement: Занятость агента — the set replaces the previous one; a payload without an array is ignored (D1). */
   private onBackgroundTasks(s: LiveSession, m: SDKMessage): void {
     const raw = (m as { tasks?: unknown }).tasks;
@@ -1344,6 +1366,8 @@ export class SessionManager {
     const errorText = error ?? (stopped ? undefined : 'Claude Code process ended unexpectedly');
     this.deps.log.info('session exited', { sessionId: s.id, reason, error: errorText, ...(afterErrorResult ? { afterErrorResult } : {}) });
     this.deps.send('session.exited', { sessionId: s.id, code: s.stopping ? 0 : null, reason, ...(errorText ? { errorText } : {}) });
+    // compute-providers D6: nothing is scheduled in a session without a process
+    if (this.scheduledOn()) this.deps.send('session.scheduled', { sessionId: s.id, items: [] });
     this.deps.onSessionExited?.(s.id);
   }
 

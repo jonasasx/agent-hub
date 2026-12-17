@@ -90,7 +90,8 @@ describe('FileViewer', () => {
   it('a PDF goes to the lazy viewer', async () => {
     stubFs({ list: {}, files: { '/home/u/a.pdf': { kind: 'pdf', body: new Uint8Array(10), mime: 'application/pdf' } } });
     render(<FileViewer tabId={tab('/home/u/a.pdf')} />);
-    expect(await screen.findByTestId('pdf-stub')).toHaveTextContent('10');
+    // the lazy chunk of the editor (change file-editing) makes the first dynamic import of the file slower on a busy machine
+    expect(await screen.findByTestId('pdf-stub', {}, { timeout: 5000 })).toHaveTextContent('10');
     expect(screen.getByRole('button', { name: 'Крупнее' })).toBeInTheDocument();
   });
 

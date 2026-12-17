@@ -407,7 +407,7 @@ export function registerAuth(
       req.log.warn({ err: (err as Error).message, provider: 'oidc' }, 'oidc code exchange failed');
       return html(reply, 400, loginErrorPage(req.locale, tr(req.locale).text('hub.auth.notConfirmed', { provider: label })));
     }
-    const a = await admitSingle(db, identity, config.SIGNUP_MODE);
+    const a = await admitSingle(db, identity, config.SIGNUP_MODE, new Date(), req.log);
     if (!a.ok) {
       await endSession(req.cookies[SESSION_COOKIE]);
       reply.clearCookie(SESSION_COOKIE, { path: '/' });
@@ -468,7 +468,7 @@ export function registerAuth(
       return html(reply, 400, loginErrorPage(req.locale, tr(req.locale).text('hub.auth.notConfirmed', { provider: providerLabel(provider) })));
     }
 
-    const a = await admit(db, provider, identity, checks.i ?? null);
+    const a = await admit(db, provider, identity, checks.i ?? null, new Date(), req.log);
     if (!a.ok) {
       // Scenario «Вход без приглашения»: no session, and an existing one in this browser is dropped too.
       await endSession(req.cookies[SESSION_COOKIE]);

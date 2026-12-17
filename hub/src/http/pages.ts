@@ -1,7 +1,7 @@
 // Server-rendered pages shown outside the SPA: access denied and login errors.
 // Colors and fonts follow docs/prototype.html (dark theme tokens).
 // Change i18n D5: every page is rendered in the language of the request (`hub.page.*`), `<html lang>` follows it.
-import type { Locale } from '@agent-hub/shared';
+import type { I18nText, Locale } from '@agent-hub/shared';
 import { tr } from '../i18n.js';
 
 type Tx = ReturnType<typeof tr>;
@@ -77,6 +77,13 @@ export function loginErrorPage(locale: Locale, message: string): string {
     t.text('hub.page.loginError.title'),
     `<h1>${esc(t.text('hub.page.loginError.h1'))}</h1><p>${esc(message)}</p><a class="btn" href="/auth/login">${esc(t.text('hub.page.tryAgain'))}</a>`,
   );
+}
+
+/** compute-providers D8 «Вход через OAuth»: a failed sign-in into a git host — the reason and the way back to «Настройки → Git». */
+export function gitSignInErrorPage(locale: Locale, reason: I18nText): string {
+  const t = tr(locale);
+  const title = t.text('hub.page.gitFailed.title');
+  return page(locale, title, `<h1>${esc(title)}</h1><p>${esc(t.text(reason.key, reason.params))}</p><a class="btn" href="/settings/git">${esc(t.text('hub.page.gitFailed.back'))}</a>`);
 }
 
 /** Requirement: Старт входа приложения — 400 on a bad /auth/desktop/start link. */

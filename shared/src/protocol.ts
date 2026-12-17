@@ -26,7 +26,8 @@ import {
   mcpSecretDeliveryPayload,
   mcpRegistrySessionUpdateAckPayload,
 } from './mcpRegistry.js';
-import { fsListPayload, fsReadChunkPayload, fsReadPayload } from './files.js';
+import { fsListPayload, fsReadChunkPayload, fsReadPayload, fsWritePayload } from './files.js';
+import { WAKE_REASONS_MAX, wakeReasonSchema } from './managed.js';
 import { PROVIDERS, deviceLoginProviderSchema, extraProviderSchema, providerDescriptor, providerSchema, reportedCapabilitiesSchema } from './providers.js';
 
 /**
@@ -62,11 +63,21 @@ import { PROVIDERS, deviceLoginProviderSchema, extraProviderSchema, providerDesc
  * 1.24 (change `background-foreground-command`, design D1): command session.background — move a running command (or all) to the background,
  * announced by the capability `backgroundCommand`.
  * 1.25 (change `mcp-status-actualization`, design D3): `gatewayRows` in hello — the MCP gateway status rows the agent holds as current.
+ * 1.26 (change `file-editing`, design D1): negotiated fs.write, command fs.write (the new content of an existing text file).
+ * 1.27 (change `compute-providers`, design D12): managed machines — `managed` in hello and welcome; agent -> hub: messages session.scheduled,
+ * git.credential.reject, workspace.clone.progress, terminal.output, terminal.exit and the command git.credential.request (reply git.credential.reply);
+ * hub -> agent: commands workspace.clone, machine.sleep.check, machine.sleep.cancel, terminal.open and the messages terminal.input, terminal.resize,
+ * terminal.close (no answer, a keystroke is not worth a round trip); ops home_repo_get and home_repo_set in peers.request. The agent announces the
+ * capabilities `terminal.pty`, `workspace.clone`, `git.credentials`, `machine.sleep`; the hub does not send these to an agent below 1.27.
  * Minor versions talk to each other (D3); images need 1.2 on the agent, subscriptions 1.4, self-update 1.5, limits 1.6,
  * MCP management 1.7, MCP sign-out 1.8, session peers 1.9, providers other than Claude 1.10, negotiated fs.list-dirs 1.13, fs.browse 1.14,
- * the project catalogue in the session context 1.15, file download 1.16.
+ * the project catalogue in the session context 1.15, file download 1.16, file editing 1.26, managed machines 1.27.
  */
-export const PROTOCOL_VERSION = '1.25';
+export const PROTOCOL_VERSION = '1.27';
+/** The first protocol version whose agents answer fs.write and declare the capability `fs.write` (file-editing D1). */
+export const WRITE_PROTOCOL = '1.26';
+/** The first protocol version whose agents run as a managed machine and whose hubs serve one (compute-providers D12). */
+export const MANAGED_PROTOCOL = '1.27';
 /** The first protocol version whose agents list their current MCP gateway status rows in hello (mcp-status-actualization D3). */
 export const GATEWAY_ROWS_PROTOCOL = '1.25';
 /** The first protocol version whose agents take session.background and report the capability `backgroundCommand` (background-foreground-command D1). */
@@ -100,11 +111,12 @@ export const AGENT_CAPABILITIES = [
   'fs.list-dirs',
   'fs.browse',
   'fs.download',
+  'fs.write',
   MCP_IMPORT_V2_CAPABILITY,
   CODEX_HOMES_SYNC_CAPABILITY,
   MCP_GATEWAY_LIMITS_CAPABILITY,
 ] as const;
-export const HUB_CAPABILITIES = [...MCP_REGISTRY_CAPABILITIES, 'fs.list-dirs', 'fs.browse', 'fs.download', CODEX_HOMES_SYNC_CAPABILITY] as const;
+export const HUB_CAPABILITIES = [...MCP_REGISTRY_CAPABILITIES, 'fs.list-dirs', 'fs.browse', 'fs.download', 'fs.write', CODEX_HOMES_SYNC_CAPABILITY] as const;
 /** The first protocol version whose agents give sessions `session_spawn` and send `resultText` (hub-subagents D2). */
 export const SPAWN_PROTOCOL = '1.12';
 /** The first protocol version whose agents take Codex subscriptions (provider-parity D1): `provider` in a subscription cred, provider.credential.update. */
@@ -147,6 +159,11 @@ export const CloseCode = {
   Replaced: 4409,
   /** Incompatible major protocol version. */
   IncompatibleVersion: 4426,
+  /**
+   * The kind of the connection does not match the runner: a managed machine without `hello.managed`, `managed` for an ordinary runner, an agent
+   * below 1.27 on a managed machine (compute-providers D12).
+   */
+  ManagedMismatch: 4427,
 } as const;
 export type CloseCode = (typeof CloseCode)[keyof typeof CloseCode];
 
@@ -307,6 +324,10 @@ export const agentUpdateResultPayload = z.object({
   error: z.string().max(500).optional(),
 });
 
+/** 1.27: `hello.managed` — the managed machine the agent says it is. */
+export const managedHelloSchema = z.object({ machineId: z.string().min(1).max(200) });
+export type ManagedHello = z.infer<typeof managedHelloSchema>;
+
 /** The most rows hello lists; an agent holding more sends none and the hub reconciles nothing. */
 export const GATEWAY_ROWS_MAX = 2000;
 
@@ -346,6 +367,8 @@ export const helloPayload = z.object({
     .max(GATEWAY_ROWS_MAX)
     .optional()
     .catch(undefined),
+  /** 1.27 (compute-providers D12): the agent runs as a managed machine (`AGENT_HUB_MANAGED=1`); `machineId` is `AGENT_HUB_MANAGED_MACHINE_ID`. Absent — an ordinary agent or one below 1.27. */
+  managed: managedHelloSchema.optional().catch(undefined),
 });
 
 export const sessionStatePayload = z.object({
@@ -663,6 +686,10 @@ export const peersRequestPayload = z.discriminatedUnion('op', [
     folder: z.string().max(4096).nullable().optional(),
     linkSession: z.boolean().optional(),
   }),
+  /** 1.27 (compute-providers D9): the home repository of the caller's user; the reply carries `{remote, folder}` or null. */
+  z.object({ op: z.literal('home_repo_get'), ...peerCaller }),
+  /** 1.27: `remote: null` removes it; `folder` is the folder name under the home directory, the hub derives it from the remote when absent. */
+  z.object({ op: z.literal('home_repo_set'), ...peerCaller, remote: z.string().max(2000).nullable(), folder: z.string().max(200).optional() }),
 ]);
 /** A catalogue project as a session's tools see it (agent-project-tools D1); `dir` — its folder on the caller's machine, empty while the machine has not reported its folders. */
 export interface AgentProjectView {
@@ -784,11 +811,21 @@ export const cmdErrorPayload = z.object({
 
 const cursor = z.object({ relPath: nonEmpty, generation: nonNegInt, ackedLine: nonNegInt, ackedByte: nonNegInt });
 
+/** 1.27: the author of the commits of a managed machine and its home repository (compute-providers D8, D9). */
+export const gitIdentitySchema = z.object({ name: z.string().min(1).max(200), email: z.string().min(1).max(320) });
+export const welcomeManagedSchema = z.object({
+  gitIdentity: gitIdentitySchema.nullable(),
+  homeRepo: z.object({ remote: z.string().min(1).max(2000), folder: z.string().min(1).max(200) }).nullable(),
+});
+export type WelcomeManaged = z.infer<typeof welcomeManagedSchema>;
+
 export const welcomePayload = z.object({
   runnerId: nonEmpty,
   protocol: z.string().regex(/^\d+\.\d+$/),
   cursors: z.array(cursor),
   capabilities: z.array(z.string().min(1).max(100)).optional(),
+  /** 1.27: only to a managed machine. */
+  managed: welcomeManagedSchema.optional().catch(undefined),
 });
 
 export const replAckPayload = cursor;
@@ -1057,6 +1094,74 @@ export const mcpMachineProbePayload = z.object({});
 /** 1.8 mcp.auth.logout (mcp-auth-controls A3): clear the machine's sign-in into the server; cmd.ok {snapshot}. */
 export const mcpAuthLogoutPayload = z.object({ sessionId, server: mcpServerName });
 
+// ---------- managed machines (1.27, compute-providers D7-D9, D12) ----------
+
+/** The most items of the scheduled work of one session a message carries. */
+export const SCHEDULED_ITEMS_MAX = 100;
+/** One entry of the scheduled work of a session (D6): a cron, a `ScheduleWakeup` or a `/loop`; `prompt` is the first 200 characters of what it sends. */
+export const scheduledItemSchema = z.object({
+  id: z.string().min(1).max(200),
+  cron: z.string().min(1).max(200),
+  recurring: z.boolean(),
+  prompt: z.string().max(200),
+});
+export type ScheduledItem = z.infer<typeof scheduledItemSchema>;
+/** agent -> hub: the whole list replaces the previous one; an empty list — nothing is scheduled (also when the process of the session exited). */
+export const sessionScheduledPayload = z.object({ sessionId, items: z.array(scheduledItemSchema).max(SCHEDULED_ITEMS_MAX) });
+
+/**
+ * Why a git credential request is answered without a password (`git.credential.reply.reason`, D8): `host_unknown` — not in the list of hosts, `insecure` — not https,
+ * `not_signed_in` — the user has no credential for the host, `relogin` — the refresh failed, `rate_limited` — over the limit of the machine,
+ * `encryption_key_missing` — the hub cannot decrypt, `unavailable` — anything else. The field is free text for the sake of newer hubs.
+ */
+export const GIT_CREDENTIAL_REFUSALS = ['host_unknown', 'insecure', 'not_signed_in', 'relogin', 'rate_limited', 'encryption_key_missing', 'unavailable'] as const;
+/** agent -> hub (a command): what `git credential fill` gave the helper. */
+export const gitCredentialRequestPayload = z.object({
+  protocol: z.string().min(1).max(20),
+  host: z.string().min(1).max(255),
+  path: z.string().max(2000).optional(),
+});
+/** hub -> agent: the answer; without `password` there is nothing to give (`reason` says why). */
+export const gitCredentialReplyPayload = z.object({
+  username: z.string().max(255).optional(),
+  password: z.string().max(4096).optional(),
+  reason: z.string().max(100).optional(),
+});
+/** agent -> hub: git erased the credential of the host (`credential reject`): it did not work. */
+export const gitCredentialRejectPayload = z.object({ host: z.string().min(1).max(255) });
+
+/** hub -> agent (a command): clone `remote` into `dir`; an existing folder is not touched. The result is `workspaceCloneResultSchema`. */
+export const workspaceClonePayload = z.object({ remote: z.string().min(1).max(2000), dir: z.string().min(1).max(4096) });
+export const workspaceCloneResultSchema = z.object({ dir: nonEmpty, cloned: z.boolean() });
+export type WorkspaceCloneResult = z.infer<typeof workspaceCloneResultSchema>;
+/** agent -> hub: a line of the output of the running clone (`cmdId` — the id of the `workspace.clone` command). */
+export const workspaceCloneProgressPayload = z.object({ cmdId: nonEmpty, text: z.string().max(2000) });
+
+/** hub -> agent (a command): ask for a fresh verdict; the result is `machineSleepCheckResultSchema`. */
+export const machineSleepCheckPayload = z.object({});
+/** The verdict of the agent by its own state (D5): `ok` — the machine may fall asleep (the agent then refuses new sessions), else `reasons`. */
+export const machineSleepCheckResultSchema = z.object({ ok: z.boolean(), reasons: z.array(wakeReasonSchema).max(WAKE_REASONS_MAX) });
+export type MachineSleepCheckResult = z.infer<typeof machineSleepCheckResultSchema>;
+/** hub -> agent (a command): the machine does not fall asleep after all; the agent takes its `sleeping` flag back. */
+export const machineSleepCancelPayload = z.object({});
+
+/** One terminal of a managed machine (D7) is named by the hub's `termId`. */
+const termId = z.string().min(1).max(100);
+/** The largest piece of the output of a pty one `terminal.output` carries, bytes before base64. */
+export const TERMINAL_CHUNK_MAX = 32 * 1024;
+/** The largest input one `terminal.input` carries, characters. */
+export const TERMINAL_INPUT_MAX = 64 * 1024;
+const terminalSize = { cols: z.number().int().min(1).max(1000), rows: z.number().int().min(1).max(1000) };
+/** hub -> agent (a command): open a shell in `cwd` (the home directory when absent). */
+export const terminalOpenPayload = z.object({ termId, ...terminalSize, cwd: z.string().max(4096).optional() });
+export const terminalInputPayload = z.object({ termId, data: z.string().max(TERMINAL_INPUT_MAX) });
+export const terminalResizePayload = z.object({ termId, ...terminalSize });
+export const terminalClosePayload = z.object({ termId });
+/** agent -> hub: output of the pty, base64 of at most `TERMINAL_CHUNK_MAX` bytes. */
+export const terminalOutputPayload = z.object({ termId, data: z.string().max(Math.ceil((TERMINAL_CHUNK_MAX * 4) / 3) + 4) });
+/** agent -> hub: the shell ended; `code` is the exit code, null when a signal ended it. */
+export const terminalExitPayload = z.object({ termId, code: z.number().int().nullable() });
+
 // ---------- envelopes ----------
 
 const envelopeBase = {
@@ -1104,6 +1209,12 @@ export const agentMessageSchema = z.discriminatedUnion('type', [
   msg('mcp.draft.request', mcpDraftRequestPayload),
   msg('mcp.registry.session-update.ack', mcpRegistrySessionUpdateAckPayload),
   command('peers.request', peersRequestPayload),
+  msg('session.scheduled', sessionScheduledPayload),
+  command('git.credential.request', gitCredentialRequestPayload),
+  msg('git.credential.reject', gitCredentialRejectPayload),
+  msg('workspace.clone.progress', workspaceCloneProgressPayload),
+  msg('terminal.output', terminalOutputPayload),
+  msg('terminal.exit', terminalExitPayload),
   msg('provider.login.done', providerLoginDonePayload),
   msg('provider.credential.update', providerCredentialUpdatePayload),
   reply('cmd.ok', cmdOkPayload),
@@ -1134,6 +1245,7 @@ export const hubMessageSchema = z.discriminatedUnion('type', [
   command('fs.list', fsListPayload),
   command('fs.read', fsReadPayload),
   command('fs.read_chunk', fsReadChunkPayload),
+  command('fs.write', fsWritePayload),
   command('fs.read_image', fsReadImagePayload),
   command('attachments.fetch', attachmentsFetchPayload),
   command('handoff.generate', handoffGeneratePayload),
@@ -1163,6 +1275,14 @@ export const hubMessageSchema = z.discriminatedUnion('type', [
   command('provider.login.cancel', providerLoginCancelPayload),
   command('provider.logout', providerLogoutPayload),
   command('provider.credentials.sync', providerCredentialsSyncPayload),
+  reply('git.credential.reply', gitCredentialReplyPayload),
+  command('workspace.clone', workspaceClonePayload),
+  command('machine.sleep.check', machineSleepCheckPayload),
+  command('machine.sleep.cancel', machineSleepCancelPayload),
+  command('terminal.open', terminalOpenPayload),
+  msg('terminal.input', terminalInputPayload),
+  msg('terminal.resize', terminalResizePayload),
+  msg('terminal.close', terminalClosePayload),
 ]);
 export type HubMessage = z.infer<typeof hubMessageSchema>;
 export type HubMessageType = HubMessage['type'];

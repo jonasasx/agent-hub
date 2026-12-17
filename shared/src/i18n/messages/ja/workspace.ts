@@ -58,7 +58,6 @@ export default {
   'workspace.panes.subagentTitle': 'サブエージェント · {title}',
   'workspace.panes.subagentLoading': 'サブエージェント…',
   'workspace.panes.loading': '読み込み中…',
-  'workspace.panes.previewHint': 'プレビュー。ダブルクリックで保持',
   'workspace.panes.subagentOf': 'セッション「{title}」のサブエージェント',
   'workspace.panes.removeTab': 'タブから削除: {title}',
   'workspace.panes.tabList': 'ペインのタブ',

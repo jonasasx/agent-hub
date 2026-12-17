@@ -509,10 +509,20 @@ export async function applyMeta(tx: Tx, o: { userId: string; sessionId: string }
       model: sql`COALESCE(model, ${s(meta.model)})`,
       ...(teammate ? { kind: 'teammate' } : {}),
       ...(meta.finished === true ? { state: sql`CASE WHEN state IN ('failed', 'stopped') THEN state ELSE 'completed' END` } : {}),
+      // A background subagent ended by an interrupt of the parent's turn gets no <task-notification>: its only end
+      // sign is stoppedByUser (change `subagent-stopped-by-user`). The end is its last line; a later line resumes it.
+      ...(meta.finished !== true && meta.stoppedByUser === true
+        ? {
+            state: sql`CASE WHEN state IN ('running', 'idle') THEN 'stopped' ELSE state END`,
+            ended_at: sql`CASE WHEN state IN ('running', 'idle') THEN COALESCE(ended_at, last_event_at, now()) ELSE ended_at END`,
+            state_at: sql`CASE WHEN state IN ('running', 'idle') THEN COALESCE(last_event_at, now()) ELSE state_at END`,
+          }
+        : {}),
       updated_at: sql`now()`,
     })
     .where('id', '=', id)
     .execute();
+  await endTasksOfEndedAgents(tx, o.sessionId);
   return new Set([id]);
 }
 

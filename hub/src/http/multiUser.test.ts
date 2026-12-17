@@ -139,7 +139,11 @@ describe('multi-user (integration)', () => {
       expect(cb.body).toContain('Доступ только по приглашению');
       expect(await userCount('nobody@example.com')).toBe(0);
       expect((await get('/api/me')).statusCode).toBe(401);
-      const ev = await t.tdb.pool.query(`SELECT kind, provider FROM security_events WHERE email = 'nobody@example.com'`);
+      // the journal is written after the answer (not awaited by the request): wait for the row, then check it is the only one
+      const ev = await waitFor(async () => {
+        const r = await t.tdb.pool.query(`SELECT kind, provider FROM security_events WHERE email = 'nobody@example.com'`);
+        return r.rowCount ? r : null;
+      });
       expect(ev.rows).toEqual([{ kind: 'login_denied', provider: 'google' }]);
     });
 

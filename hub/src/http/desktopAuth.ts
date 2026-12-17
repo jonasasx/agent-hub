@@ -144,7 +144,7 @@ export function registerDesktopAuth(app: FastifyInstance, deps: { config: Config
       return html(reply, 400, loginErrorPage(req.locale, tr(req.locale).text('hub.auth.notConfirmedApp', { provider: label })));
     }
     const security = { ip: req.ip, userAgent: req.headers['user-agent'] ?? null, provider: 'oidc' as const };
-    const a = await admitSingle(db, identity, config.SIGNUP_MODE);
+    const a = await admitSingle(db, identity, config.SIGNUP_MODE, new Date(), req.log);
     if (!a.ok) {
       req.log.warn({ email: identity.email, emailVerified: identity.emailVerified, provider: 'oidc', reason: a.reason }, 'desktop login denied');
       void logSecurity(db, { ...security, userId: null, kind: 'login_denied', email: identity.email }).catch(() => undefined);
@@ -199,7 +199,7 @@ export function registerDesktopAuth(app: FastifyInstance, deps: { config: Config
     // The admission of the browser login (users/repo.ts admit) without an invite: the app enters as an existing user
     // (an invite is accepted in the browser). Scenario «Чужой аккаунт»: 403, no code; the browser session stays.
     const security = { ip: req.ip, userAgent: req.headers['user-agent'] ?? null, provider };
-    const a = await admit(db, provider, identity, null);
+    const a = await admit(db, provider, identity, null, new Date(), req.log);
     if (!a.ok) {
       req.log.warn({ email: identity.email, emailVerified: identity.emailVerified, provider, reason: a.reason }, 'desktop login denied');
       void logSecurity(db, { ...security, userId: null, kind: 'login_denied', email: identity.email }).catch(() => undefined);

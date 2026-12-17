@@ -54,6 +54,18 @@ import { registerPushRoutes } from './http/push.js';
 import { PushService } from './push/service.js';
 import { createWebPushSender, isValidVapid, type PushSender } from './push/sender.js';
 import { setKeycloakLabel } from './http/pages.js';
+import { tmpdir } from 'node:os';
+import { tokenKey } from './subscriptions/crypto.js';
+import { ManagedProviderRegistry } from './managed/registry.js';
+import { ProcessProvider } from './managed/processProvider.js';
+import { PoolService } from './managed/pools.js';
+import { ManagedService } from './managed/service.js';
+import { TerminalBridge, isTerminalPath } from './managed/terminal.js';
+import type { ManagedProvider } from './managed/provider.js';
+import { registerManagedApi } from './http/managed.js';
+import { GitService } from './git/service.js';
+import { LIFECYCLE_EVERY_MS, everyExclusive } from './util/interval.js';
+import { registerGitApi } from './http/git.js';
 
 export interface HubDeps {
   config: Config;
@@ -96,6 +108,30 @@ export interface HubDeps {
   defaultLocale?: import('@agent-hub/shared').Locale;
   /** Tests: the sender of Web Push (a fake instead of web-push) and the clock of the throttle. */
   push?: { sender?: PushSender; now?: () => number };
+  /**
+   * Tests: managed machines (compute-providers) — the program of the `process` provider, more built-in providers, the timers (0 — off, tests call
+   * tick/reconcile/lifecycle), the waits, the git hosts behind a mock server.
+   */
+  managed?: {
+    processAgentPath?: string;
+    processEnv?: Record<string, string>;
+    providers?: ManagedProvider[];
+    tickMs?: number;
+    reconcileMs?: number;
+    lifecycleMs?: number;
+    startTimeoutMs?: number;
+    helloGraceMs?: number;
+    reconnectGraceMs?: number;
+    providerCallTimeoutMs?: number;
+    startFollowUpMs?: number;
+    /** How long session_spawn waits for a managed machine before it answers «starting, retry» (A4 of the review). */
+    spawnWaitMs?: number;
+    sleepCheckTimeoutMs?: number;
+    sleepRetryMs?: number;
+    now?: () => Date;
+    gitHostUrl?: (host: string) => string;
+    gitFetch?: typeof fetch;
+  };
   /** Defaults to a pino logger at config.LOG_LEVEL. */
   logger?: boolean | object;
 }
@@ -118,6 +154,14 @@ export interface Hub {
   mcpRegistry: McpRegistryService;
   /** session-peers: catalog and messages between sessions. */
   peers: PeersService;
+  /** compute-providers: the managed machines, their pools and providers. */
+  managed: ManagedService;
+  /** compute-providers D7: the terminals of the managed machines. */
+  terminals: TerminalBridge;
+  /** compute-providers D8: git hosts and the credentials of the users. */
+  git: GitService;
+  /** compute-providers D2: the built-in `process` provider (null outside development unless MANAGED_PROCESS_PROVIDER). */
+  processProvider: ProcessProvider | null;
   /** Registered routes (method, pattern), HEAD excluded. */
   routes: ReadonlyArray<{ method: string; url: string }>;
   close(): Promise<void>;
@@ -167,6 +211,9 @@ export async function buildHub(deps: HubDeps): Promise<Hub> {
           .replace(/^(\/api\/runners\/[^/?#]+\/fs\/(?:list|file))\?.*$/, '$1?[redacted]')
           // mcp-management: the provider's code in the MCP sign-in address (and in the login's return to it)
           .replace(/^(\/mcp\/oauth\/callback)\?.*$/, '$1?[redacted]')
+          // compute-providers D8: the code and the state of a git sign-in; the folder of a terminal
+          .replace(/^(\/git\/oauth\/callback)\?.*$/, '$1?[redacted]')
+          .replace(/^(\/ws\/terminal\/[^/?#]+)\?.*$/, '$1?[redacted]')
           .replace(/(return=%2Fmcp%2Foauth%2Fcallback)[^&#]*/i, '$1[redacted]'),
         hostname: req.hostname,
         remoteAddress: req.ip,
@@ -214,6 +261,8 @@ export async function buildHub(deps: HubDeps): Promise<Hub> {
   }
 
   const bus = new HubBus();
+  // compute-providers: the managed machines are created further below; the gateway asks them for the welcome and the view of a managed runner
+  const managedRef: { current?: ManagedService } = {};
   const agents = new AgentGateway({
     db,
     bus,
@@ -221,6 +270,8 @@ export async function buildHub(deps: HubDeps): Promise<Hub> {
     badTokenLimiter: limits.agentBadToken,
     trust,
     latestAgent: () => agentBuild.latest,
+    managedWelcome: (runnerId, userId) => managedRef.current!.welcome(runnerId, userId),
+    viewOf: row => managedRef.current!.viewOf(row),
     ...deps.agentGateway,
   });
   const ui = new UiGateway({
@@ -313,6 +364,7 @@ export async function buildHub(deps: HubDeps): Promise<Hub> {
     idleTimeoutMin: config.IDLE_TIMEOUT_MIN,
     permissionIdleTimeoutMin: config.PERMISSION_IDLE_TIMEOUT_MIN,
     externalWriteGuardMin: config.EXTERNAL_WRITE_GUARD_MIN,
+    ...(deps.managed?.spawnWaitMs !== undefined ? { managedSpawnWaitMs: deps.managed.spawnWaitMs } : {}),
     ...deps.sessions,
   });
 
@@ -369,7 +421,74 @@ export async function buildHub(deps: HubDeps): Promise<Hub> {
     titleTimeoutMs: config.SESSION_TITLE_TIMEOUT_MS,
     ...(deps.handoffTimeoutMs ? { timeoutMs: deps.handoffTimeoutMs } : {}),
   });
-  registerApi(app, { db, sessions, handoff, utility, agents, detection, latestAgent: () => agentBuild.latest?.version ?? null, ...(deps.files ? { files: deps.files } : {}) });
+  // compute-providers D1, D2: the built-in providers and the modules of MANAGED_PROVIDER_MODULES (a failed module is logged and skipped)
+  const managedLog = app.log.child({ part: 'managed' });
+  const processProvider = config.managedProcessProvider
+    ? new ProcessProvider({
+        dataDir: config.HUB_DATA_DIR ?? join(tmpdir(), 'agent-hub'),
+        log: managedLog,
+        ...(deps.managed?.processAgentPath ? { agentPath: deps.managed.processAgentPath } : {}),
+        ...(deps.managed?.processEnv ? { env: deps.managed.processEnv } : {}),
+      })
+    : null;
+  const registry = new ManagedProviderRegistry([...(processProvider ? [processProvider] : []), ...(deps.managed?.providers ?? [])]);
+  await registry.load(config.MANAGED_PROVIDER_MODULES, managedLog);
+  const encKey = config.SUBSCRIPTION_TOKEN_KEY ? tokenKey(config.SUBSCRIPTION_TOKEN_KEY) : null;
+  const providerCallTimeoutMs = deps.managed?.providerCallTimeoutMs ?? config.MANAGED_PROVIDER_CALL_TIMEOUT_SEC * 1000;
+  const pools = new PoolService({ db, registry, key: encKey, log: managedLog, callTimeoutMs: providerCallTimeoutMs, ...(deps.managed?.now ? { now: deps.managed.now } : {}) });
+  const managed = new ManagedService({
+    db,
+    bus,
+    agents,
+    ui,
+    log: managedLog,
+    registry,
+    pools,
+    publicUrl: config.PUBLIC_URL,
+    ownerSecret: config.COOKIE_SECRET,
+    latestAgent: () => agentBuild.latest,
+    startTimeoutMs: deps.managed?.startTimeoutMs ?? config.MANAGED_START_TIMEOUT_SEC * 1000,
+    ...(deps.managed?.helloGraceMs !== undefined ? { helloGraceMs: deps.managed.helloGraceMs } : {}),
+    reconnectGraceMs: deps.managed?.reconnectGraceMs ?? config.MANAGED_RECONNECT_GRACE_SEC * 1000,
+    providerCallTimeoutMs,
+    ...(deps.managed?.startFollowUpMs !== undefined ? { startFollowUpMs: deps.managed.startFollowUpMs } : {}),
+    ...(deps.managed?.sleepCheckTimeoutMs !== undefined ? { sleepCheckTimeoutMs: deps.managed.sleepCheckTimeoutMs } : {}),
+    ...(deps.managed?.sleepRetryMs !== undefined ? { sleepRetryMs: deps.managed.sleepRetryMs } : {}),
+    ...(deps.managed?.now ? { now: deps.managed.now } : {}),
+  });
+  managedRef.current = managed;
+  const terminals = new TerminalBridge({ db, bus, agents, managed, log: managedLog, publicOrigins: config.publicOrigins, parseCookie: h => app.parseCookie(h) });
+  await managed.init(sessions, terminals);
+  sessions.setManaged(managed);
+  // a restart of the hub lost the messages that waited for a starting machine: their sessions get a note
+  await managed.recoverLostWakes().catch((err: unknown) => managedLog.warn({ err }, 'lost wake notes failed'));
+  const git = new GitService({
+    db,
+    bus,
+    agents,
+    log: app.log.child({ part: 'git' }),
+    key: encKey,
+    publicUrl: config.PUBLIC_URL,
+    ratePerMin: config.GIT_CREDENTIAL_RATE_PER_MIN,
+    ...(deps.managed?.gitHostUrl ? { hostUrl: deps.managed.gitHostUrl } : {}),
+    ...(deps.managed?.gitFetch ? { fetch: deps.managed.gitFetch } : {}),
+    ...(deps.managed?.now ? { now: deps.managed.now } : {}),
+  });
+  registerManagedApi(app, { managed });
+  registerGitApi(app, { db, git, managed });
+
+  registerApi(app, {
+    db,
+    sessions,
+    handoff,
+    utility,
+    agents,
+    detection,
+    latestAgent: () => agentBuild.latest?.version ?? null,
+    managedRunners: userId => managed.runnerViews(userId),
+    runnerAllowed: (userId, runnerId) => (managed.isManagedId(runnerId) ? managed.visible(userId, runnerId) : Promise.resolve(true)),
+    ...(deps.files ? { files: deps.files } : {}),
+  });
   // subscription-limits (L5): probe turns under subscription tokens and limits.event of sessions
   const limitsSvc = new LimitsService({
     db,
@@ -421,6 +540,7 @@ export async function buildHub(deps: HubDeps): Promise<Hub> {
     bus,
     agents,
     sessions,
+    managed,
     log: app.log.child({ part: 'peers' }),
     ...((deps.peers?.now ?? deps.sessions?.now) ? { now: deps.peers?.now ?? deps.sessions!.now! } : {}),
     ...deps.peers,
@@ -428,7 +548,7 @@ export async function buildHub(deps: HubDeps): Promise<Hub> {
   registerPeersApi(app, { db });
   registerPushRoutes(app, { db, push });
   registerBlobs(app, { db, store, sessions });
-  registerMultiUser(app, { config, db, bus, agents, ui, limits, build: agentBuild });
+  registerMultiUser(app, { config, db, bus, agents, ui, limits, build: agentBuild, managed });
   registerVoice(app, { config, ...(deps.voice?.fetch ? { fetch: deps.voice.fetch } : {}) });
   registerVoiceTalk(app, {
     config,
@@ -531,6 +651,7 @@ export async function buildHub(deps: HubDeps): Promise<Hub> {
     const path = (req.url ?? '').split('?')[0];
     if (path === '/ws/agent') agents.handleUpgrade(req, socket, head);
     else if (path === '/ws/ui') ui.handleUpgrade(req, socket, head);
+    else if (path && isTerminalPath(path)) terminals.handleUpgrade(req, socket, head);
     else socket.destroy();
   });
 
@@ -613,6 +734,22 @@ export async function buildHub(deps: HubDeps): Promise<Hub> {
   );
   cleanup.unref();
 
+  // compute-providers D4, D5, D10: the sleep timer, the reconcile with the providers (also once now) and the deactivation pass (every minute: the spec
+  // stops the machine of a deactivated user within 5 minutes); a pass still running skips the next tick of its timer
+  const every = (ms: number, what: string, fn: () => Promise<unknown>) =>
+    everyExclusive(
+      ms,
+      fn,
+      err => managedLog.warn({ err: (err as Error).message, what }, 'managed timer failed'),
+      runningMs => managedLog.error({ what, runningMs }, 'managed timer pass stuck, abandoned'),
+    );
+  const managedTimers = [
+    every(deps.managed?.tickMs ?? config.MANAGED_IDLE_CHECK_SEC * 1000, 'sleep check', () => managed.tick()),
+    every(deps.managed?.reconcileMs ?? config.MANAGED_RECONCILE_SEC * 1000, 'reconcile', () => managed.reconcile()),
+    every(deps.managed?.lifecycleMs ?? LIFECYCLE_EVERY_MS, 'lifecycle', () => managed.lifecycle()),
+  ];
+  if ((deps.managed?.reconcileMs ?? 1) > 0) void managedTimers[1]!.run();
+
   return {
     app,
     bus,
@@ -626,9 +763,15 @@ export async function buildHub(deps: HubDeps): Promise<Hub> {
     mcp,
     mcpRegistry,
     peers,
+    managed,
+    terminals,
+    git,
+    processProvider,
     routes,
     async close() {
       closing = true;
+      for (const t of managedTimers) t.stop();
+      terminals.close4004();
       sessions.close();
       push.close();
       sessions.replication?.close();
@@ -649,6 +792,8 @@ export async function buildHub(deps: HubDeps): Promise<Hub> {
       await handoff.flush().catch(() => undefined);
       await ui.close();
       await app.close();
+      // the agents of the `process` provider are children of this hub: they end with it, their home folders stay
+      await processProvider?.closeAll().catch(() => undefined);
       if (listenTimer) clearTimeout(listenTimer);
       await listener?.end().catch(() => undefined);
     },

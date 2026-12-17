@@ -11,4 +11,7 @@ export * from './voiceTurn.js';
 export * from './mcpRegistry.js';
 export * from './files.js';
 export * from './push.js';
+export * from './managed.js';
+export * from './git.js';
+export * from './gitRemote.js';
 export * from './i18n/index.js';

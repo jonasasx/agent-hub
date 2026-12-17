@@ -15,6 +15,12 @@ export interface FakeIdentity {
   sub?: string;
   /** `name` claim (scope profile). */
   name?: string;
+  /** compute-providers D10: the `groups` claim of the id token (any JSON: the hub parses it). */
+  groups?: unknown;
+  /** The `groups` claim of userinfo only (the id token has none). */
+  userinfoGroups?: unknown;
+  /** userinfo answers 503 (a failure of the provider, not a missing claim). */
+  userinfoFails?: boolean;
 }
 
 interface Grant {
@@ -41,6 +47,8 @@ export async function startFakeOidc(opts: { endSession?: boolean } = {}): Promis
   const clientId = 'test-client';
   const clientSecret = 'test-secret';
   const grants = new Map<string, Grant>();
+  /** access token → identity: the userinfo endpoint. */
+  const issued = new Map<string, FakeIdentity>();
   let issuer = '';
 
   const server: Server = createServer((req, res) => {
@@ -54,6 +62,7 @@ export async function startFakeOidc(opts: { endSession?: boolean } = {}): Promis
         issuer,
         authorization_endpoint: `${issuer}/authorize`,
         token_endpoint: `${issuer}/token`,
+        userinfo_endpoint: `${issuer}/userinfo`,
         jwks_uri: `${issuer}/jwks`,
         response_types_supported: ['code'],
         subject_types_supported: ['public'],
@@ -64,6 +73,12 @@ export async function startFakeOidc(opts: { endSession?: boolean } = {}): Promis
       });
     }
     if (url.pathname === '/jwks') return json(200, { keys: [jwk] });
+    if (url.pathname === '/userinfo') {
+      const identity = issued.get((req.headers.authorization ?? '').replace(/^Bearer\s+/i, ''));
+      if (!identity) return json(401, { error: 'invalid_token' });
+      if (identity.userinfoFails) return json(503, { error: 'temporarily_unavailable' });
+      return json(200, { sub: identity.sub ?? `sub-${identity.email}`, ...(identity.userinfoGroups !== undefined ? { groups: identity.userinfoGroups } : {}) });
+    }
     if (url.pathname === '/token' && req.method === 'POST') {
       let body = '';
       req.on('data', (c: Buffer) => (body += c.toString()));
@@ -83,6 +98,7 @@ export async function startFakeOidc(opts: { endSession?: boolean } = {}): Promis
             email_verified: grant.identity.emailVerified ?? true,
             nonce: grant.identity.nonce ?? grant.nonce,
             ...(grant.identity.name ? { name: grant.identity.name } : {}),
+            ...(grant.identity.groups !== undefined ? { groups: grant.identity.groups } : {}),
           })
             .setProtectedHeader({ alg: 'RS256', kid: 'k1' })
             .setIssuer(issuer)
@@ -91,7 +107,9 @@ export async function startFakeOidc(opts: { endSession?: boolean } = {}): Promis
             .setIssuedAt()
             .setExpirationTime('5m')
             .sign(grant.identity.rogueSignature ? rogue.privateKey : privateKey);
-          json(200, { access_token: 'at', token_type: 'Bearer', expires_in: 300, id_token: idToken, scope: 'openid email' });
+          const accessToken = `at-${randomBytes(8).toString('hex')}`;
+          issued.set(accessToken, grant.identity);
+          json(200, { access_token: accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken, scope: 'openid email' });
         })();
       });
       return;

@@ -99,6 +99,11 @@ export interface SleepInput {
   lastActivityAt?: Date | null;
   /** Subagents in state «running» plus background commands still running, of the current process. */
   workingChildren?: number;
+  /**
+   * compute-providers D6: the live session left work scheduled for later (a cron, `/loop`); it does not fall asleep while the list is not empty, and
+   * the stall guard does not apply to it.
+   */
+  scheduledWork?: boolean;
 }
 
 /**
@@ -113,6 +118,7 @@ export interface SleepInput {
  */
 export function sleepsAt(s: SleepInput, defaults: { idle: number; permission: number } = { idle: DEFAULT_IDLE_TIMEOUT_MIN, permission: PERMISSION_IDLE_TIMEOUT_MIN }): Date | null {
   if (!s.processAlive || (s.status !== 'waiting' && s.status !== 'permission')) return null;
+  if (s.scheduledWork && s.status === 'waiting') return null;
   let min = effectiveIdleTimeoutMin(s.status, s.idleTimeoutMin, defaults);
   if (min === 0) return null;
   if ((s.workingChildren ?? 0) > 0) min = Math.max(min, defaults.permission);

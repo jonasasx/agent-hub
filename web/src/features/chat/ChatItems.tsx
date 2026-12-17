@@ -208,7 +208,9 @@ function ToolDetails({ item, action = null }: { item: Extract<ChatItem, { kind: 
           ›
         </span>
         <span className="tname">{item.name}</span>
-        <span className="ttarget">{item.target}</span>
+        <span className="ttarget" title={item.target}>
+          {item.target}
+        </span>
         {item.result?.isError && <span className="terr">{t('chat.item.error')}</span>}
         {!item.result && <span className="g-work" title={t('chat.item.running')} />}
         {action}

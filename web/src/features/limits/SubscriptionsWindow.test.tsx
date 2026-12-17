@@ -97,3 +97,23 @@ describe('SubscriptionsWindow ring', () => {
     expect(screen.queryByText('5 ч')).toBeNull();
   });
 });
+
+describe('SubscriptionsWindow window order (Requirement: Постоянный порядок окон лимитов)', () => {
+  beforeEach(() => {
+    resetStore();
+    localStorage.clear();
+    useStore.setState({ subs: subsResponse() });
+  });
+
+  it('a weekly window stored before the 5-hour one: the rows go «5 ч», «7 дн»', async () => {
+    const windows = [win({ type: 'seven_day', utilization: 4, resetsAt: at(5000) }), win({ type: 'five_hour', utilization: 53, resetsAt: at(100) })];
+    useStore.setState({ limits: limResponse([limView({ subscriptionId: SUB_A, windows })]) });
+    const { container } = render(<SubscriptionsWindow />);
+    await userEvent.click(container.querySelector('.tw-sh')!);
+    const rows = [...container.querySelectorAll('.tw-lim')].map(r => [r.querySelector('.tw-ln')?.textContent, r.querySelector('.tw-pc')?.textContent]);
+    expect(rows).toEqual([
+      ['5 ч', '53%'],
+      ['7 дн', '4%'],
+    ]);
+  });
+});

@@ -310,6 +310,37 @@ describe('subagents registry (integration)', () => {
     expect(r[0]!.file_id).not.toBeNull();
   });
 
+  it('meta.json stoppedByUser (change subagent-stopped-by-user): stopped at its last line, a failure stays, a new line resumes', async () => {
+    const sid = randomUUID();
+    await chunk(sid, fixture('main.jsonl', sid).slice(0, 3));
+    const id = await hubId(sid);
+    const line = (ts: string, text: string) => ({ type: 'user', uuid: randomUUID(), sessionId: sid, cwd: VAULT, isSidechain: true, timestamp: ts, message: { role: 'user', content: text } });
+    const run = async (agentId: string) =>
+      (await t.tdb.pool.query<{ state: string; ended_at: Date | null }>(`SELECT state, ended_at FROM subagent_runs WHERE session_id = $1 AND agent_id = $2`, [id, agentId])).rows[0];
+    const meta = (agentId: string, m: Record<string, unknown>) =>
+      agentSend(agent, 'repl.agent_meta', { sessionId: sid, relPath: `${DIR}/${sid}/subagents/agent-${agentId}.meta.json`, agentId, meta: m });
+
+    const last = '2026-12-16T19:52:07.821Z';
+    await chunk(sid, [line('2026-12-16T19:16:30.000Z', 'task'), line(last, '[Request interrupted by user for tool use]')], { agentId: 'a5555555555555555' });
+    expect(await run('a5555555555555555')).toMatchObject({ state: 'running' });
+    meta('a5555555555555555', { agentType: 'general-purpose', requestShape: 'background', stoppedByUser: true });
+    await waitFor(async () => (await run('a5555555555555555'))?.state === 'stopped');
+    expect((await run('a5555555555555555'))!.ended_at!.toISOString()).toBe(last);
+    expect((await list(id)).find(v => v.agentId === 'a5555555555555555')).toMatchObject({ status: 'stopped' });
+
+    // a line after the stop: it works again
+    await chunk(sid, [line('2026-12-16T20:00:00.000Z', 'continue')], { agentId: 'a5555555555555555', from: 2 });
+    await waitFor(async () => (await run('a5555555555555555'))?.state === 'running');
+    expect((await run('a5555555555555555'))!.ended_at).toBeNull();
+
+    // a failure from the transcripts is not replaced
+    await chunk(sid, [line('2026-12-16T19:16:30.000Z', 'task')], { agentId: 'a6666666666666666' });
+    await t.tdb.pool.query(`UPDATE subagent_runs SET state = 'failed' WHERE session_id = $1 AND agent_id = 'a6666666666666666'`, [id]);
+    meta('a6666666666666666', { stoppedByUser: true, description: 'marker' });
+    await waitFor(async () => (await t.tdb.pool.query(`SELECT 1 FROM subagent_runs WHERE session_id = $1 AND description = 'marker'`, [id])).rowCount === 1);
+    expect(await run('a6666666666666666')).toMatchObject({ state: 'failed' });
+  });
+
   it('WS: subagent.upsert to subscribers of the session, subagent.events to subscribers of the subagent; session.events carries only main lines', async () => {
     const sid = randomUUID();
     await chunk(sid, fixture('main.jsonl', sid).slice(0, 2));

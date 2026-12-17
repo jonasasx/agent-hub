@@ -213,6 +213,40 @@ const schema = z.object({
         .map(x => x.trim())
         .filter(Boolean),
     ),
+  /** compute-providers D1, D14: modules of managed machine providers, comma-separated (a file path or a package name); empty — none. */
+  MANAGED_PROVIDER_MODULES: z
+    .string()
+    .default('')
+    .transform(s =>
+      s
+        .split(',')
+        .map(x => x.trim())
+        .filter(Boolean),
+    ),
+  /** D2: the built-in `process` provider in production too (it is always offered outside production). */
+  MANAGED_PROCESS_PROVIDER: z
+    .enum(['true', 'false', '1', '0'])
+    .default('false')
+    .transform(v => v === 'true' || v === '1'),
+  /** D4: how long a starting managed machine may take to say hello. */
+  MANAGED_START_TIMEOUT_SEC: z.coerce.number().int().min(10).max(3600).default(180),
+  /** D4: how often the phases of the managed machines are compared with the lists of their providers. */
+  MANAGED_RECONCILE_SEC: z.coerce.number().int().min(10).max(86_400).default(300),
+  /** D5: how often the idle managed machines are checked for sleep. */
+  MANAGED_IDLE_CHECK_SEC: z.coerce.number().int().min(5).max(3600).default(30),
+  /** D4: an action on a running machine whose agent is away waits this long for the agent to come back before the machine starts again. */
+  MANAGED_RECONNECT_GRACE_SEC: z.coerce.number().int().min(0).max(3600).default(60),
+  /** D1, D14: the deadline of a call of a provider (list, stop, destroy, status, check); the start has MANAGED_START_TIMEOUT_SEC. */
+  MANAGED_PROVIDER_CALL_TIMEOUT_SEC: z.coerce.number().int().min(5).max(3600).default(120),
+  /** D2: the data folder of the hub; the `process` provider keeps the home folders of its machines in `<dir>/managed/<machineId>`. Unset — the temp folder. */
+  HUB_DATA_DIR: z.string().optional(),
+  /** D10: the claim of the id token (or userinfo) with the groups of the user; the access to a managed pool. */
+  OIDC_GROUPS_CLAIM: z
+    .string()
+    .regex(/^[A-Za-z0-9_:./-]{1,100}$/)
+    .default('groups'),
+  /** D8: git credential requests of one managed machine per minute. */
+  GIT_CREDENTIAL_RATE_PER_MIN: z.coerce.number().int().min(1).max(10_000).default(60),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
 
@@ -249,6 +283,8 @@ export type Config = z.infer<typeof schema> & {
   voiceTalkEnabled: boolean;
   /** Key of the signed-URL request: VOICE_AGENT_API_KEY, else ELEVENLABS_API_KEY. */
   voiceAgentApiKey: string | undefined;
+  /** compute-providers D2: the built-in `process` provider is offered (outside production, or MANAGED_PROCESS_PROVIDER). */
+  managedProcessProvider: boolean;
 };
 
 const SINGLE_PROVIDER_REQUIRED = ['OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET'] as const;
@@ -387,5 +423,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     pushIncomplete: vapidGiven > 0 && !pushEnabled,
     voiceTalkEnabled: Boolean((c.VOICE_AGENT_API_KEY || c.ELEVENLABS_API_KEY) && c.VOICE_AGENT_ID && c.VOICE_LLM_KEY),
     voiceAgentApiKey: c.VOICE_AGENT_API_KEY || c.ELEVENLABS_API_KEY,
+    managedProcessProvider: c.NODE_ENV !== 'production' || c.MANAGED_PROCESS_PROVIDER,
   };
 }

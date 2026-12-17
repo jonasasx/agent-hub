@@ -14,24 +14,26 @@ import { useCallback, useEffect, useId, useState } from 'react';
 import { ApiError, api } from '../../api/client';
 import type { McpGatewayLimitsView, McpRegistryAgentStatus } from '../../api/mcpRegistryTypes';
 import { PROVIDERS, PROVIDER_LABELS, type RunnerDetail, type RunnerView } from '../../api/types';
-import { t, useT } from '../../i18n';
+import { fmt, t, useT } from '../../i18n';
 import { useStore } from '../../store';
 import { MCP_GATEWAY_LIMIT_BOUNDS, MCP_GATEWAY_LIMITS_CAPABILITY, MCP_IMPORT_V2_CAPABILITY, type McpGatewayLimitsUpdate } from '@agent-hub/shared';
-import { formatLastSeen } from '../machines/runnerInfo';
 import { CommandBox, MacDiskWarning } from '../machines/EnrollModal';
 import { machineLoginCommand, osFamily } from '../machines/machines';
 import { useUnsavedInput } from '../update/unsaved';
 import { ProviderRow, providersNeedingLogin } from '../machines/ProviderLogin';
 import { McpImportDialog } from '../mcp/McpImportDialog';
 import { hasActive } from '../subscriptions/model';
+import { isManaged } from '../managed/model';
+import { ManagedCard } from '../managed/ManagedCard';
+import { PoolsAdmin } from '../managed/PoolsAdmin';
 
-type Load = { kind: 'loading' } | { kind: 'error' } | { kind: 'ok'; runners: RunnerView[]; agentVersion: string | null };
+type Load = { kind: 'loading' } | { kind: 'error' } | { kind: 'ok'; runners: RunnerView[]; managed: RunnerView[]; agentVersion: string | null };
 
 function statusLine(r: RunnerView): { text: string; cls: string } {
   if (r.state === 'disabled') return { text: t('settings.machines.statusDisabled'), cls: 'off' };
   if (r.state === 'pending') return { text: t('settings.machines.statusPending'), cls: 'warn' };
   if (r.online) return { text: t('machines.status.online'), cls: 'ok' };
-  const seen = formatLastSeen(r.lastSeenAt);
+  const seen = r.lastSeenAt ? fmt.when(r.lastSeenAt) : null;
   return { text: seen ? t('machines.tip.offlineSince', { since: seen }) : t('machines.status.offline'), cls: 'bad' };
 }
 
@@ -174,7 +176,7 @@ function MachineCard({
         {!off && r.state !== 'pending' && PROVIDERS.map(p => <ProviderRow key={p} r={r} provider={p} />)}
         <div>
           <dt>{tr('settings.machines.factActivity')}</dt>
-          <dd>{formatLastSeen(r.lastSeenAt) ?? tr('machines.tip.neverConnected')}</dd>
+          <dd>{r.lastSeenAt ? fmt.when(r.lastSeenAt) : tr('machines.tip.neverConnected')}</dd>
         </div>
       </dl>
       {!off &&
@@ -393,7 +395,7 @@ export function MachinesPage() {
   const fetchList = useCallback(() => {
     api
       .runners()
-      .then(r => setLoad({ kind: 'ok', runners: r.runners.filter(x => x.kind === 'machine'), agentVersion: r.agentVersion }))
+      .then(r => setLoad({ kind: 'ok', runners: r.runners.filter(x => x.kind === 'machine'), managed: r.runners.filter(isManaged), agentVersion: r.agentVersion }))
       .catch(() => setLoad({ kind: 'error' }));
     // the MCP block is secondary: a failed registry status leaves the cards without it, not the page in error
     api
@@ -421,6 +423,9 @@ export function MachinesPage() {
       : [];
   const active = list.filter(r => r.state !== 'disabled');
   const off = list.filter(r => r.state === 'disabled');
+  // compute-providers: the managed machines of the user, live by runner.status / managed.machine
+  const managed = (load.kind === 'ok' ? load.managed : []).map(r => liveRunners.find(x => x.id === r.id) ?? r).filter(isManaged);
+  const isAdmin = useStore(s => s.auth.kind === 'signed_in' && s.auth.me.user.role === 'admin');
 
   return (
     <section aria-labelledby="set-machines">
@@ -450,7 +455,20 @@ export function MachinesPage() {
           </button>
         </div>
       )}
-      {load.kind === 'ok' && !list.length && <p className="empty-note">{tr('settings.machines.empty')}</p>}
+      {managed.length > 0 && (
+        <>
+          {/* UI review 1: the hint of managed machines once on the page, not in every card */}
+          <p className="hint mg-hint">
+            {tr('managed.card.hint')} {tr('managed.card.hintBackground')}
+          </p>
+          <ul className="mcards mg-cards" aria-label={tr('managed.listLabel')}>
+            {managed.map(r => (
+              <ManagedCard key={r.id} r={r} />
+            ))}
+          </ul>
+        </>
+      )}
+      {load.kind === 'ok' && !list.length && !managed.length && <p className="empty-note">{tr('settings.machines.empty')}</p>}
       {/* one list: a machine disabled here keeps its card (and the uninstall command) while it moves down */}
       {!!list.length && (
         <ul className="mcards">
@@ -473,6 +491,7 @@ export function MachinesPage() {
           ])}
         </ul>
       )}
+      {isAdmin && <PoolsAdmin />}
     </section>
   );
 }

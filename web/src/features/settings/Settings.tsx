@@ -18,6 +18,7 @@ import { DesktopPage } from './DesktopPage';
 import { LanguagePage } from './LanguagePage';
 import { MachinesPage } from './MachinesPage';
 import { McpPage } from '../mcp/McpPage';
+import { GitHostsPage, GitPage } from '../managed/GitPage';
 import { NotificationsPage } from './NotificationsPage';
 import { ALL_PAGES, availableGroups, pageIcon, type PageGroup, type SettingsPage } from './pages';
 import { SecurityPage } from './SecurityPage';
@@ -121,7 +122,7 @@ export function Settings() {
   // desktop: `/settings` shows «Машины» without changing the address
   const page: SettingsPage = tab === 'index' ? 'machines' : tab;
   const isSubs = page === 'subscriptions' || page === 'usage';
-  const forbidden = (page === 'users' && !isAdmin) || (isSubs && subsMissing) || (page === 'desktop' && desktopInfo?.available === false);
+  const forbidden = ((page === 'users' || page === 'git-hosts') && !isAdmin) || (isSubs && subsMissing) || (page === 'desktop' && desktopInfo?.available === false);
   const def = ALL_PAGES.find(x => x.id === page);
   return (
     <div className="pane settings" role="region" aria-label={t('settings.title')}>
@@ -167,6 +168,10 @@ export function Settings() {
             <MachinesPage />
           ) : page === 'mcp' ? (
             <McpPage />
+          ) : page === 'git' ? (
+            <GitPage />
+          ) : page === 'git-hosts' ? (
+            <GitHostsPage />
           ) : page === 'subscriptions' ? (
             <SubscriptionsPage />
           ) : page === 'usage' ? (

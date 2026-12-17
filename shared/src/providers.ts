@@ -36,6 +36,13 @@ export interface ProviderCapabilities {
    * running process). qwen: no — `Query` of @qwen-code/sdk has only `interrupt` and `setPermissionMode`, `hasRunningBackgroundTasks` is read-only.
    */
   backgroundCommand?: boolean;
+  /**
+   * The session can leave work scheduled for later (a cron, `ScheduleWakeup`, `/loop`), and the agent reports it as `session.scheduled`; a machine with such a
+   * session does not fall asleep (change compute-providers D6). claude: the `Stop` hook of the Agent SDK carries `session_crons`. codex: no — Codex 0.166
+   * has no cron or deferred wake-up in the app-server protocol. qwen: no — `@qwen-code/sdk` 0.1.34 has neither a `Stop` hook with a schedule nor a `/loop`.
+   * No capability means «nothing is ever scheduled in the session», not «not seen».
+   */
+  scheduledWork?: boolean;
 }
 export type CapabilityName = keyof ProviderCapabilities;
 
@@ -54,6 +61,7 @@ export const reportedCapabilitiesSchema = z.object({
   subscriptions: z.boolean().optional().catch(undefined),
   deviceLogin: z.boolean().optional().catch(undefined),
   backgroundCommand: z.boolean().optional().catch(undefined),
+  scheduledWork: z.boolean().optional().catch(undefined),
 });
 export type ReportedCapabilities = z.infer<typeof reportedCapabilitiesSchema>;
 
@@ -90,6 +98,7 @@ export const PROVIDER_DESCRIPTORS = {
       limits: 'probe-turn',
       subscriptions: true,
       backgroundCommand: true,
+      scheduledWork: true,
     },
     // utilityTurn: the command `utility.generate` appears at stage 6 of the change, there is no version to name yet
     minProtocol: {
@@ -102,6 +111,7 @@ export const PROVIDER_DESCRIPTORS = {
       limits: '1.6',
       subscriptions: '1.4',
       backgroundCommand: '1.24',
+      scheduledWork: '1.27',
     },
   },
   codex: {

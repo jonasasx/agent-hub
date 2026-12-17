@@ -68,7 +68,7 @@ export async function startTestHub(
     limits?: Partial<Record<keyof typeof LIMITS, number>> | 'spec';
   } & Pick<
     HubDeps,
-    'listenClientFactory' | 'listenRetryBaseMs' | 'uiPingIntervalMs' | 'sessions' | 'ops' | 'projects' | 'voice' | 'limitsProbe' | 'mcp' | 'mcpRegistry' | 'peers' | 'files' | 'push'
+    'listenClientFactory' | 'listenRetryBaseMs' | 'uiPingIntervalMs' | 'sessions' | 'ops' | 'projects' | 'voice' | 'limitsProbe' | 'mcp' | 'mcpRegistry' | 'peers' | 'files' | 'push' | 'managed'
   > = {},
 ): Promise<TestHub> {
   const tdb = await createTestDb();
@@ -120,6 +120,8 @@ export async function startTestHub(
     // subscription-limits: no scheduler timer (and no probes on hello) unless a test asks; tests call limits.tick()
     limitsProbe: { tickMs: 0, jitterMs: 0, ...opts.limitsProbe },
     store,
+    // compute-providers: no timers of the managed machines unless a test asks; tests call tick/reconcile/lifecycle
+    managed: { tickMs: 0, reconcileMs: 0, lifecycleMs: 0, ...opts.managed },
     // The disk check timer is off in tests unless asked; tests call checkDisk directly.
     ops: { diskCheckMs: 0, ...opts.ops },
     // The catalogue is loaded once; recompute without the 2 s debounce unless a test asks for it.
@@ -172,7 +174,8 @@ export async function startTestHub(
     async addRunner(id, name = id.toUpperCase()) {
       const user = await upsertUser(tdb.db, ALLOWED_EMAIL);
       await addRunner(tdb.db, { id, userId: user.id, name, os: null });
-      return issueRunnerToken(tdb.db, id);
+      // a new runner: no notification of its first token (a late one would close the connection the test opens with it)
+      return issueRunnerToken(tdb.db, id, { notify: false });
     },
     async close() {
       await hub.close();
@@ -214,7 +217,7 @@ export function connectFakeAgent(wsBase: string, token: string | null, hello: Re
   const messages: FakeAgent['messages'] = [];
   const sentMessages: FakeAgent['sentMessages'] = [];
   const protocolErrors: string[] = [];
-  const waiters: Array<{ type: string; resolve: (m: FakeAgent['messages'][number]) => void }> = [];
+  const waiters: Array<{ type: string; resolve: (m: FakeAgent['messages'][number]) => void; reject: (e: Error) => void }> = [];
   ws.on('message', d => {
     const raw = d.toString();
     const parsed = hubMessageSchema.safeParse(JSON.parse(raw));
@@ -224,9 +227,25 @@ export function connectFakeAgent(wsBase: string, token: string | null, hello: Re
     const i = waiters.findIndex(w => w.type === m.type);
     if (i >= 0) waiters.splice(i, 1)[0]!.resolve(m);
   });
-  ws.on('error', () => undefined);
+  // what happened to the socket: a wait that ends without its message says it (a refused upgrade, a reset, a close); no listener of
+  // `unexpected-response` — with one the client would not end a refused upgrade itself
+  const trail: string[] = [];
+  const started = Date.now();
+  const mark = (what: string) => trail.push(`${what} +${Date.now() - started} ms`);
+  ws.on('upgrade', res => mark(`upgrade ${res.statusCode}`));
+  ws.on('open', () => mark('open'));
+  ws.on('error', err => mark(`error ${err.message}`));
   if (hello !== false) ws.on('open', () => ws.send(JSON.stringify(envelope('hello', helloPayload(hello)))));
-  const closed = new Promise<{ code: number; reason: string }>(r => ws.on('close', (code, reason) => r({ code, reason: reason.toString() })));
+  let closedWith: { code: number; reason: string } | null = null;
+  const closed = new Promise<{ code: number; reason: string }>(r =>
+    ws.on('close', (code, reason) => {
+      closedWith = { code, reason: reason.toString() };
+      mark(`close ${code} ${closedWith.reason}`);
+      // a closed socket gets nothing more: the waiters end now with what happened
+      for (const w of waiters.splice(0)) w.reject(new Error(`no ${w.type} before the socket closed: ${trail.join(', ')}`));
+      r(closedWith);
+    }),
+  );
   return {
     ws,
     messages,
@@ -237,9 +256,25 @@ export function connectFakeAgent(wsBase: string, token: string | null, hello: Re
     next(type, timeoutMs = 15_000) {
       const have = messages.find(m => m.type === type);
       if (have) return Promise.resolve(have);
+      if (closedWith) return Promise.reject(new Error(`no ${type} before the socket closed: ${trail.join(', ')}`));
       return new Promise((resolve, reject) => {
-        const t = setTimeout(() => reject(new Error(`no ${type} within ${timeoutMs} ms`)), timeoutMs);
-        waiters.push({ type, resolve: m => (clearTimeout(t), resolve(m)) });
+        const t = setTimeout(() => {
+          const i = waiters.findIndex(w => w.resolve === done);
+          if (i >= 0) waiters.splice(i, 1);
+          reject(new Error(`no ${type} within ${timeoutMs} ms: ${trail.join(', ') || 'no event of the socket'}; got ${messages.map(m => m.type).join(', ') || 'nothing'}`));
+        }, timeoutMs);
+        const done = (m: FakeAgent['messages'][number]) => {
+          clearTimeout(t);
+          resolve(m);
+        };
+        waiters.push({
+          type,
+          resolve: done,
+          reject: e => {
+            clearTimeout(t);
+            reject(e);
+          },
+        });
       });
     },
   };

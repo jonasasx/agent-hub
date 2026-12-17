@@ -434,7 +434,7 @@ describe('Chat: banners, header and composer', () => {
     const calls = mockFetch({ 'POST /api/sessions/': () => ({ status: 202, body: { session: { ...s, status: 'waiting' } } }) });
     show(s, []);
     expect(screen.getByRole('status')).toHaveTextContent(/Спит с \d\d:\d\d\. Процесс завершён, история на диске/);
-    expect(screen.getByRole('textbox', { name: 'Сообщение' })).toHaveAttribute('placeholder', 'Сообщение поднимет сессию через resume…');
+    expect(screen.getByRole('textbox', { name: 'Сообщение' })).toHaveAttribute('placeholder', 'Сообщение продолжит сессию…');
     await userEvent.click(screen.getByRole('button', { name: 'Продолжить' }));
     expect(calls[0]!.url).toBe(`/api/sessions/${s.id}/wake`);
   });

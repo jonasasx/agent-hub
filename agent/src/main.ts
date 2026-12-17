@@ -18,17 +18,20 @@ async function main(): Promise<void> {
     log.error('unhandled rejection, exiting', { error: reason instanceof Error ? (reason.stack ?? reason.message) : String(reason) });
     process.exit(1);
   });
-  log.info('agent starting', { version: AGENT_VERSION, hub: config.hubUrl, vaultRoot: config.vaultRoot, pid: process.pid });
+  log.info('agent starting', { version: AGENT_VERSION, hub: config.hubUrl, vaultRoot: config.vaultRoot, pid: process.pid, managed: config.managed !== null });
 
   // Claude Code sessions are children of this process: they must not inherit the agent token.
   delete process.env.AGENT_TOKEN;
+  // compute-providers D8: git of the sessions and of the terminal finds the credential socket of the agent by this variable
+  if (config.managed) process.env.AGENT_HUB_RUN_DIR = config.managed.runDir;
 
   // 1.5 (multi-user M4): the login of claude and the macOS protected folders go in hello.
   const claude = await checkClaude({ claudePath: findClaude() }).catch(() => undefined);
   const protectedDirs = checkProtectedDirs();
   log.info('machine checked', { claudeLogin: claude?.login, claudeVersion: claude?.version, protectedDirs });
-  // AGENT_HUB_APP_DIR is set by supervisor.mjs: only then can the agent replace itself (design M5).
-  const appDir = process.send && process.env.AGENT_HUB_APP_DIR ? process.env.AGENT_HUB_APP_DIR : null;
+  // AGENT_HUB_APP_DIR is set by supervisor.mjs: only then can the agent replace itself (design M5). A managed machine never does (compute-providers
+  // «Управляемый режим агента»): its version is the version of its image, and the provider of the pool restarts it, not a supervisor.
+  const appDir = !config.managed && process.send && process.env.AGENT_HUB_APP_DIR ? process.env.AGENT_HUB_APP_DIR : null;
 
   const agent = createAgent({
     hubUrl: config.hubUrl,
@@ -37,6 +40,7 @@ async function main(): Promise<void> {
     claudeProjectsDir: config.claudeProjectsDir,
     stateDir: config.stateDir,
     qwen: config.qwen,
+    managed: config.managed,
     replMaxBytesPerSec: config.replMaxBytesPerSec,
     replHistoryInflight: config.replHistoryInflight,
     log,
@@ -46,7 +50,7 @@ async function main(): Promise<void> {
     onWelcome: () => process.send?.({ type: 'ready', version: AGENT_VERSION }),
     restart: () => stop('update', 10_000),
   });
-  agent.start();
+  await agent.start();
 
   let stopping = false;
   /** Ends the Claude Code processes first: on Windows a child outlives its parent. */
@@ -62,7 +66,7 @@ async function main(): Promise<void> {
   process.on('SIGINT', () => void stop('SIGINT', 10_000));
   // Started by supervisor.mjs (Windows task): when the supervisor is gone (Stop-ScheduledTask terminates it),
   // stop the sessions and exit, so stopping the task leaves no agent and no Claude Code processes behind.
-  if (process.send) process.on('disconnect', () => void stop('supervisor gone', 3000));
+  if (process.send && !config.managed) process.on('disconnect', () => void stop('supervisor gone', 3000));
 }
 
 main().catch((err: unknown) => {

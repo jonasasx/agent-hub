@@ -44,15 +44,15 @@ export function resetLinkProbes(): void {
 
 /**
  * A click on a link of the feed or a document: a folder is revealed in the tree as «В дереве», a file opens in the
- * viewer (a single click is a preview, a double click keeps the tab). A link that looks like neither asks the machine.
+ * viewer in its own tab. A link that looks like neither asks the machine.
  */
-export async function openFileLink(link: FileLink, pin: boolean): Promise<void> {
+export async function openFileLink(link: FileLink): Promise<void> {
   const folder = link.kind === 'dir' || (link.kind === 'unknown' && (await isFolder(link)));
   if (folder) {
     revealInTree(link.runnerId, link.path, link.sessionId, true);
     return;
   }
-  openFileTab(link.runnerId, link.path, { pin, ...(link.sessionId ? { sessionId: link.sessionId } : {}), ...(link.beside ? { beside: link.beside } : {}) });
+  openFileTab(link.runnerId, link.path, { ...(link.sessionId ? { sessionId: link.sessionId } : {}), ...(link.beside ? { beside: link.beside } : {}) });
 }
 
 /** The session that «@ В сообщение» writes to: the last active session of the window; null — there is none. */

@@ -1,11 +1,11 @@
 // Tasks 2.1-2.3: path safety, fs.list and fs.read of the read-only file explorer.
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile, appendFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile, appendFile, readFile, stat, utimes } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { FS_CHUNK_MAX, FS_LIST_LIMIT, FS_TEXT_MAX } from '@agent-hub/shared';
-import { assertBrowsablePath, classifyFile, FsError, isInsideRoot, listFolder, readFileChunk, readFileForView, resolveInside } from './browse.js';
+import { assertBrowsablePath, classifyFile, FsError, isInsideRoot, listFolder, readFileChunk, readFileForView, resolveInside, writeTextFile } from './browse.js';
 
 const code = async (p: Promise<unknown>): Promise<string> => {
   try {
@@ -314,6 +314,88 @@ describe('readFileChunk', () => {
     if (linksWork) {
       expect(await code(readFileChunk(join(root, 'linkfile'), root, 0, 10))).toBe('outside_root');
       expect(await code(readFileChunk(join(root, 'linksecret'), root, 0, 10))).toBe('restricted');
+    }
+  });
+});
+
+describe('writeTextFile', () => {
+  const fresh = async (name: string, content: string | Buffer): Promise<{ path: string; mtimeMs: number }> => {
+    const p = join(root, 'w', name);
+    await mkdir(join(root, 'w'), { recursive: true });
+    await writeFile(p, content);
+    return { path: p, mtimeMs: Math.floor((await stat(p)).mtimeMs) };
+  };
+
+  it('writes the text in place and answers the size and mtime of the written file', async () => {
+    const f = await fresh('note.md', '# old title\nbody that is longer than the new text\n');
+    const r = await writeTextFile(f.path, root, '# new\n', f.mtimeMs);
+    expect(await readFile(f.path, 'utf8')).toBe('# new\n');
+    expect(r.size).toBe(6);
+    expect(r.mtimeMs).toBe(Math.floor((await stat(f.path)).mtimeMs));
+    // the answer is the next starting point: a second save from it goes through
+    await writeTextFile(f.path, root, '# newer\n', r.mtimeMs);
+    expect(await readFile(f.path, 'utf8')).toBe('# newer\n');
+  });
+
+  it('answers conflict and keeps the file when it changed since baseMtimeMs; without baseMtimeMs it overwrites', async () => {
+    const f = await fresh('code.ts', 'const a = 1;\n');
+    await utimes(f.path, new Date(), new Date(f.mtimeMs + 5000));
+    expect(await code(writeTextFile(f.path, root, 'const a = 2;\n', f.mtimeMs))).toBe('conflict');
+    expect(await readFile(f.path, 'utf8')).toBe('const a = 1;\n');
+    await writeTextFile(f.path, root, 'const a = 3;\n', undefined);
+    expect(await readFile(f.path, 'utf8')).toBe('const a = 3;\n');
+  });
+
+  it('keeps the byte order mark of the file and CRLF as sent', async () => {
+    const f = await fresh('bom.txt', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('a\r\nb\r\n')]));
+    await writeTextFile(f.path, root, 'a\r\nc\r\n', f.mtimeMs);
+    const bytes = await readFile(f.path);
+    expect([...bytes.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect(bytes.subarray(3).toString('utf8')).toBe('a\r\nc\r\n');
+    // a text that brings its own mark is not doubled
+    const r = await stat(f.path);
+    await writeTextFile(f.path, root, '\ufeffz\r\n', Math.floor(r.mtimeMs));
+    expect([...(await readFile(f.path))]).toEqual([0xef, 0xbb, 0xbf, 0x7a, 0x0d, 0x0a]);
+  });
+
+  it('writes only an existing text file: not_found, not_file, unsupported for binary and media', async () => {
+    expect(await code(writeTextFile(join(root, 'w', 'absent.md'), root, 'x', undefined))).toBe('not_found');
+    expect(await code(writeTextFile(join(root, 'src'), root, 'x', undefined))).toBe('not_file');
+    expect(await code(writeTextFile(join(root, 'blob.bin'), root, 'x', undefined))).toBe('unsupported');
+    expect(await code(writeTextFile(join(root, 'pic.png'), root, 'x', undefined))).toBe('unsupported');
+    expect(await code(writeTextFile(join(root, 'doc.pdf'), root, 'x', undefined))).toBe('unsupported');
+    expect([...(await readFile(join(root, 'blob.bin')))]).toEqual([0, 1, 2, 3, 0xff, 0xfe]);
+  });
+
+  it('keeps the bounds of reading: restricted, outside_root, invalid_path; a link inside the root writes its target', async () => {
+    expect(await code(writeTextFile(join(root, '.env'), root, 'TOKEN=x', undefined))).toBe('restricted');
+    expect(await code(writeTextFile(join(root, '.ssh', 'config'), root, 'x', undefined))).toBe('restricted');
+    expect(await code(writeTextFile(join(outside, 'secret.txt'), root, 'x', undefined))).toBe('outside_root');
+    expect(await code(writeTextFile(`${join(root, 'src')}/../readme.txt`, root, 'x', undefined))).toBe('invalid_path');
+    expect(await readFile(join(root, '.env'), 'utf8')).toBe('TOKEN=abc');
+    expect(await readFile(join(outside, 'secret.txt'), 'utf8')).toBe('other project');
+    if (linksWork) {
+      expect(await code(writeTextFile(join(root, 'linkfile'), root, 'x', undefined))).toBe('outside_root');
+      expect(await code(writeTextFile(join(root, 'linksecret'), root, 'x', undefined))).toBe('restricted');
+      const target = await fresh('target.txt', 'before');
+      await symlink(target.path, join(root, 'w', 'link.txt'), 'file');
+      await writeTextFile(join(root, 'w', 'link.txt'), root, 'after', undefined);
+      expect(await readFile(target.path, 'utf8')).toBe('after');
+    }
+  });
+
+  it('refuses a text over FS_TEXT_MAX bytes before it opens the file', async () => {
+    const f = await fresh('big.md', 'small');
+    const text = 'я'.repeat(FS_TEXT_MAX / 2 + 1); // two bytes a character: the string is short, the bytes are over
+    expect(await code(writeTextFile(f.path, root, text, f.mtimeMs))).toBe('too_large');
+    expect(await readFile(f.path, 'utf8')).toBe('small');
+  });
+
+  it('the error message carries no path', async () => {
+    try {
+      await writeTextFile(join(root, 'w', 'secret-name.md'), root, 'x', undefined);
+    } catch (error) {
+      expect((error as Error).message).not.toContain('secret-name');
     }
   });
 });

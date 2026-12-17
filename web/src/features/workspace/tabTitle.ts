@@ -4,7 +4,7 @@
  * when two open files share a name).
  */
 import { useStore } from '../../store';
-import { isDraftTab, parseFileTabId } from '../layout/layout';
+import { isDraftTab, parseFileTabId, parseTermTabId } from '../layout/layout';
 import { baseName, parentOf } from '../files/paths';
 import { subTitle } from '../subagents/model';
 import { colorVar } from '../sessions/status';
@@ -17,6 +17,11 @@ export function tabTitle(st: State, sid: string, t: Translator): string {
   const file = parseFileTabId(sid);
   if (file) return baseName(file.path);
   if (isDraftTab(sid)) return t('newSession.title');
+  const term = parseTermTabId(sid);
+  if (term) {
+    const name = st.runners.find(r => r.id === term.machineId)?.name ?? term.machineId;
+    return term.cwd ? t('managed.terminal.tabIn', { name, folder: baseName(term.cwd) }) : t('managed.terminal.tab', { name });
+  }
   if (st.tabKinds[sid] === 'subagent') {
     const sub = st.subagents[sid];
     return sub ? t('workspace.panes.subagentTitle', { title: subTitle(sub) }) : t('workspace.panes.subagentLoading');

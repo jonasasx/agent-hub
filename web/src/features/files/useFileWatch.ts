@@ -28,7 +28,8 @@ interface Watch {
   changeOnFirst: boolean;
   /** The last refresh failed: the next successful poll asks for it again. */
   stale: boolean;
-  onChange: () => void;
+  /** The file changed: `stat` is the answer that saw it, null when the file is gone (change file-editing D7 tells its own save by it). */
+  onChange: (stat: { size: number; mtimeMs: number } | null) => void;
 }
 
 export function useFileWatch({ runnerId, path, sessionId, enabled, baseline, changeOnFirst, stale, onChange }: Watch): void {
@@ -64,13 +65,13 @@ export function useFileWatch({ runnerId, path, sessionId, enabled, baseline, cha
         const base = baselineRef.current;
         if (last === null) {
           last = st;
-          if (changeOnFirst || (base !== null && base !== st.mtimeMs)) cb.current();
+          if (changeOnFirst || (base !== null && base !== st.mtimeMs)) cb.current(st);
         } else if (st.mtimeMs !== last.mtimeMs || st.size !== last.size) {
           last = st;
-          cb.current();
+          cb.current(st);
         } else if (staleRef.current) {
           // the screen is older than the file and nothing new happened: try the read again, less and less often
-          cb.current();
+          cb.current(st);
           delay = Math.min(delay * 2, WATCH_MAX_BACKOFF_MS);
         }
       } catch (err) {
@@ -83,7 +84,7 @@ export function useFileWatch({ runnerId, path, sessionId, enabled, baseline, cha
         // the file is gone: show it once (the viewer says «Файл не найден»), then wait for it to come back
         if (code === 'not_found' && last !== null) {
           last = null;
-          cb.current();
+          cb.current(null);
         }
         delay = Math.min(delay * 2, WATCH_MAX_BACKOFF_MS);
       } finally {

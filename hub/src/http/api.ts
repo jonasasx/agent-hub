@@ -46,6 +46,7 @@ import {
   type SubagentView,
   type SubagentsResponse,
   type UserProjectView,
+  type RunnerView,
   pathFitsPlatform,
   platformOfHome,
   type SessionContextResponse,
@@ -94,6 +95,10 @@ export function registerApi(
     /** Tests: limits and timeouts of the file explorer routes. */
     files?: Partial<FsRouteOptions>;
     /** The hub's agent build version («устарела», spec runner-enrollment). */ latestAgent: () => string | null;
+    /** compute-providers D3: the managed machines of the user (the sidebar lists them with the others). */
+    managedRunners?: (userId: string) => Promise<RunnerView[]>;
+    /** compute-providers: may the user use this runner now — false for a managed machine of a pool that no longer admits him (true for any other). */
+    runnerAllowed?: (userId: string, runnerId: string) => Promise<boolean>;
   },
 ): void {
   const { db, sessions, handoff, utility, agents, latestAgent, detection } = deps;
@@ -140,7 +145,7 @@ export function registerApi(
     }
   });
 
-  registerFileRoutes(app, { db, agents, ...(deps.files ? { options: deps.files } : {}) });
+  registerFileRoutes(app, { db, agents, ...(deps.files ? { options: deps.files } : {}), ...(deps.runnerAllowed ? { runnerAllowed: deps.runnerAllowed } : {}) });
 
   app.post('/api/sessions/:id/project-suggestion', async req => {
     const { id } = parse(z.object({ id: z.uuid() }), req.params);
@@ -363,7 +368,7 @@ export function registerApi(
     const userId = req.user!.id;
     const q = parse(cronFlag, req.query);
     // Requirement: Экран «Машины» — the sidebar runners carry `outdated` too (the web overlays them on /api/runners).
-    const runners = await listRunnerViews(db, userId, { latestAgent: latestAgent() });
+    const runners = [...(await listRunnerViews(db, userId, { latestAgent: latestAgent() })), ...((await deps.managedRunners?.(userId)) ?? [])];
     const online = new Set(runners.filter(r => r.online).map(r => r.id));
     const nowRows = await selectSessions(db)
       .where('s.user_id', '=', userId)
@@ -718,14 +723,17 @@ export function registerApi(
     return subagentEventsPage(db, run, q.before, q.limit);
   });
 
+  // compute-providers D4: a message to a session of a sleeping managed machine is taken at once — `status: 'waking'`, it goes after the machine connects
   app.post('/api/sessions/:id/messages', async (req, reply) => {
     const b = parse(sendMessageRequestSchema, req.body);
-    return reply.code(202).send({ session: await sessions.sendMessage(req.user!.id, (req.params as { id: string }).id, b) });
+    const r = await sessions.sendMessageEx(req.user!.id, (req.params as { id: string }).id, b);
+    return reply.code(202).send({ session: r.session, ...(r.waking ? { status: 'waking' } : {}) });
   });
 
   app.post('/api/sessions/:id/wake', async (req, reply) => {
     const b = parse(wakeRequestSchema, req.body);
-    return reply.code(202).send({ session: await sessions.wake(req.user!.id, (req.params as { id: string }).id, b.force === true) });
+    const r = await sessions.wakeEx(req.user!.id, (req.params as { id: string }).id, b.force === true);
+    return reply.code(202).send({ session: r.session, ...(r.waking ? { status: 'waking' } : {}) });
   });
 
   app.post('/api/sessions/:id/interrupt', async (req, reply) => {

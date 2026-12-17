@@ -14,6 +14,7 @@ import workspace from './workspace.js';
 import hub from './hub.js';
 import desktop from './desktop.js';
 import utility from './utility.js';
+import managed from './managed.js';
 
 import type { Dict } from '../../index.js';
 
@@ -33,4 +34,5 @@ export default {
   ...hub,
   ...desktop,
   ...utility,
+  ...managed,
 } satisfies Dict;

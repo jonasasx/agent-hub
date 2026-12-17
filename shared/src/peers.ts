@@ -11,9 +11,12 @@ export const PEERS_TOOLS = {
   projects: 'projects_list',
   projectCreate: 'project_create',
   projectUpdate: 'project_update',
+  /** compute-providers D9: the home repository of the owner (hub 1.27+). */
+  homeRepoGet: 'home_repo_get',
+  homeRepoSet: 'home_repo_set',
 } as const;
 /** Read-only tools: allowed without a permission request (design D7, agent-project-tools D5). */
-export const PEERS_READ_TOOL_NAMES: readonly string[] = [PEERS_TOOLS.list, PEERS_TOOLS.get, PEERS_TOOLS.projects].map(t => `mcp__${PEERS_SERVER_NAME}__${t}`);
+export const PEERS_READ_TOOL_NAMES: readonly string[] = [PEERS_TOOLS.list, PEERS_TOOLS.get, PEERS_TOOLS.projects, PEERS_TOOLS.homeRepoGet].map(t => `mcp__${PEERS_SERVER_NAME}__${t}`);
 
 export interface PeerEnvelope {
   from: string;

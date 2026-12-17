@@ -58,7 +58,6 @@ export default {
   'workspace.panes.subagentTitle': '하위 에이전트 · {title}',
   'workspace.panes.subagentLoading': '하위 에이전트…',
   'workspace.panes.loading': '불러오는 중…',
-  'workspace.panes.previewHint': '미리보기입니다. 더블클릭하면 유지됩니다',
   'workspace.panes.subagentOf': '세션 “{title}”의 하위 에이전트',
   'workspace.panes.removeTab': '탭에서 제거: {title}',
   'workspace.panes.tabList': '창의 탭',

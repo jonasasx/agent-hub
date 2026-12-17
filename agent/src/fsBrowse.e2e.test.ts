@@ -1,6 +1,6 @@
 // Tasks 2.4 and 8.2 (change `tool-windows-file-explorer`): a real agent behind a real hub. A browser request for a folder or a file goes
 // hub (owner check, root) -> agent (fs.list / fs.read) -> disk and back, including the refusals: `..`, a link out of the root, `.ssh`.
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -30,6 +30,7 @@ describe('file explorer end to end (hub + real agent)', () => {
     mkdirSync(outside);
     writeFileSync(join(base, 'README.md'), '# Title\n\ntext\n');
     writeFileSync(join(base, 'docs', 'a.txt'), 'plain a');
+    writeFileSync(join(base, 'edit.md'), '# Draft\r\nline\r\n');
     writeFileSync(join(base, 'pic.png'), PNG);
     writeFileSync(join(base, 'doc.pdf'), PDF);
     writeFileSync(join(base, 'blob.bin'), Buffer.from([0, 1, 2, 3, 0, 255]));
@@ -157,5 +158,38 @@ describe('file explorer end to end (hub + real agent)', () => {
       expect(r.body).not.toContain('PRIVATE');
       expect(r.body).not.toContain('SECRET=1');
     }
+  });
+  // change file-editing: the browser saves the editor text, the agent writes the file in place; a stale base is a conflict
+  const put = (path: string, body: unknown) =>
+    t.hub.app.inject({
+      method: 'PUT',
+      url: `/api/runners/hp/fs/file?sessionId=${sessionId}&path=${enc(path)}`,
+      payload: body as object,
+      cookies: { ah_session: cookie },
+      headers: { 'sec-fetch-site': 'same-origin', origin: PUBLIC_URL },
+    });
+
+  it('writes a file of the session and answers its new mtime; a stale base is 409 conflict and the file stays', async () => {
+    const path = join(base, 'edit.md');
+    const read = await get('file', path);
+    const mtime = Number(read.headers['x-file-mtime']);
+    const saved = await put(path, { text: '# Draft\r\nedited\r\n', baseMtimeMs: mtime });
+    expect(saved.statusCode).toBe(200);
+    const body = saved.json() as { size: number; mtimeMs: number };
+    expect(readFileSync(path, 'utf8')).toBe('# Draft\r\nedited\r\n');
+    expect(body).toEqual({ size: statSync(path).size, mtimeMs: Math.floor(statSync(path).mtimeMs) });
+    const stale = await put(path, { text: 'lost', baseMtimeMs: body.mtimeMs - 1000 });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error).toBe('conflict');
+    expect(readFileSync(path, 'utf8')).toBe('# Draft\r\nedited\r\n');
+  });
+
+  it('does not write a secret, a binary file, a missing file or a file outside the root', async () => {
+    expect((await put(join(base, '.env'), { text: 'SECRET=2' })).statusCode).toBe(403);
+    expect(readFileSync(join(base, '.env'), 'utf8')).toBe('SECRET=1');
+    expect((await put(join(base, 'blob.bin'), { text: 'x' })).statusCode).toBe(415);
+    expect((await put(join(base, 'docs', 'new.md'), { text: 'x' })).statusCode).toBe(404);
+    expect((await put(join(outside, 'leak.txt'), { text: 'x' })).statusCode).toBe(403);
+    expect(readFileSync(join(outside, 'leak.txt'), 'utf8')).toBe('outside the root');
   });
 });

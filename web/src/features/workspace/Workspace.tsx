@@ -4,27 +4,47 @@
  * Requirements (workspace-ui): Мои вкладки (incl. «Закрытие вкладки колёсиком»); Сплит перетаскиванием; Место
  * вставки на полосе вкладок; Разделитель и закрытие панели; Одно окно и Вернуть разделение; Телефонный режим.
  */
-import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { useStore } from '../../store';
 import { Chat, SubagentChat, ModeModelMenu } from '../chat/Chat';
 import { SessionTitle } from '../chat/SessionTitle';
 import { Glyph } from '../sessions/Glyph';
 import { colorVar, displayStatus, runnerIndex, statusText, tabNeedsGlyph } from '../sessions/status';
-import { insertSlot, isDraftTab, isFileTab, leaves, parseFileTabId, slotTarget, topRight, zoneBox, zoneHint, zoneOf, type InsertSlot, type LayoutNode, type Zone } from '../layout/layout';
+import {
+  insertSlot,
+  isDraftTab,
+  isFileTab,
+  isTermTab,
+  leaves,
+  parseFileTabId,
+  parseTermTabId,
+  slotTarget,
+  topRight,
+  zoneBox,
+  zoneHint,
+  zoneOf,
+  type InsertSlot,
+  type LayoutNode,
+  type Zone,
+} from '../layout/layout';
 import { FileIcon, nameKind } from '../files/fileIcons';
 import { FileViewer } from '../files/FileViewer';
-import { useFiles } from '../files/filesStore';
-import { activateTab, closePane, closeTab, dropSplit, dropToPane, focusPane, openDraft, pinFileTab, setRatio, toggleSingle } from './actions';
+import { activateTab, closePane, closeTab, dropSplit, dropToPane, focusPane, openDraft, setRatio, toggleSingle } from './actions';
 import { backToList } from './phoneHistory';
-import { useTabTitle } from './tabTitle';
+import { tabTitle, useTabTitle } from './tabTitle';
+import { TERM_PHASE_DOT, TERM_PHASE_TEXT, useTermPhase } from '../managed/termPhase';
 import { DraftView } from '../newSession/DraftView';
 import { baseName } from '../files/paths';
+import { runnerSupportsWrite } from '../files/source';
 import { StripThumb, TabList, useTabStrip } from './TabList';
 import { SUBAGENT_STATUS_LABEL, subStatus, subTitle } from '../subagents/model';
 import { SubStatusDot } from '../subagents/SubagentViews';
 import { hubText, useT } from '../../i18n';
 import { ProviderIcon } from '../chat/ProviderIcon';
 import { PROVIDER_LABELS } from '@agent-hub/shared';
+
+// xterm.js is loaded with the first terminal tab, not with the app (compute-providers D7)
+const TerminalView = lazy(() => import('../managed/TerminalView').then(m => ({ default: m.TerminalView })));
 
 const ICON_SINGLE = (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
@@ -69,11 +89,16 @@ function Tab({ sid, paneId, index, active, keyed, dropCls }: { sid: string; pane
   const idx = runnerIndex(runners);
   const st = s ? displayStatus(s, idx) : null;
   // a subagent's tab (change `subagents` S9): «Субагент · <описание>»
-  // a file tab (change tool-windows-file-explorer): the file name, italic while it is a preview
+  // a file tab (change tool-windows-file-explorer): the file name
   const file = parseFileTabId(sid);
-  const preview = useFiles(f => !!file && !f.pinned.includes(sid));
   const fileMachine = useStore(st => (file ? st.runners.find(r => r.id === file.runnerId)?.name : undefined));
   const { title, fileHint } = useTabTitle(sid);
+  // compute-providers, UI review 1: a terminal tab shows the state of its terminal and the full name of the machine in its tooltip
+  const term = parseTermTabId(sid);
+  const termPhase = useTermPhase(x => (term ? x.phases[sid] : undefined));
+  const termMachine = useStore(st => (term ? (st.runners.find(r => r.id === term.machineId)?.name ?? term.machineId) : undefined));
+  const termReason = useTermPhase(x => (term ? x.reasons[sid] : undefined));
+  const termState = termPhase ? t(termPhase === 'closed' && termReason ? termReason : TERM_PHASE_TEXT[termPhase]) : null;
   const close = (e: MouseEvent) => {
     e.stopPropagation();
     closeTab(sid);
@@ -89,12 +114,12 @@ function Tab({ sid, paneId, index, active, keyed, dropCls }: { sid: string; pane
   };
   return (
     <div
-      className={`tab${active ? ' active' : ''}${s?.spawnedBy ? ' hub-child' : ''}${file ? ' file' : ''}${file && preview ? ' preview' : ''}${dropCls}`}
+      className={`tab${active ? ' active' : ''}${s?.spawnedBy ? ' hub-child' : ''}${file ? ' file' : ''}${dropCls}`}
       role="tab"
       tabIndex={0}
       aria-selected={active}
       // the name is the title (and the status when the tab shows a status icon), not the icon and the close button
-      aria-label={s && st && tabNeedsGlyph(s, idx) ? `${title}, ${statusText(s, st)}` : subGlyph && subSt ? `${title}, ${SUBAGENT_STATUS_LABEL[subSt]}` : title}
+      aria-label={s && st && tabNeedsGlyph(s, idx) ? `${title}, ${statusText(s, st)}` : subGlyph && subSt ? `${title}, ${SUBAGENT_STATUS_LABEL[subSt]}` : termState ? `${title}, ${termState}` : title}
       data-sid={sid}
       draggable
       onDragStart={e => startTabDrag(e, sid)}
@@ -102,13 +127,14 @@ function Tab({ sid, paneId, index, active, keyed, dropCls }: { sid: string; pane
       style={{ '--gc': colorVar((s ?? parent)?.project.colorKey) } as CSSProperties}
       title={
         file
-          ? `${fileMachine ?? file.runnerId} · ${file.path}${preview ? ` — ${t('workspace.panes.previewHint')}` : ''}`
-          : s && st
-            ? `${s.title} · ${hubText(s.project.title, s.project.i18n)} · ${statusText(s, st)}${s.spawnedBy ? ` · ${t('workspace.panes.subagentOf', { title: s.spawnedBy.title })}` : ''}`
-            : title
+          ? `${fileMachine ?? file.runnerId} · ${file.path}`
+          : term
+            ? [t('managed.menu.terminal'), termMachine, term.cwd ?? t('managed.terminal.home'), termState].filter(Boolean).join(' · ')
+            : s && st
+              ? `${s.title} · ${hubText(s.project.title, s.project.i18n)} · ${statusText(s, st)}${s.spawnedBy ? ` · ${t('workspace.panes.subagentOf', { title: s.spawnedBy.title })}` : ''}`
+              : title
       }
       onClick={() => activateTab(paneId, sid)}
-      onDoubleClick={file ? () => pinFileTab(sid) : undefined}
       onKeyDown={onKey}
       // Requirement: Мои вкладки — scenario «Закрытие вкладки колёсиком»: no autoscroll, the session is not opened.
       onMouseDown={e => {
@@ -123,7 +149,7 @@ function Tab({ sid, paneId, index, active, keyed, dropCls }: { sid: string; pane
     >
       {s && st && tabNeedsGlyph(s, idx) && <Glyph status={st} unread={s.unread} label={statusText(s, st)} />}
       {subGlyph && subSt && <SubStatusDot status={subSt} />}
-      {file ? <FileIcon kind={nameKind(file.path)} /> : <span className="pdot" />}
+      {file ? <FileIcon kind={nameKind(file.path)} /> : termPhase ? <span className={`tw-st ${TERM_PHASE_DOT[termPhase]}`} aria-hidden="true" /> : <span className="pdot" />}
       {s?.provider && (
         <span className="provider-badge" title={t('chat.head.providerBadge', { provider: PROVIDER_LABELS[s.provider] })}>
           <ProviderIcon provider={s.provider} size={16} />
@@ -241,6 +267,7 @@ function Leaf({ paneId, multi, phone }: { paneId: string; multi: boolean; phone:
   const session = useStore(st => (pane?.active && !st.tabKinds[pane.active] ? st.sessions[pane.active] : undefined));
   const fileId = pane?.active && isFileTab(pane.active) ? pane.active : null;
   const draftId = pane?.active && isDraftTab(pane.active) ? pane.active : null;
+  const termId = pane?.active && isTermTab(pane.active) ? pane.active : null;
   const subId = useStore(st => (pane?.active && st.tabKinds[pane.active] === 'subagent' ? pane.active : null));
   const dragSid = useStore(st => st.dragSid);
   const paneCount = useStore(st => leaves(st.ws.layout).length);
@@ -282,6 +309,10 @@ function Leaf({ paneId, multi, phone }: { paneId: string; multi: boolean; phone:
         <DraftView key={draftId} draftId={draftId} paneId={paneId} />
       ) : fileId ? (
         <FileViewer key={fileId} tabId={fileId} />
+      ) : termId ? (
+        <Suspense fallback={<div className="empty">{t('managed.terminal.loading')}</div>}>
+          <TerminalView key={termId} tabId={termId} />
+        </Suspense>
       ) : subId ? (
         <SubagentChat key={subId} id={subId} />
       ) : session ? (
@@ -379,6 +410,10 @@ function PhoneBar() {
   // a file over the list (task 7.2): the file name, the machine under it
   const activeId = useStore(st => st.ws.panes[st.ws.focus]?.active);
   const file = activeId ? parseFileTabId(activeId) : null;
+  const sessionWhere = s ? [runnerIndex(runners)[s.runnerId]?.name ?? s.runnerId, s.cwd].filter(Boolean).join(' · ') : '';
+  const fileRunner = file ? runners.find(r => r.id === file.runnerId) : undefined;
+  // «только чтение» only when the file cannot be edited: an agent without fs.write, a picture or a PDF (change file-editing)
+  const fileReadOnly = !!file && (!fileRunner || !runnerSupportsWrite(fileRunner) || ['img', 'pdf', 'bin'].includes(nameKind(file.path)));
   // UI review M10: status as a glyph next to the title, mode and model behind «⋯»; the fork button comes with M4
   return (
     <div className="mbar">
@@ -393,23 +428,32 @@ function PhoneBar() {
             <span className="fx-mt-file">
               <span className="nm">{baseName(file.path)}</span>
               <small>
-                {runners.find(r => r.id === file.runnerId)?.name ?? file.runnerId} · {t('workspace.panes.readOnly')}
+                {fileRunner?.name ?? file.runnerId}
+                {fileReadOnly ? ` · ${t('workspace.panes.readOnly')}` : null}
               </small>
             </span>
           </>
         ) : s && !sub ? (
           <>
-            <SessionTitle sessionId={s.id} title={s.title} />
-            {/* the phone has no chat head: the mark of the session's provider is shown here */}
-            {s.provider && (
-              <span className="provider-badge" title={t('chat.head.providerBadge', { provider: PROVIDER_LABELS[s.provider] })}>
-                <ProviderIcon provider={s.provider} size={16} />
+            {/* re-review N5: the phone has no chat head — the second line says where the session runs, «<машина> · <папка>» */}
+            <span className="fx-mt-file mt-sess">
+              <span className="mt-sess-row">
+                <SessionTitle sessionId={s.id} title={s.title} />
+                {/* the phone has no chat head: the mark of the session's provider is shown here */}
+                {s.provider && (
+                  <span className="provider-badge" title={t('chat.head.providerBadge', { provider: PROVIDER_LABELS[s.provider] })}>
+                    <ProviderIcon provider={s.provider} size={16} />
+                  </span>
+                )}
               </span>
-            )}
+              <small className="mt-where" title={sessionWhere}>
+                {sessionWhere}
+              </small>
+            </span>
           </>
         ) : (
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {sub ? t('workspace.panes.subagentTitle', { title: subTitle(sub) }) : activeId && isDraftTab(activeId) ? t('newSession.title') : ''}
+            {sub ? t('workspace.panes.subagentTitle', { title: subTitle(sub) }) : activeId && (isDraftTab(activeId) || isTermTab(activeId)) ? tabTitle(useStore.getState(), activeId, t) : ''}
           </span>
         )}
       </span>

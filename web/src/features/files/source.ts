@@ -5,7 +5,7 @@
  * its root is the `cwd`; a machine chip has the home folder (`homeDir`) as the root; «↑» lifts the session root one
  * level but never above the home folder, and is off at the home folder and in the machine mode.
  * Requirement: Совместимость со старым агентом — a machine without `fs.browse` is shown with «Обновите агента»; without
- * `fs.download` (change file-download) the «Скачать» buttons are dimmed.
+ * `fs.download` (change file-download) the «Скачать» buttons are dimmed, without `fs.write` (change file-editing) «Правка» is.
  */
 import type { RunnerView, SessionView } from '../../api/types';
 import { hubText } from '../../i18n';
@@ -40,6 +40,18 @@ export function runnerSupportsDownload(r: Pick<RunnerView, 'id' | 'protocolVersi
   if (!m) return true;
   const major = Number(m[1]);
   return major > 1 || (major === 1 && Number(m[2]) >= DOWNLOAD_PROTOCOL_MINOR);
+}
+
+/** The first protocol version with the capability `fs.write` (shared WRITE_PROTOCOL, change file-editing). */
+export const WRITE_PROTOCOL_MINOR = 26;
+
+/** A machine that can write a file of the editor; the same hint by version as `runnerSupportsFiles`. */
+export function runnerSupportsWrite(r: Pick<RunnerView, 'id' | 'protocolVersion'>, outdated: Record<string, boolean> = {}): boolean {
+  if (!runnerSupportsFiles(r, outdated)) return false;
+  const m = /^(\d+)\.(\d+)/.exec(r.protocolVersion ?? '');
+  if (!m) return true;
+  const major = Number(m[1]);
+  return major > 1 || (major === 1 && Number(m[2]) >= WRITE_PROTOCOL_MINOR);
 }
 
 export interface Source {

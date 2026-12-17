@@ -73,7 +73,7 @@ describe('links to files in the feed', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it('an absolute Windows path opens a preview tab of the session machine with the session root', async () => {
+  it('an absolute Windows path opens a tab of the session machine with the session root', async () => {
     const s = session();
     show(s, 'Готово: [AGENTS.md](C:\\Users\\alice\\vault\\.claude\\AGENTS.md)');
     const link = screen.getByRole('link', { name: 'AGENTS.md' });
@@ -82,18 +82,16 @@ describe('links to files in the feed', () => {
     await userEvent.click(link);
     const id = 'file:x1:C:\\Users\\alice\\vault\\.claude\\AGENTS.md';
     expect(tabs()).toContain(id);
-    expect(useFiles.getState().pinned).toEqual([]);
     expect(useFiles.getState().tabSession[id]).toBe(s.id);
   });
 
-  it('a middle click on a Codex path with a leading slash opens the preview tab, not an address of the hub', async () => {
+  it('a middle click on a Codex path with a leading slash opens the file tab, not an address of the hub', async () => {
     show(session(), 'Отчёт: [status-max.md](/C:/Users/alice/work/status-max.md)');
     const link = screen.getByRole('link', { name: 'status-max.md' });
     const ev = new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 });
     link.dispatchEvent(ev);
     expect(ev.defaultPrevented).toBe(true);
     await vi.waitFor(() => expect(tabs()).toContain('file:x1:C:\\Users\\alice\\work\\status-max.md'));
-    expect(useFiles.getState().pinned).toEqual([]);
   });
 
   it('a right-button auxclick keeps the browser menu', () => {
@@ -118,23 +116,23 @@ describe('links to files in the feed', () => {
     expect(tabs()).toContain('file:x1:C:\\Users\\alice\\vault\\INDEX.md');
   });
 
-  it('a double click keeps the tab', async () => {
-    show(session(), '[a](docs/a.md)');
-    await userEvent.dblClick(screen.getByRole('link', { name: 'a' }));
-    expect(useFiles.getState().pinned).toEqual(['file:x1:C:\\Users\\alice\\vault\\docs\\a.md']);
+  it('two links in a row open two tabs; a double click opens one tab (change file-tabs-no-preview)', async () => {
+    show(session(), '[a](docs/a.md) [b](docs/b.md)');
+    await userEvent.click(screen.getByRole('link', { name: 'a' }));
+    await userEvent.dblClick(screen.getByRole('link', { name: 'b' }));
+    await vi.waitFor(() => expect(tabs().filter(t => t.startsWith('file:'))).toEqual(['file:x1:C:\\Users\\alice\\vault\\docs\\a.md', 'file:x1:C:\\Users\\alice\\vault\\docs\\b.md']));
   });
 
-  it('with two panes the file opens beside the chat, the chat stays on screen and a double click keeps the tab', async () => {
+  it('with two panes the file opens beside the chat, the chat stays on screen', async () => {
     const s = session();
     useStore.setState({ ws: split(emptyWorkspace([s.id, 'other']), 'other', 'p1', 'right').ws });
     show(s, '[a](docs/a.md)');
     const id = 'file:x1:C:\\Users\\alice\\vault\\docs\\a.md';
-    await userEvent.dblClick(screen.getByRole('link', { name: 'a' }));
+    await userEvent.click(screen.getByRole('link', { name: 'a' }));
     const ws = useStore.getState().ws;
     expect(ws.panes.p1!.active).toBe(s.id);
     expect(ws.panes[ws.focus]!.active).toBe(id);
     expect(ws.focus).not.toBe('p1');
-    expect(useFiles.getState().pinned).toEqual([id]);
   });
 
   it('a file outside the session folder is opened without the session (home root)', async () => {

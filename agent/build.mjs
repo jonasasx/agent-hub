@@ -1,6 +1,6 @@
 // Bundles the agent into dist/agent.mjs. The Agent SDK stays external: it ships a native Claude Code
 // binary per platform, installed next to the bundle by the installer (`npm install --omit=dev` in the app dir).
-import { readFile, writeFile, mkdir, copyFile, rm } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, copyFile, rm, chmod } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -56,6 +56,13 @@ const manifest = {
 };
 await writeFile(new URL('./dist/package.json', import.meta.url), JSON.stringify(manifest, null, 2) + '\n');
 await copyFile(new URL('./scripts/s4u-check.mjs', import.meta.url), new URL('./dist/s4u-check.mjs', import.meta.url));
+// compute-providers D8: the git credential helper of a managed machine — the script and the command /etc/gitconfig names (bin/ of the app).
+// node-pty (D7) is not in the manifest: ordinary machines never offer a terminal; the image of managed machines installs it at the version of
+// agent/package.json (deploy/runner/Dockerfile), and the agent loads it lazily.
+await copyFile(new URL('./scripts/git-credential-agent-hub.mjs', import.meta.url), new URL('./dist/git-credential-agent-hub.mjs', import.meta.url));
+await mkdir(new URL('./dist/bin/', import.meta.url), { recursive: true });
+await copyFile(new URL('./scripts/git-credential-agent-hub', import.meta.url), new URL('./dist/bin/git-credential-agent-hub', import.meta.url));
+await chmod(new URL('./dist/bin/git-credential-agent-hub', import.meta.url), 0o755);
 console.log(`agent ${pkg.version} bundled to dist/agent.mjs`);
 
 // release/agent-<version>.tgz: the build the hub serves at /agent/ (its default AGENT_DIST_DIR, the Docker image copies

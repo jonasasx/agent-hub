@@ -9,14 +9,12 @@ import { useStore } from '../../store';
 import { isFileTab, parseFileTabId } from '../layout/layout';
 import { activateTab, closeTab } from '../workspace/actions';
 import { FileIcon, nameKind } from './fileIcons';
-import { useFiles } from './filesStore';
 import { baseName, parentOf } from './paths';
 
 export function PhoneFileTabs() {
   const t = useT();
   const ws = useStore(s => s.ws);
   const runners = useStore(s => s.runners);
-  const pinned = useFiles(s => s.pinned);
   const rows: Array<{ id: string; pane: string; runnerId: string; path: string }> = [];
   for (const pane of Object.values(ws.panes)) {
     for (const id of pane.tabs) {
@@ -36,7 +34,7 @@ export function PhoneFileTabs() {
         const folder = baseName(parentOf(r.path) ?? '');
         return (
           <div key={r.id} className="fx-ph-row">
-            <button type="button" className={`fx-ph-open${pinned.includes(r.id) ? '' : ' preview'}`} onClick={() => activateTab(r.pane, r.id)}>
+            <button type="button" className="fx-ph-open" onClick={() => activateTab(r.pane, r.id)}>
               <FileIcon kind={nameKind(baseName(r.path))} />
               <span className="tx">
                 <span className="nm">{baseName(r.path)}</span>

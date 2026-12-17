@@ -73,7 +73,11 @@ const SessionRow = memo(function SessionRow({ s, runners, shown, ago, showRunner
           RC
         </span>
       )}
-      {showRunner && <span className="rn">{runner}</span>}
+      {showRunner && (
+        <span className="rn" title={runner}>
+          {runner}
+        </span>
+      )}
       <span className="meta">{ago}</span>
     </button>
   );
@@ -156,6 +160,9 @@ export function SessionsList() {
               type="button"
               className={`srow${shownIn(ws, s.id) ? ' active' : ''}`}
               style={{ '--gc': colorVar(s.project.colorKey) } as CSSProperties}
+              // the title and the line under it are cut with an ellipsis: the tooltip reads them whole
+              title={`${s.title}
+${hubText(s.project.title, s.project.i18n)} · ${idx[s.runnerId]?.name ?? s.runnerId} · ${statusText(s, st)}`}
               draggable
               onDragStart={e => startDrag(e, s.id)}
               onDragEnd={endDrag}
@@ -166,8 +173,13 @@ export function SessionsList() {
               </span>
               <span className="title">
                 {s.title}
+                {/* design re-review 3: the project and the machine give way, the status is never cut */}
                 <span className="now-sub">
-                  {hubText(s.project.title, s.project.i18n)} · {idx[s.runnerId]?.name ?? s.runnerId} · {statusText(s, st)}
+                  <span className="ns-cut">{hubText(s.project.title, s.project.i18n)}</span>
+                  {' · '}
+                  <span className="ns-cut ns-m">{idx[s.runnerId]?.name ?? s.runnerId}</span>
+                  {' · '}
+                  <span className="ns-st">{statusText(s, st)}</span>
                 </span>
               </span>
               <ProviderMark provider={s.provider} />

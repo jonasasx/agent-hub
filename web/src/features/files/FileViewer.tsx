@@ -1,11 +1,13 @@
 /**
  * The viewer of a file tab (change tool-windows-file-explorer, tasks 6.5/6.6/6.8). Markup after
  * docs/prototypes/file-explorer.html (`fileView`): breadcrumbs, the meta, the tools of the class, «В дереве», «@ В сообщение»,
- * copy, «Скачать» (change file-download), «только чтение». The file is shown by its class: picture, PDF (a lazy chunk), Markdown, text; the binary class,
- * a file over the limit, an offline machine and the errors have their own states.
+ * copy, «Скачать» (change file-download), «Правка» with autosave (change file-editing) or «только чтение». The file is shown by its class:
+ * picture, PDF (a lazy chunk), Markdown, text; the binary class, a file over the limit, an offline machine and the errors have their own states.
+ * The edit mode keeps its pane mounted whatever the machine does (the text is never dropped) and survives a switch of tabs.
  * Requirement (file-explorer): Просмотрщик; Крошки и действия над файлом; Машина не в сети и ошибки; Скачивание файла.
+ * Requirement (file-editing): Режим правки текстового файла; Автосохранение; Конфликт с изменением на машине.
  */
-import { lazy, Suspense, useCallback, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useMemo, useRef, useState } from 'react';
 import { useT } from '../../i18n';
 import { useStore } from '../../store';
 import { formatBytes } from '../images/format';
@@ -13,10 +15,12 @@ import { parseFileTabId } from '../layout/layout';
 import { Breadcrumbs } from './Breadcrumbs';
 import { copyPath, insertMention, revealInTree } from './fileActions';
 import { ICON_COPY, ICON_FOLDER_BTN, nameKind } from './fileIcons';
+import { EditPane, type EditPaneApi } from './EditPane';
 import { DownloadButton, HtmlView, ImageView, MarkdownView, TextView, TooLarge, Unsupported, ViewerEmpty, type DownloadTarget, type ImageZoom } from './fileViews';
 import { useFiles } from './filesStore';
 import { baseName } from './paths';
-import { runnerSupportsDownload } from './source';
+import { runnerSupportsDownload, runnerSupportsWrite } from './source';
+import type { EditStatus } from './useFileEditor';
 import { useFileContent } from './useFileContent';
 import { useFileWatch } from './useFileWatch';
 import { useLastSessionId } from './useSource';
@@ -29,6 +33,20 @@ const ZOOMS: Array<[ImageZoom, 'files.viewer.fit' | 'files.viewer.zoom100' | 'fi
   ['2', 'files.viewer.zoom200'],
 ];
 const PDF_STEP = 0.2;
+
+/** Tabs in the edit mode: a hidden tab is not mounted, the mode comes back with it. */
+const editingTabs = new Set<string>();
+
+/** Tests start with no tab in the edit mode. */
+export function resetEditingTabs(): void {
+  editingTabs.clear();
+}
+
+const SAVE_LABEL: Record<Exclude<EditStatus, 'error' | 'conflict' | 'gone'>, 'files.edit.saved' | 'files.edit.dirty' | 'files.edit.saving'> = {
+  saved: 'files.edit.saved',
+  dirty: 'files.edit.dirty',
+  saving: 'files.edit.saving',
+};
 
 export function FileViewer({ tabId }: { tabId: string }) {
   const t = useT();
@@ -48,7 +66,35 @@ function Viewer({ tabId, runnerId, path }: { tabId: string; runnerId: string; pa
   const target = useStore(st => (lastSession ? st.sessions[lastSession]?.title : undefined));
   const online = !!runner?.online;
   const { state, reload, refresh, version, mtimeMs, stale, imageFailed } = useFileContent(runnerId, path, sessionId, online);
-  // the file changed on the machine: show the new content in place (change file-live-refresh)
+  // the edit mode starts from the text and the mtime on the screen and keeps them while it lasts (change file-editing)
+  const [edit, setEdit] = useState<{ text: string; mtimeMs: number | null } | null>(null);
+  const [save, setSave] = useState<{ status: EditStatus; error: string }>({ status: 'saved', error: '' });
+  const editApi = useRef<EditPaneApi>(null);
+  const canWrite = online && !!runner && runnerSupportsWrite(runner, { [runnerId]: outdated });
+  const editable = state.status === 'text';
+  if (!edit && editable && editingTabs.has(tabId)) setEdit({ text: state.text, mtimeMs });
+  const startEdit = () => {
+    if (state.status !== 'text') return;
+    editingTabs.add(tabId);
+    setSave({ status: 'saved', error: '' });
+    setEdit({ text: state.text, mtimeMs });
+  };
+  const finishEdit = async () => {
+    // the mode stays while the text is not on the machine: a failed save, a conflict or a file gone keep the editor and its text
+    if (editApi.current && !(await editApi.current.flush())) return;
+    editingTabs.delete(tabId);
+    setEdit(null);
+    refresh();
+  };
+  const onSaveStatus = useCallback((status: EditStatus, error: string) => setSave({ status, error }), []);
+  // the file changed on the machine: show the new content in place (change file-live-refresh); in the edit mode the editor decides
+  const onWatch = useCallback(
+    (stat: { size: number; mtimeMs: number } | null) => {
+      if (editApi.current) editApi.current.externalChange(stat);
+      else refresh();
+    },
+    [refresh],
+  );
   const watching = online && state.status !== 'loading' && state.status !== 'offline';
   useFileWatch({
     runnerId,
@@ -58,7 +104,7 @@ function Viewer({ tabId, runnerId, path }: { tabId: string; runnerId: string; pa
     baseline: mtimeMs,
     changeOnFirst: state.status === 'error',
     stale,
-    onChange: refresh,
+    onChange: onWatch,
   });
   const [md, setMd] = useState<'r' | 's'>('r');
   const [zoom, setZoom] = useState<ImageZoom>('fit');
@@ -85,7 +131,35 @@ function Viewer({ tabId, runnerId, path }: { tabId: string; runnerId: string; pa
   }, [state, natural, pages, html, t]);
 
   const tools: React.ReactNode[] = [];
-  if ((state.status === 'text' && state.kind === 'markdown') || html) {
+  if (edit) {
+    tools.push(
+      <span
+        key="save"
+        className={`fx-save${save.status === 'dirty' ? ' dirty' : ''}${save.status === 'error' || save.status === 'conflict' || save.status === 'gone' ? ' bad' : ''}`}
+        aria-live="polite"
+        data-testid="save-state"
+      >
+        {save.status === 'error'
+          ? t('files.edit.failed', { reason: save.error })
+          : save.status === 'conflict'
+            ? t('files.edit.conflict')
+            : save.status === 'gone'
+              ? t('files.error.fileNotFound')
+              : t(SAVE_LABEL[save.status])}
+      </span>,
+      <button key="done" type="button" className="btn sm primary" data-testid="edit-done" onClick={() => void finishEdit()}>
+        {t('files.edit.done')}
+      </button>,
+    );
+  } else if (editable) {
+    const title = canWrite ? t('files.edit.editTitle') : t('files.edit.outdated', { machine: machineName });
+    tools.push(
+      <button key="edit" type="button" className="btn sm" title={title} aria-label={title} disabled={!canWrite} data-testid="edit-start" onClick={startEdit}>
+        {t('files.edit.edit')}
+      </button>,
+    );
+  }
+  if (!edit && ((state.status === 'text' && state.kind === 'markdown') || html)) {
     tools.push(
       <span key="md" className="fx-mini-seg">
         <button type="button" className={md === 'r' ? 'on' : ''} aria-pressed={md === 'r'} onClick={() => setMd('r')}>
@@ -165,11 +239,11 @@ function Viewer({ tabId, runnerId, path }: { tabId: string; runnerId: string; pa
           <button type="button" className="btn sm icon ghost opt" title={t('files.action.copyPath')} aria-label={t('files.action.copyPath')} onClick={() => void copyPath(path)}>
             {ICON_COPY}
           </button>
-          {phone ? null : <span className="ro-note opt">{t('files.viewer.readOnly')}</span>}
+          {phone || (editable && canWrite) || edit ? null : <span className="ro-note opt">{t('files.viewer.readOnly')}</span>}
         </div>
       </div>
-      <div className="fx-vbody" data-keep={`v:${tabId}`}>
-        {renderBody()}
+      <div className={`fx-vbody${edit ? ' editing' : ''}`} data-keep={`v:${tabId}`}>
+        {edit ? <EditPane ref={editApi} runnerId={runnerId} path={path} sessionId={sessionId} text={edit.text} mtimeMs={edit.mtimeMs} onStatus={onSaveStatus} /> : renderBody()}
       </div>
     </div>
   );

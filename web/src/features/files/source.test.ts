@@ -1,7 +1,7 @@
 // Unit tests of the source and the root of the «Файлы» window. Requirements (file-explorer): Окно «Файлы» и источники; Совместимость со старым агентом.
 import { describe, expect, it } from 'vitest';
 import { RUNNERS, runner, session } from '../../test/factories';
-import { defaultMachine, resolveSource, runnerSupportsDownload, runnerSupportsFiles, upFrom } from './source';
+import { defaultMachine, resolveSource, runnerSupportsDownload, runnerSupportsFiles, runnerSupportsWrite, upFrom } from './source';
 
 describe('source', () => {
   it('the protocol version decides until the hub says otherwise', () => {
@@ -18,6 +18,11 @@ describe('source', () => {
     expect(runnerSupportsDownload({ id: 'a', protocolVersion: '2.0' })).toBe(true);
     expect(runnerSupportsDownload({ id: 'a', protocolVersion: null })).toBe(true);
     expect(runnerSupportsDownload({ id: 'a', protocolVersion: '1.16' }, { a: true })).toBe(false);
+    // change file-editing: «Правка» from 1.26
+    expect(runnerSupportsWrite({ id: 'a', protocolVersion: '1.25' })).toBe(false);
+    expect(runnerSupportsWrite({ id: 'a', protocolVersion: '1.26' })).toBe(true);
+    expect(runnerSupportsWrite({ id: 'a', protocolVersion: '2.0' })).toBe(true);
+    expect(runnerSupportsWrite({ id: 'a', protocolVersion: '1.26' }, { a: true })).toBe(false);
   });
 
   it('the session chip has the cwd as the root; «↑» goes one level up, never above home', () => {

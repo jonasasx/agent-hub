@@ -5,6 +5,7 @@ import {
   CONTEXT_PROTOCOL,
   EFFORT_PROTOCOL,
   LIMITS_PROTOCOL,
+  MANAGED_PROTOCOL,
   MCP_PROTOCOL,
   MCP_REGISTRY_PROTOCOL,
   PROVIDERS_PROTOCOL,
@@ -16,11 +17,14 @@ import {
   PROVIDER_DESCRIPTORS,
   PROVIDER_LABELS,
   SUBSCRIPTION_PROVIDERS,
+  agentPredates,
+  agentSupports,
   deviceLoginProviderSchema,
   effectiveCapabilities,
   extraProviderSchema,
   legacyCapabilities,
   providerDescriptor,
+  providerHas,
   providerLaunchBlock,
   providerSchema,
   reportedCapabilitiesSchema,
@@ -70,6 +74,7 @@ describe('provider registry', () => {
       limits: LIMITS_PROTOCOL,
       subscriptions: SUBSCRIPTIONS_PROTOCOL,
       backgroundCommand: BACKGROUND_COMMAND_PROTOCOL,
+      scheduledWork: MANAGED_PROTOCOL,
     });
     expect(min('codex')).toMatchObject({
       provider: PROVIDERS_PROTOCOL,
@@ -80,6 +85,39 @@ describe('provider registry', () => {
       mcpRegistry: MCP_REGISTRY_PROTOCOL,
     });
     expect(min('qwen')).toMatchObject({ provider: QWEN_PROTOCOL });
+  });
+});
+
+// compute-providers D6: scheduled work exists only where the vendor has a scheduler in the session
+describe('scheduledWork', () => {
+  it('is in the descriptor of Claude only, with its first protocol version', () => {
+    expect(providerDescriptor('claude').capabilities).toMatchObject({ scheduledWork: true });
+    expect(providerDescriptor('codex').capabilities).not.toHaveProperty('scheduledWork');
+    expect(providerDescriptor('qwen').capabilities).not.toHaveProperty('scheduledWork');
+    expect(PROVIDER_DESCRIPTORS.claude.minProtocol).toMatchObject({ scheduledWork: MANAGED_PROTOCOL });
+    expect(providerHas('claude', 'scheduledWork')).toBe(true);
+    expect(providerHas('codex', 'scheduledWork')).toBe(false);
+    expect(providerHas('qwen', 'scheduledWork')).toBe(false);
+  });
+
+  it('is effective when the agent reports it, for Claude only', () => {
+    const reported = reportedCapabilitiesSchema.parse({ scheduledWork: true });
+    expect(reported).toEqual({ scheduledWork: true });
+    expect(effectiveCapabilities('claude', reported)).toEqual({ scheduledWork: true });
+    expect(effectiveCapabilities('codex', reported)).toEqual({});
+    expect(effectiveCapabilities('qwen', reported)).toEqual({});
+    expect(effectiveCapabilities('claude', { scheduledWork: false })).toEqual({});
+  });
+
+  it('is known to agents of 1.27 and not before', () => {
+    expect(agentSupports('claude', 'scheduledWork', '1.27')).toBe(true);
+    expect(agentSupports('claude', 'scheduledWork', '1.26')).toBe(false);
+    expect(agentPredates('claude', 'scheduledWork', '1.26')).toBe(true);
+    expect(legacyCapabilities('claude', '1.27')).toHaveProperty('scheduledWork', true);
+    expect(legacyCapabilities('claude', '1.26')).not.toHaveProperty('scheduledWork');
+    expect(legacyCapabilities('codex', '1.27')).not.toHaveProperty('scheduledWork');
+    expect(legacyCapabilities('qwen', '1.27')).not.toHaveProperty('scheduledWork');
+    for (const id of PROVIDERS) expect(agentSupports(id, 'scheduledWork', '1.27')).toBe(id === 'claude');
   });
 });
 

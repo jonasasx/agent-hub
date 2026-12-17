@@ -5,6 +5,7 @@
 import { waitsForUser } from '@agent-hub/shared';
 import type { ColorKey, DisplayStatus, RunnerView, SessionSource, SessionView } from '../../api/types';
 import { fmt, t } from '../../i18n';
+import { reachable } from '../managed/model';
 
 /**
  * The records are getters: the label is translated at the moment of reading (render), so a language change redraws
@@ -84,18 +85,19 @@ export function displayStatus(s: SessionView, runners: RunnerIndex): DisplayStat
   // change `subagents` S10.1: written outside the hub right now, while the hub's own status says closed or sleeping
   if (s.externalActive && (s.status === 'closed' || s.status === 'sleeping' || s.readOnlyReason)) return 'external';
   const r = runners[s.runnerId];
-  if (!r || !r.online) return 'offline';
+  // compute-providers D4: a managed machine that is not up is woken by the next message, its session is not «не в сети»
+  if (!r || !reachable(r)) return 'offline';
   return childrenWorking(s) ? 'working' : s.status;
 }
 
 /**
- * Subagents (state `running`, idle teammates not counted) and background commands working while the session itself
- * waits for the user: the session is shown as «работает», with the animation. A permission request still wins: it
- * needs the user. The hub counts them in `subagents.working` and sends session.upsert when one starts or ends.
+ * Subagents (state `running`, idle teammates not counted), background commands and scheduled work (compute-providers D6: a cron, `/loop` of the live
+ * process) working while the session itself waits for the user: the session is shown as «работает в фоне», with the animation. A permission request
+ * still wins: it needs the user. The hub counts them in `subagents.working` and `scheduledWork` and sends session.upsert when one starts or ends.
  */
 export function childrenWorking(s: SessionView): number {
   if (s.status !== 'waiting') return 0;
-  return s.subagents?.working ?? 0;
+  return (s.subagents?.working ?? 0) + (s.scheduledWork ?? 0);
 }
 
 /**

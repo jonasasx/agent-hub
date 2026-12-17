@@ -11,7 +11,7 @@ import type { SessionView } from '../../api/types';
 import { api } from '../../api/client';
 import { useMenu } from '../ui/a11y';
 import { compactContext } from '../workspace/actions';
-import { useT } from '../../i18n';
+import { fmt, useT } from '../../i18n';
 import { useStore } from '../../store';
 import { contextLevel, providerCan } from '../providers/providers';
 
@@ -137,7 +137,7 @@ function Breakdown({ s, busy }: { s: SessionView; busy: boolean }) {
         {ctx && (
           <span className="note">
             {ctx.model && <span className="mono">{ctx.model} · </span>}
-            {t('chat.context.observed', { time: new Date(ctx.observedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })}
+            {t('chat.context.observed', { time: fmt.when(ctx.observedAt) })}
           </span>
         )}
       </div>

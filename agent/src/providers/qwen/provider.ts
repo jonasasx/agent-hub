@@ -10,6 +10,7 @@ import {
   PEERS_PROTOCOL,
   PEERS_SERVER_NAME,
   PROJECT_TOOLS_PROTOCOL,
+  MANAGED_PROTOCOL,
   protocolAtLeast,
   SPAWN_PROTOCOL,
   type Attachment,
@@ -419,6 +420,7 @@ export class QwenProvider implements SessionProvider, McpPanel, UtilityTurn {
       const peersOn = !!this.d.peers && protocolAtLeast(this.d.hubProtocol?.() ?? null, PEERS_PROTOCOL);
       const spawnOn = peersOn && this.spawnOn();
       const projectsOn = peersOn && protocolAtLeast(this.d.hubProtocol?.() ?? null, PROJECT_TOOLS_PROTOCOL);
+      const homeRepoOn = peersOn && protocolAtLeast(this.d.hubProtocol?.() ?? null, MANAGED_PROTOCOL);
       const registry = sessionRegistryServers({
         registry: this.d.registry?.(),
         hubProtocol: this.d.hubProtocol?.() ?? null,
@@ -432,7 +434,12 @@ export class QwenProvider implements SessionProvider, McpPanel, UtilityTurn {
       s.registryServers = registry.servers;
       const machineId = this.d.machineId?.();
       s.peers = peersOn
-        ? peersToolDefs(s.id, this.d.peers!, { spawn: spawnOn, projects: projectsOn, ...(registry.registryMode && this.d.mcpDraft && machineId ? { mcpDraft: this.d.mcpDraft, machineId } : {}) })
+        ? peersToolDefs(s.id, this.d.peers!, {
+            spawn: spawnOn,
+            projects: projectsOn,
+            homeRepo: homeRepoOn,
+            ...(registry.registryMode && this.d.mcpDraft && machineId ? { mcpDraft: this.d.mcpDraft, machineId } : {}),
+          })
         : [];
       const options = this.optionsOf(s, sdk, plan, this.systemAppend(peersOn, s.mode, spawnOn, renderProjectCatalog(p.projectCatalog), projectsOn, renderMachineContext(p.machineName)));
       s.query = sdk.query({ prompt: s.input, options });

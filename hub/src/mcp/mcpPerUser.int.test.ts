@@ -74,7 +74,7 @@ describe('MCP per user (integration, 4.5)', () => {
     bob = await t.login({ email: 'bob@example.com' }, { invite: (inv.json().url as string).split('/invite/')[1]! });
     const bobId = (await api(bob, 'GET', '/api/me')).json().user.id as string;
     await t.tdb.pool.query(`INSERT INTO runners (id, user_id, name, hostname) VALUES ('r-bobhp01', $1, 'Ноутбук Кати', 'k-host')`, [bobId]);
-    machine('r-bobhp01', await issueRunnerToken(t.tdb.db, 'r-bobhp01'), 'k-host');
+    machine('r-bobhp01', await issueRunnerToken(t.tdb.db, 'r-bobhp01', { notify: false }), 'k-host');
     for (const a of agents.values()) await a.next('welcome');
     ivanUi = connectUi(t.wsBase, ivan);
     kUi = connectUi(t.wsBase, bob);

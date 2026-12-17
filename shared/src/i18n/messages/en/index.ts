@@ -14,6 +14,7 @@ import workspace from './workspace.js';
 import hub from './hub.js';
 import desktop from './desktop.js';
 import utility from './utility.js';
+import managed from './managed.js';
 
 export default {
   ...common,
@@ -31,4 +32,5 @@ export default {
   ...hub,
   ...desktop,
   ...utility,
+  ...managed,
 };

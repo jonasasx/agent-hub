@@ -27,10 +27,12 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { CanUseTool, Options, PermissionResult, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { CanUseTool, HookCallback, Options, PermissionResult, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Attachment, ProjectCatalogEntry } from '@agent-hub/shared';
 import { createLogger } from '../log.js';
+import { SleepGuard } from '../managed/sleep.js';
+import { TurnTracker } from '../turns.js';
 import { AsyncQueue } from '../sessions/asyncQueue.js';
 import { SessionManager, type OneShotFn, type QueryFn } from '../sessions/manager.js';
 import { ClaudeProvider } from './claude.js';
@@ -125,7 +127,9 @@ type Scenario =
   | 'image'
   | 'instructions'
   | 'origin'
-  | 'effort';
+  | 'effort'
+  | 'sleep-verdict'
+  | 'scheduled-work';
 
 interface ContractAdapter {
   name: string;
@@ -142,7 +146,8 @@ interface ContractAdapter {
 }
 
 const T = 120_000;
-const PROTOCOL = '1.21';
+// 1.27: the hub of managed machines (compute-providers): the session tells it its scheduled work
+const PROTOCOL = '1.27';
 const cmd = (type: string, payload: unknown) => ({ v: 1, ts: 0, type, id: randomUUID(), payload }) as never;
 
 async function until(cond: () => boolean, what: string, ms = 60_000): Promise<void> {
@@ -701,6 +706,8 @@ class FakeClaude {
   mode: string;
   /** What mcpServerStatus() answers: the servers as Claude Code reports them. */
   mcpRows: unknown[] = [];
+  /** `session_crons` the CLI puts in its `Stop` hook at the end of a successful turn (compute-providers D6). */
+  crons: unknown[] = [];
 
   constructor(
     readonly options: Options,
@@ -729,6 +736,13 @@ class FakeClaude {
   }
 
   result(o: { subtype: string; isError: boolean; text?: string; errors?: string[] }): void {
+    // the CLI runs the Stop hooks of a turn that ended normally before its result
+    const stop = o.subtype === 'success' && !o.isError ? (this.options.hooks?.Stop ?? []).flatMap(m => m.hooks) : [];
+    const input = { hook_event_name: 'Stop', session_id: '', transcript_path: '', cwd: '', stop_hook_active: false, session_crons: this.crons };
+    void Promise.all(stop.map(h => (h as HookCallback)(input as never, undefined, { signal: new AbortController().signal }))).then(() => this.emitResult(o));
+  }
+
+  private emitResult(o: { subtype: string; isError: boolean; text?: string; errors?: string[] }): void {
     this.emit({
       type: 'result',
       subtype: o.subtype,
@@ -1216,6 +1230,41 @@ describe.each(ADAPTERS)('provider contract: $name', adapter => {
     await w.send(sid, 'third');
     await w.answer(sid);
     expect(w.effortInForce(sid)).toBeNull();
+  });
+
+  /** The verdict of the agent on falling asleep from what the provider told the hub (compute-providers D5). */
+  const verdict = () => {
+    const turns = new TurnTracker();
+    for (const m of w.sent) turns.observe(m.type, m.payload);
+    return new SleepGuard({ sources: [() => turns.wakeReasons()], log: createLogger({ level: 'error', write: () => undefined }) }).check();
+  };
+
+  scenario('sleep-verdict', '15. a running turn keeps a managed machine awake: the verdict names the session; after the turn the machine may sleep', async () => {
+    const sid = await w.start({ mode: 'bypassPermissions' });
+    expect(verdict().ok).toBe(true);
+    await w.beginSlow(sid);
+    expect(verdict()).toEqual({ ok: false, reasons: [{ kind: 'turn', sessionId: sid }] });
+    await w.provider.handle(cmd('session.interrupt', { sessionId: sid }));
+    await w.afterInterrupt(sid);
+    await until(() => results(w, sid).length === 1 && stateOf(w, sid) === 'waiting', 'the end of the turn');
+    expect(verdict()).toEqual({ ok: true, reasons: [] });
+  });
+
+  scenario('scheduled-work', '16. scheduled work: reported (the whole list, empty at the exit) only by a provider with the capability', async () => {
+    const sid = await w.start({ mode: 'bypassPermissions' });
+    await w.send(sid, 'a turn');
+    await w.answer(sid);
+    await w.provider.handle(cmd('session.stop', { sessionId: sid, reason: 'sleep' }));
+    await until(() => w.sent.some(m => m.type === 'session.exited' && m.payload.sessionId === sid), 'the exit');
+    const scheduled = w.sent.filter(m => m.type === 'session.scheduled' && m.payload.sessionId === sid).map(m => m.payload.items);
+    if (w.provider.capabilities().scheduledWork) {
+      expect(scheduled.length).toBeGreaterThanOrEqual(2);
+      expect(scheduled.at(-1)).toEqual([]);
+    } else {
+      // no capability means nothing is ever scheduled in the session: the agent says nothing about it
+      expect(scheduled).toEqual([]);
+    }
+    expect(verdict().ok).toBe(true);
   });
 
   scenario('origin', '9. a <peer-message> is taken as written by a session, a plain message as written by the user', async () => {

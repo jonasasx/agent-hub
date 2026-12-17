@@ -3,7 +3,10 @@
 import { randomUUID } from 'node:crypto';
 import type { PeersReply, PeersRequest } from '@agent-hub/shared';
 
-/** The hub's delivery may include a resume of up to 120 s (SessionService), plus a margin. */
+/**
+ * The hub's delivery may include a resume of up to 120 s (SessionService), plus a margin. The hub answers within it: a session_spawn on a managed machine
+ * that still starts waits there at most 110 s (hub MANAGED_SPAWN_WAIT_MS) and then answers «starting, retry» without a child.
+ */
 export const PEERS_REQUEST_TIMEOUT_MS = 130_000;
 
 export class PeersError extends Error {

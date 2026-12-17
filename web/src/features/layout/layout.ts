@@ -475,9 +475,32 @@ export function isDraftTab(id: string): boolean {
   return id.startsWith(DRAFT_TAB_PREFIX);
 }
 
-/** A tab that is not a session: a file or a draft. Local to the window, never goes to the server. */
+// ---------- terminal tabs (change compute-providers, spec machine-terminal) ----------
+
+const TERM_TAB_PREFIX = 'term:';
+
+/** Id of the terminal of a managed machine: `term:<machineId>` (the home directory) or `term:<machineId>:<folder of a session>`. */
+export function termTabId(machineId: string, cwd?: string | null): string {
+  return cwd ? `${TERM_TAB_PREFIX}${machineId}:${cwd}` : `${TERM_TAB_PREFIX}${machineId}`;
+}
+
+export function isTermTab(id: string): boolean {
+  return id.startsWith(TERM_TAB_PREFIX);
+}
+
+/** The machine and the folder of a terminal tab; null for any other id. */
+export function parseTermTabId(id: string): { machineId: string; cwd: string | null } | null {
+  if (!isTermTab(id)) return null;
+  const rest = id.slice(TERM_TAB_PREFIX.length);
+  const at = rest.indexOf(':');
+  if (at === 0 || !rest) return null;
+  if (at < 0) return { machineId: rest, cwd: null };
+  return { machineId: rest.slice(0, at), cwd: rest.slice(at + 1) || null };
+}
+
+/** A tab that is not a session: a file, a draft or a terminal. Local to the window, never goes to the server. */
 export function isLocalTab(id: string): boolean {
-  return isFileTab(id) || isDraftTab(id);
+  return isFileTab(id) || isDraftTab(id) || isTermTab(id);
 }
 
 /** Puts `to` in place of `from` (same pane, same position, active if `from` was). */

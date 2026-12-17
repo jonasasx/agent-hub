@@ -35,12 +35,19 @@ export async function startHub(config: Config, deps: Partial<Omit<HubDeps, 'conf
     const oidc =
       deps.oidc ??
       (config.singleProvider
-        ? createOidcClient({ issuer: config.OIDC_ISSUER!, clientId: config.OIDC_CLIENT_ID!, clientSecret: config.OIDC_CLIENT_SECRET! })
-        : createOidcClient({ issuer: config.OIDC_GOOGLE_ISSUER, clientId: config.OIDC_GOOGLE_CLIENT_ID!, clientSecret: config.OIDC_GOOGLE_CLIENT_SECRET! }));
+        ? createOidcClient({ issuer: config.OIDC_ISSUER!, clientId: config.OIDC_CLIENT_ID!, clientSecret: config.OIDC_CLIENT_SECRET!, groupsClaim: config.OIDC_GROUPS_CLAIM })
+        : createOidcClient({ issuer: config.OIDC_GOOGLE_ISSUER, clientId: config.OIDC_GOOGLE_CLIENT_ID!, clientSecret: config.OIDC_GOOGLE_CLIENT_SECRET!, groupsClaim: config.OIDC_GROUPS_CLAIM }));
     // Change multi-user (M2): the second provider (Keycloak) when its issuer and client are configured.
     const oidcKeycloak =
       deps.oidcKeycloak ??
-      (config.keycloakEnabled ? createOidcClient({ issuer: config.OIDC_KEYCLOAK_ISSUER!, clientId: config.OIDC_KEYCLOAK_CLIENT_ID!, clientSecret: config.OIDC_KEYCLOAK_CLIENT_SECRET! }) : undefined);
+      (config.keycloakEnabled
+        ? createOidcClient({
+            issuer: config.OIDC_KEYCLOAK_ISSUER!,
+            clientId: config.OIDC_KEYCLOAK_CLIENT_ID!,
+            clientSecret: config.OIDC_KEYCLOAK_CLIENT_SECRET!,
+            groupsClaim: config.OIDC_GROUPS_CLAIM,
+          })
+        : undefined);
     const hub = await buildHub({ ...deps, config, db, oidc, ...(oidcKeycloak ? { oidcKeycloak } : {}) });
     // No agent is connected to a freshly started process.
     await db.updateTable('runners').set({ online: false }).where('online', '=', true).execute();

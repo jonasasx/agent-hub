@@ -6,7 +6,7 @@ import { useStore } from '../../store';
 import { RUNNERS, resetStore } from '../../test/factories';
 import { allTabs } from '../layout/layout';
 import { openFileTab } from '../workspace/actions';
-import { resetFiles, useFiles } from './filesStore';
+import { resetFiles } from './filesStore';
 import { PhoneFileTabs } from './PhoneFileTabs';
 
 describe('PhoneFileTabs', () => {
@@ -21,27 +21,24 @@ describe('PhoneFileTabs', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('lists the open files with the machine and the folder; a preview is italic, a pin is not', () => {
-    openFileTab('x1', 'C:\\Users\\alice\\docs\\brief.md', { pin: true });
+  it('lists every open file with the machine and the folder, none is italic', () => {
+    openFileTab('x1', 'C:\\Users\\alice\\docs\\brief.md');
     openFileTab('x1', 'C:\\Users\\alice\\docs\\todo.txt');
     render(<PhoneFileTabs />);
     expect(screen.getByRole('region', { name: 'Файлы' })).toBeInTheDocument();
-    const pinned = screen.getByText('brief.md').closest('button')!;
-    const preview = screen.getByText('todo.txt').closest('button')!;
-    expect(pinned).not.toHaveClass('preview');
-    expect(preview).toHaveClass('preview');
+    expect(screen.getByText('brief.md').closest('button')).not.toHaveClass('preview');
+    expect(screen.getByText('todo.txt').closest('button')).not.toHaveClass('preview');
     expect(screen.getAllByText('X1 · docs')).toHaveLength(2);
   });
 
   it('a tap activates the file, the cross closes it', async () => {
-    openFileTab('x1', '/a/one.txt', { pin: true });
-    openFileTab('x1', '/a/two.txt', { pin: true });
+    openFileTab('x1', '/a/one.txt');
+    openFileTab('x1', '/a/two.txt');
     render(<PhoneFileTabs />);
     await userEvent.click(screen.getByText('one.txt'));
     const ws = useStore.getState().ws;
     expect(ws.panes[ws.focus]!.active).toBe('file:x1:/a/one.txt');
     await userEvent.click(screen.getByRole('button', { name: 'Закрыть two.txt' }));
     expect(allTabs(useStore.getState().ws)).toEqual(['file:x1:/a/one.txt']);
-    expect(useFiles.getState().pinned).toBeDefined();
   });
 });

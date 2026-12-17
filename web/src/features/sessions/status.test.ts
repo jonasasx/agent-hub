@@ -53,6 +53,13 @@ describe('working subagents make the waiting session «работает»', () =
     expect(tabNeedsGlyph(s, idx)).toBe(true);
     expect(isNow(s, idx)).toBe(true);
   });
+  it('scheduled work of the live process (compute-providers D6, a `/loop`) is background work too; an empty list is «ждёт»', () => {
+    const s = session({ status: 'waiting', scheduledWork: 1, sleepsAt: null });
+    expect(displayStatus(s, idx)).toBe('working');
+    expect(statusText(s, 'working')).toBe('работает в фоне');
+    expect(sleepsInMin(s, NOW)).toBeNull();
+    expect(displayStatus(session({ status: 'waiting', scheduledWork: 0 }), idx)).toBe('waiting');
+  });
   it('idle teammates only, a permission request, a sleeping session and an offline machine keep their status', () => {
     expect(displayStatus(session({ status: 'waiting', subagents: sub(2, 0) }), idx)).toBe('waiting');
     expect(displayStatus(session({ status: 'waiting', subagents: { total: 2, running: 2 } }), idx)).toBe('waiting');

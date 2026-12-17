@@ -83,6 +83,20 @@ describe('the card', () => {
     vi.useRealTimers();
   });
 
+  it('windows go in the fixed order, not the stored one (Requirement: Постоянный порядок окон лимитов)', async () => {
+    const windows = [
+      win({ type: 'seven_day_opus', utilization: 10, resetsAt: at(5000) }),
+      win({ type: 'seven_day', utilization: 20, resetsAt: at(5000) }),
+      win({ type: 'five_hour', utilization: 30, resetsAt: at(100) }),
+    ];
+    setup([subView()], [live({ windows })]);
+    mockFetch({});
+    block();
+    await userEvent.click(rowOf('Max личная'));
+    const card = screen.getByRole('dialog', { name: /Max личная/ });
+    expect([...card.querySelectorAll('.lw-top b')].map(b => b.textContent)).toEqual(['5 часов', '7 дней', '7 дней · Opus']);
+  });
+
   it('agent_outdated: the card names the machine (QA 8.1)', async () => {
     setup([subView()], [limView({ state: 'unavailable', reason: 'agent_outdated', windows: [] })]);
     useStore.setState({ runners: [runner({ name: 'HP', protocolVersion: '1.5' })] });

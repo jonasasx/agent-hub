@@ -1,4 +1,4 @@
-// Read-only file explorer contracts: agent commands fs.list / fs.read (change `tool-windows-file-explorer`, design D1-D2).
+// File explorer contracts: agent commands fs.list / fs.read (change `tool-windows-file-explorer`, design D1-D2), fs.write (change `file-editing`).
 // Requirement: Безопасный доступ к файлам машины; Ленивое дерево; Просмотрщик файлов.
 import { z } from 'zod';
 
@@ -9,8 +9,20 @@ export const FS_TEXT_MAX = 2 * 1024 * 1024;
 /** Largest image / pdf file fs.read returns. */
 export const FS_MEDIA_MAX = 20 * 1024 * 1024;
 
-export const FS_ERROR_CODES = ['invalid_path', 'outside_root', 'restricted', 'not_found', 'not_directory', 'not_file', 'permission_denied', 'too_large', 'unsupported', 'io_error'] as const;
-/** Code of a failed fs.list / fs.read (cmd.error.code). */
+export const FS_ERROR_CODES = [
+  'invalid_path',
+  'outside_root',
+  'restricted',
+  'not_found',
+  'not_directory',
+  'not_file',
+  'permission_denied',
+  'too_large',
+  'unsupported',
+  'io_error',
+  'conflict',
+] as const;
+/** Code of a failed fs.* command (cmd.error.code); `conflict` only of fs.write (file-editing D1). */
 export type FsAgentErrorCode = (typeof FS_ERROR_CODES)[number];
 export const fsAgentErrorCodeSchema = z.enum(FS_ERROR_CODES);
 
@@ -48,6 +60,27 @@ export const fsReadChunkPayload = z.object({
   length: z.number().int().min(0).max(FS_CHUNK_MAX),
 });
 export type FsReadChunkPayload = z.infer<typeof fsReadChunkPayload>;
+
+/**
+ * Hub → agent (change file-editing, D1): the new content of an existing text file. `baseMtimeMs` — the modification time the
+ * editor started from; another time on the machine is a `conflict` and nothing is written. Without it the file is overwritten.
+ * The agent also checks the size in bytes against FS_TEXT_MAX: the length of the string is only an upper bound here.
+ */
+export const fsWritePayload = z.object({
+  path: fsPath,
+  root: fsPath,
+  text: z.string().max(FS_TEXT_MAX),
+  baseMtimeMs: z.number().nonnegative().optional(),
+});
+export type FsWritePayload = z.infer<typeof fsWritePayload>;
+
+/** cmd.ok.result of fs.write: the size and the modification time of the written file. */
+export const fsWriteResultSchema = z.object({
+  path: fsPath,
+  size: z.number().int().nonnegative(),
+  mtimeMs: z.number().nonnegative(),
+});
+export type FsWriteResult = z.infer<typeof fsWriteResultSchema>;
 
 /** cmd.ok.result of fs.list; `path` is the realpath. Entries: folders first, then files, case-insensitive, cut at FS_LIST_LIMIT. */
 export const fsListResultSchema = z.object({

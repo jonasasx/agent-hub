@@ -112,15 +112,15 @@ export function FileTree({ src, flash }: Props) {
     treeRef.current?.querySelector<HTMLElement>('.fx-tr.flash')?.scrollIntoView?.({ block: 'nearest' });
   }, [flash, rows]);
 
-  const open = (e: Extract<Row, { type: 'entry' }>, pin: boolean) => {
+  const open = (e: Extract<Row, { type: 'entry' }>) => {
     if (e.blocked || e.entry.kind === 'dir' || e.entry.kind === 'other') return;
-    openFileTab(src.runnerId, e.path, { pin, sessionId: sessionFor(src, e.path) });
+    openFileTab(src.runnerId, e.path, { sessionId: sessionFor(src, e.path) });
   };
   const choose = (e: Extract<Row, { type: 'entry' }>) => {
     store().select(src, e.path);
     if (e.blocked) return;
     if (e.entry.kind === 'dir') store().toggleExpanded(src, e.path);
-    else open(e, false);
+    else open(e);
   };
 
   const move = (to: number) => {
@@ -164,7 +164,7 @@ export function FileTree({ src, flash }: Props) {
         if (!cur || cur.blocked) break;
         ev.preventDefault();
         if (cur.entry.kind === 'dir') store().toggleExpanded(src, cur.path);
-        else open(cur, false);
+        else open(cur);
         break;
       case 'Home':
         ev.preventDefault();
@@ -244,7 +244,6 @@ export function FileTree({ src, flash }: Props) {
             title={r.blocked ? t('files.error.permission_denied') : r.path}
             aria-label={r.blocked ? t('files.tree.blockedNamed', { name: r.entry.name }) : undefined}
             onClick={() => choose(r)}
-            onDoubleClick={() => open(r, true)}
           >
             <span className={`chev${r.open ? ' open' : ''}`}>{isDir && !r.blocked ? ICON_CHEV : null}</span>
             <FileIcon kind={entryKind(r.entry)} open={r.open} blocked={r.blocked} />

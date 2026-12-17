@@ -69,7 +69,7 @@ describe('subscription limits per user (integration, 5.6)', () => {
     bob = await t.login({ email: 'bob@example.com' }, { invite: (inv.json().url as string).split('/invite/')[1]! });
     const bobId = (await api(bob, 'GET', '/api/me')).json().user.id as string;
     await t.tdb.pool.query(`INSERT INTO runners (id, user_id, name, hostname) VALUES ('r-bobhp01', $1, 'Ноутбук Кати', 'k-host')`, [bobId]);
-    kMachine = machine('r-bobhp01', await issueRunnerToken(t.tdb.db, 'r-bobhp01'), 'k-host');
+    kMachine = machine('r-bobhp01', await issueRunnerToken(t.tdb.db, 'r-bobhp01', { notify: false }), 'k-host');
     await kMachine.next('welcome');
     bobSub = (await api(bob, 'POST', '/api/subscriptions', { name: 'Pro Кати', token: BOB_TOKEN })).json().id as string;
     ivanUi = connectUi(t.wsBase, ivan);

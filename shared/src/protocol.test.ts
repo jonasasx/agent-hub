@@ -25,6 +25,8 @@ import {
   FILES_PROTOCOL,
   DOWNLOAD_PROTOCOL,
   FS_CHUNK_MAX,
+  FS_TEXT_MAX,
+  WRITE_PROTOCOL,
   AGENT_CAPABILITIES,
   HUB_CAPABILITIES,
   SUBSCRIPTIONS_PROTOCOL,
@@ -125,6 +127,12 @@ const validAgent: Array<[string, unknown, { re?: string }?]> = [
   ['mcp.draft.request', { requestId: UUID2, sessionId: SID, op: 'remove', payload: { serverId: UUID2, revision: 3 } }],
   ['mcp.registry.session-update.ack', { sessionId: SID, revision: 2, activation: 'connected-live', applied: true }],
   ['peers.request', { op: 'send', sessionId: SID, to: SID, text: 'hi' }, { id: 'p1' }],
+  ['session.scheduled', { sessionId: SID, items: [{ id: 'c1', cron: '0 * * * *', recurring: true, prompt: 'check the mail' }] }],
+  ['git.credential.request', { protocol: 'https', host: 'gitlab.example.com', path: 'alice/notes.git' }, { id: 'g1' }],
+  ['git.credential.reject', { host: 'gitlab.example.com' }],
+  ['workspace.clone.progress', { cmdId: 'w1', text: 'Receiving objects: 40%' }],
+  ['terminal.output', { termId: 't1', data: 'aGVsbG8K' }],
+  ['terminal.exit', { termId: 't1', code: 0 }],
   ['provider.login.done', { provider: 'codex', loginId: 'l1', ok: false, error: 'expired' }],
   ['provider.credential.update', { subscriptionId: SID, credential: '{"tokens":{"account_id":"acc-1234"}}' }],
   ['cmd.ok', { result: { newSessionId: SID } }, { re: 'c1' }],
@@ -157,6 +165,7 @@ const validHub: Array<[string, unknown, { id?: string }?]> = [
   ['fs.list', { path: '/home/a', root: '/home/a', showHidden: false }, { id: 'c10c' }],
   ['fs.read', { path: '/home/a/x.md', root: '/home/a' }, { id: 'c10d' }],
   ['fs.read_chunk', { path: '/home/a/x.mp4', root: '/home/a', offset: 0, length: 4194304 }, { id: 'c10e' }],
+  ['fs.write', { path: '/home/a/x.md', root: '/home/a', text: '# x', baseMtimeMs: 1 }, { id: 'c10f' }],
   ['handoff.generate', { transcript: 't', model: 'sonnet', systemPrompt: 's' }, { id: 'c11' }],
   ['utility.generate', { provider: 'codex', model: 'gpt-5', prompt: 'p' }, { id: 'c11u' }],
   ['agent.update', { version: '0.2.0', sha256: SHA, url: '/agent/agent-0.2.0.tgz' }],
@@ -212,6 +221,14 @@ const validHub: Array<[string, unknown, { id?: string }?]> = [
   ['provider.login.cancel', { provider: 'codex', loginId: 'l1' }, { id: 'c22' }],
   ['provider.logout', { provider: 'codex' }, { id: 'c23' }],
   ['provider.credentials.sync', { provider: 'codex', keep: ['6f1c7c2e-3b0a-4c55-9b7d-2f0d2a6f1b11'], forget: [] }, { id: 'c23b' }],
+  ['git.credential.reply', { username: 'alice', password: 'secret-token' }, { re: 'g1' }],
+  ['workspace.clone', { remote: 'https://gitlab.example.com/alice/notes.git', dir: '/home/agent/notes' }, { id: 'w1' }],
+  ['machine.sleep.check', {}, { id: 's1' }],
+  ['machine.sleep.cancel', {}, { id: 's2' }],
+  ['terminal.open', { termId: 't1', cols: 80, rows: 24, cwd: '/home/agent' }, { id: 'o1' }],
+  ['terminal.input', { termId: 't1', data: 'ls\r' }],
+  ['terminal.resize', { termId: 't1', cols: 120, rows: 40 }],
+  ['terminal.close', { termId: 't1' }],
 ];
 
 describe('protocol version', () => {
@@ -241,8 +258,19 @@ describe('protocol version', () => {
     expect(parseHubMessage(JSON.stringify(envelope('fs.read_chunk', { ...chunk, length: FS_CHUNK_MAX + 1 }, { id: 'c3' }))).ok).toBe(false);
     expect(parseHubMessage(JSON.stringify(envelope('fs.read_chunk', { ...chunk, offset: -1 }, { id: 'c4' }))).ok).toBe(false);
   });
+  it('negotiates fs.write in 1.26: text bounded by FS_TEXT_MAX, baseMtimeMs optional (file-editing D1)', () => {
+    expect(WRITE_PROTOCOL).toBe('1.26');
+    expect(AGENT_CAPABILITIES).toContain('fs.write');
+    expect(HUB_CAPABILITIES).toContain('fs.write');
+    const write = { path: '/a/b.md', root: '/a', text: '# title', baseMtimeMs: 1765900000000 };
+    expect(parseHubMessage(JSON.stringify(envelope('fs.write', write, { id: 'w1' }))).ok).toBe(true);
+    expect(parseHubMessage(JSON.stringify(envelope('fs.write', { path: '/a/b.md', root: '/a', text: '' }, { id: 'w2' }))).ok).toBe(true);
+    expect(parseHubMessage(JSON.stringify(envelope('fs.write', { ...write, text: 'x'.repeat(FS_TEXT_MAX + 1) }, { id: 'w3' }))).ok).toBe(false);
+    expect(parseHubMessage(JSON.stringify(envelope('fs.write', { ...write, baseMtimeMs: -1 }, { id: 'w4' }))).ok).toBe(false);
+    expect(parseHubMessage(JSON.stringify(envelope('fs.write', { path: '/a/b.md', text: 'x' }, { id: 'w5' }))).ok).toBe(false);
+  });
   it('is 1.15 with close codes 4401/4409/4426; subscriptions need 1.4, agent.update 1.5, limits 1.6, MCP 1.7, MCP sign-out 1.8, Codex subscriptions 1.11', () => {
-    expect(PROTOCOL_VERSION).toBe('1.25');
+    expect(PROTOCOL_VERSION).toBe('1.27');
     expect(isCompatibleProtocol('1.11')).toBe(true); // project launch adds only optional HTTP fields; agent commands remain 1.12-compatible
     expect(MCP_PROTOCOL).toBe('1.7');
     expect(MCP_AUTH_CONTROLS_PROTOCOL).toBe('1.8');
@@ -250,7 +278,7 @@ describe('protocol version', () => {
     expect(SUBSCRIPTIONS_PROTOCOL).toBe('1.4');
     expect(AGENT_UPDATE_PROTOCOL).toBe('1.5');
     expect(v13.PROTOCOL_VERSION).toBe('1.3');
-    expect(CloseCode).toEqual({ InvalidToken: 4401, Replaced: 4409, IncompatibleVersion: 4426 });
+    expect(CloseCode).toEqual({ InvalidToken: 4401, Replaced: 4409, IncompatibleVersion: 4426, ManagedMismatch: 4427 });
   });
 
   it.each([
@@ -436,7 +464,7 @@ describe('1.4: subscriptions', () => {
     expect(hub('utility.generate', { ...base, model: '' }).ok).toBe(false);
     expect(hub('utility.generate', { provider: 'qwen', model: 'm' }).ok).toBe(false);
     // the version of the protocol does not change with the command: the capability utilityTurn announces it
-    expect(PROTOCOL_VERSION).toBe('1.25');
+    expect(PROTOCOL_VERSION).toBe('1.27');
   });
 
   it('accepts an optional project id on session start and resume', () => {

@@ -38,6 +38,18 @@ export function windowLevel(w: Pick<LimitWindowView, 'utilization' | 'status'>):
   return 'ok';
 }
 
+/** The display order of window types (limits-window-order D2); other types go after them in the hub's order. */
+export const WINDOW_ORDER: readonly string[] = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'seven_day_oauth_apps', 'seven_day_overage_included'];
+
+/** The windows in the display order: the stored order depends on when a type first came (limits-window-order). */
+export function orderedWindows<W extends Pick<LimitWindowView, 'type'>>(windows: readonly W[]): W[] {
+  const rank = (w: W) => {
+    const i = WINDOW_ORDER.indexOf(w.type);
+    return i < 0 ? WINDOW_ORDER.length : i;
+  };
+  return [...windows].sort((a, b) => rank(a) - rank(b));
+}
+
 /** The reset time has come and no newer data yet: «окно сброшено в HH:MM, данные обновятся». */
 export function isReset(w: Pick<LimitWindowView, 'resetsAt'>, now: number): boolean {
   const t = ms(w.resetsAt);

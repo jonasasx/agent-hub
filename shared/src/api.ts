@@ -18,9 +18,11 @@ import {
   type ProviderStatus,
   type SessionContextPayload,
 } from './protocol.js';
+import type { ManagedMachineEvent, ManagedMachineView } from './managed.js';
 import { providerSchema, type McpActionMode, type Provider, type ProviderCapabilities, type SubscriptionProvider } from './providers.js';
 
-export type RunnerKind = 'machine' | 'k8s';
+/** `machine` — an agent the user connected; `managed` — a machine of a managed pool (change compute-providers D3). */
+export type RunnerKind = 'machine' | 'managed';
 
 /** Runner as shown in the sidebar footer and the new-session form. Requirement: Реестр раннеров */
 export interface RunnerView {
@@ -63,6 +65,8 @@ export interface RunnerView {
   providers?: ProviderStatus[];
   /** provider-unification D3: every provider of the machine, Claude included, with the effective capabilities; absent — an older hub. */
   providerRegistry?: RunnerProviderView[];
+  /** compute-providers D3, D12: the phase, wake reasons and sleep time of a managed machine; present for `kind = 'managed'` only. */
+  managed?: ManagedMachineView;
 }
 
 /** One provider of a machine in the runner view: what the agent reported, `capabilities` is the effective set (descriptor ∩ reported). */
@@ -351,6 +355,11 @@ export interface SessionView {
   };
   /** The tool of the open permission request (AskUserQuestion, ExitPlanMode, …), null without one (S10.3). */
   pendingPermission?: { toolName: string } | null;
+  /**
+   * compute-providers D6 (spec background-tasks «Запланированная работа держит сессию бодрой»): items of scheduled work (a cron, `/loop`) the live
+   * process of the session left; 0 — none or the process is gone. A waiting session with it is shown «работает в фоне». Absent — an older hub.
+   */
+  scheduledWork?: number;
   /**
    * claude-subscriptions (P8): the subscription of the current or last hub process; null — the machine login (or never
    * run by the hub). Optional only for older hubs and fixtures.
@@ -1013,7 +1022,9 @@ export type UiServerMessage =
   /** mcp-management (M8): the MCP block of a machine changed (a probe ended, a session snapshot with user servers). Owner only. */
   | { type: 'runner.mcp'; runnerId: string; mcp: McpMachineView }
   /** agent-providers: a device-code sign-in of a machine's provider ended. Owner only. */
-  | { type: 'provider.login'; runnerId: string; provider: Provider; loginId: string; ok: boolean; error?: string; errorI18n?: I18nText; subscriptionId?: string };
+  | { type: 'provider.login'; runnerId: string; provider: Provider; loginId: string; ok: boolean; error?: string; errorI18n?: I18nText; subscriptionId?: string }
+  /** compute-providers D5: a managed machine changed its phase or its wake reasons (a draft waits for `running` by it). Owner only. */
+  | ManagedMachineEvent;
 
 export const uiClientMessageSchema = z.discriminatedUnion('type', [
   // subagentIds (change `subagents`): chats of subagents open in this window; the hub checks the owner
@@ -1140,6 +1151,8 @@ export interface AdminUserView {
   createdAt: string;
   /** Machines that are not disabled; `online` — of them in the network now. */
   machines: { total: number; online: number };
+  /** compute-providers D10: the groups of the last sign-in (claim OIDC_GROUPS_CLAIM); absent — an older hub. */
+  groups?: string[];
 }
 
 /** GET /api/admin/users. POST /api/admin/users/:id/disable | /enable → 200 AdminUserView (400 cannot_disable_self, 404). */
@@ -1782,6 +1795,7 @@ export const FS_ERROR_STATUS: Record<FsErrorCode, number> = {
   agent_timeout: 504,
   permission_denied: 403,
   unsupported: 415,
+  conflict: 409,
 };
 
 /**
@@ -1835,6 +1849,18 @@ export interface FsDownloadProbe {
 
 /** 200 of fs/stat (change file-live-refresh): the size and the modification time of a file, nothing else; needs `fs.download`. */
 export interface FsStatResponse {
+  size: number;
+  mtimeMs: number;
+}
+
+/**
+ * Body of PUT /api/runners/:runnerId/fs/file (change file-editing, D4): the new text of the file and the modification time the
+ * editor started from; without `baseMtimeMs` the file is overwritten («Перезаписать»). The hub checks the size in bytes.
+ */
+export const fsWriteBodySchema = z.object({ text: z.string(), baseMtimeMs: z.number().nonnegative().optional() }).strict();
+export type FsWriteBody = z.infer<typeof fsWriteBodySchema>;
+/** 200 of PUT fs/file: the size and the modification time of the written file — the new starting point of the editor. */
+export interface FsWriteResponse {
   size: number;
   mtimeMs: number;
 }

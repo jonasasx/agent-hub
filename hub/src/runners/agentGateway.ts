@@ -10,6 +10,7 @@ import {
   CloseCode,
   HEARTBEAT_INTERVAL_MS,
   HEARTBEAT_TIMEOUT_MS,
+  MANAGED_PROTOCOL,
   PROTOCOL_VERSION,
   PROVIDERS_PROTOCOL,
   WS_MAX_PAYLOAD,
@@ -21,12 +22,14 @@ import {
   type EnrollStage,
   type HubMessage,
   type PayloadOf,
+  type RunnerView,
   type TurnFailure,
+  type WelcomeManaged,
 } from '@agent-hub/shared';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Db, RunnerUpdateState } from '../db/db.js';
 import type { HubBus } from '../bus.js';
-import { advanceEnroll, findRunnerAuth, getRunner, promoteNextToken, toRunnerView, versionLess } from './repo.js';
+import { advanceEnroll, findRunnerAuth, getRunner, promoteNextToken, toRunnerView, versionLess, type RunnerRow } from './repo.js';
 import type { AgentBuildInfo } from './agentBuild.js';
 import { clientIp, type RateLimiter, type TrustFn } from '../http/limits.js';
 import { logSecurity } from '../users/repo.js';
@@ -77,6 +80,10 @@ export interface AgentGatewayOptions {
   latestAgent?: () => AgentBuildInfo | null;
   /** How often connected agents are re-checked for an update offer (default 10 min): retries after UPDATE_RETRY_*. */
   updateCheckMs?: number;
+  /** compute-providers D12: `welcome.managed` of a managed machine (the author of the commits, the home repository). */
+  managedWelcome?: (runnerId: string, userId: string) => Promise<WelcomeManaged>;
+  /** compute-providers D3: the view of a runner in `runner.status` (a managed machine shows the name of its pool and its phase). */
+  viewOf?: (row: RunnerRow) => Promise<RunnerView>;
 }
 
 /** A failed update (other than a bad SHA-256) is offered again after this long. */
@@ -276,6 +283,8 @@ export class AgentGateway {
     const build = this.opts.latestAgent?.() ?? null;
     if (!conn || !build) return false;
     const r = await getRunner(this.opts.db, runnerId);
+    // compute-providers D4: a managed machine is never updated in place; the hub recreates it on the new build
+    if (r?.kind === 'managed') return false;
     if (!r?.agent_version || !protocolAtLeast(r.protocol_version, AGENT_UPDATE_PROTOCOL) || !versionLess(r.agent_version, build.version)) return false;
     // A failed update is not retried on every reconnect, an update in progress is not offered twice.
     if (updateOfferHeld(r.update_state, build.version, build.sha256)) return false;
@@ -326,7 +335,7 @@ export class AgentGateway {
         if (!helloSeen) {
           helloSeen = true;
           clearTimeout(helloTimer);
-          void this.onHello(ws, runner.id, runner.user_id, data, { ip, next }).catch((err: unknown) => {
+          void this.onHello(ws, runner.id, runner.user_id, data, { ip, next, kind: runner.kind }).catch((err: unknown) => {
             log.error({ err, runnerId: runner.id }, 'hello handling failed');
             ws.close(1011, 'internal error');
           });
@@ -347,7 +356,7 @@ export class AgentGateway {
     });
   }
 
-  private async onHello(ws: WebSocket, runnerId: string, userId: string, data: RawData, auth: { ip: string; next: boolean } = { ip: 'unknown', next: false }): Promise<void> {
+  private async onHello(ws: WebSocket, runnerId: string, userId: string, data: RawData, auth: { ip: string; next: boolean; kind?: RunnerRow['kind'] } = { ip: 'unknown', next: false }): Promise<void> {
     const log = this.opts.log.child({ runnerId });
     let raw: { type?: unknown; payload?: { protocol?: unknown } } | null;
     try {
@@ -377,6 +386,14 @@ export class AgentGateway {
     }
     if (ws.readyState !== ws.OPEN) return;
     const hello = parsed.message.payload;
+    // compute-providers D12: a managed machine takes only a managed agent of 1.27+ that names it; an ordinary runner never takes a managed agent
+    const managed = auth.kind === 'managed';
+    const claims = hello.managed !== undefined;
+    if (managed !== claims || (managed && (hello.managed?.machineId !== runnerId || !protocolAtLeast(hello.protocol, MANAGED_PROTOCOL)))) {
+      log.warn({ managed, claims, protocol: hello.protocol.slice(0, 20) }, 'agent rejected: managed_mismatch');
+      ws.close(CloseCode.ManagedMismatch, 'managed_mismatch');
+      return;
+    }
     setMaxPayload(ws, WS_MAX_PAYLOAD);
 
     // Scenario «Второе соединение того же раннера»: the previous connection is closed with 4409.
@@ -425,6 +442,8 @@ export class AgentGateway {
         ...(protocolAtLeast(hello.protocol, PROVIDERS_PROTOCOL) ? { providers: JSON.stringify(hello.providers ?? []) } : {}),
         // provider-unification D3: the registry as reported; a hello without the field (an agent below 1.23) clears an old one
         provider_registry: hello.providerRegistry ? JSON.stringify(hello.providerRegistry) : null,
+        // compute-providers D12: a managed machine has no local MCP configs to import; the registry of the hub is its only source
+        ...(managed ? { mcp_import_state: 'done' as const } : {}),
       };
       // A pending runner becomes active with its first hello; a disabled one never gets here (token refused).
       const activate = { state: 'active' as const };
@@ -451,7 +470,16 @@ export class AgentGateway {
       // The first connection with the token of a new enrollment: the old token stops working now (design M4).
       if (auth.next) await promoteNextToken(this.opts.db, runnerId);
       const capabilities = (hello.capabilities ?? []).filter(capability => HUB_CAPABILITIES.some(supported => supported === capability));
-      conn.send('welcome', { runnerId, protocol: PROTOCOL_VERSION, cursors: await cursorsForRunner(this.opts.db, runnerId), ...(capabilities.length ? { capabilities } : {}) });
+      const welcomeManaged = managed && this.opts.managedWelcome ? await this.opts.managedWelcome(runnerId, userId) : undefined;
+      conn.send('welcome', {
+        runnerId,
+        protocol: PROTOCOL_VERSION,
+        cursors: await cursorsForRunner(this.opts.db, runnerId),
+        ...(capabilities.length ? { capabilities } : {}),
+        ...(welcomeManaged ? { managed: welcomeManaged } : {}),
+      });
+      // the hub's own work between the hello and the welcome (the writes of the runner, the welcome of a managed machine) is not silence of the agent
+      conn.lastAliveAt = Date.now();
       log.info({ agentVersion: hello.agentVersion, hostname: hello.hostname, liveSessions: hello.liveSessions.length }, 'agent connected');
       await this.emitStatus(runnerId);
       this.opts.bus.emit('agent.hello', runnerId, userId, hello);
@@ -474,7 +502,7 @@ export class AgentGateway {
     if (!passed.length) return;
     const r = await getRunner(this.opts.db, runnerId);
     if (!r) return;
-    const view = toRunnerView(r, this.opts.latestAgent?.()?.version ?? null);
+    const view = await this.view(r);
     for (const stage of passed) this.opts.bus.emit('runner.enroll', userId, runnerId, stage, view);
   }
 
@@ -583,6 +611,11 @@ export class AgentGateway {
 
   private async emitStatus(runnerId: string): Promise<void> {
     const r = await getRunner(this.opts.db, runnerId);
-    if (r) this.opts.bus.emit('runner.status', r.user_id, toRunnerView(r, this.opts.latestAgent?.()?.version ?? null));
+    if (r) this.opts.bus.emit('runner.status', r.user_id, await this.view(r));
+  }
+
+  private async view(r: RunnerRow): Promise<RunnerView> {
+    if (r.kind === 'managed' && this.opts.viewOf) return this.opts.viewOf(r);
+    return toRunnerView(r, this.opts.latestAgent?.()?.version ?? null);
   }
 }

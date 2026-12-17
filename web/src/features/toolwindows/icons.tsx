@@ -96,7 +96,7 @@ export const IconBack = (
   </svg>
 );
 
-export type MachineMenuIcon = 'new' | 'files' | 'mcp' | 'sess' | 'cfg';
+export type MachineMenuIcon = 'new' | 'files' | 'mcp' | 'sess' | 'cfg' | 'term' | 'sleep' | 'git';
 
 const MI: Record<MachineMenuIcon, ReactNode> = {
   new: (
@@ -133,6 +133,26 @@ const MI: Record<MachineMenuIcon, ReactNode> = {
         strokeLinejoin="round"
         d="M6.9 1.8h2.2l.4 1.7 1.2.7 1.7-.5 1.1 1.9-1.3 1.2v1.4l1.3 1.2-1.1 1.9-1.7-.5-1.2.7-.4 1.7H6.9l-.4-1.7-1.2-.7-1.7.5-1.1-1.9 1.3-1.2V7.3L2.5 6.1l1.1-1.9 1.7.5 1.2-.7z"
       />
+    </svg>
+  ),
+  // compute-providers: the terminal and «Усыпить машину» of a managed machine
+  term: (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.4" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <path fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" d="M4.6 6.2 6.6 8l-2 1.8M8.2 10.2h3" />
+    </svg>
+  ),
+  sleep: (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" d="M12.8 9.6A5.5 5.5 0 0 1 6.4 3.2a5.5 5.5 0 1 0 6.4 6.4z" />
+    </svg>
+  ),
+  git: (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="4.5" cy="3.8" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <circle cx="4.5" cy="12.2" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <circle cx="11.5" cy="6.2" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <path fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" d="M4.5 5.4v5.2M11.5 7.8c0 2-2.2 2.6-5.6 3.4" />
     </svg>
   ),
 };

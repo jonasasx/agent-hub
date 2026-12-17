@@ -4,7 +4,7 @@
  * - the source is a session or a machine; the session chip follows the last active session, «↑» lifts the root;
  * - expanded folders, the selection and the lifted root are kept per source;
  * - listings are loaded one folder at a time and cached by (machine, session, hidden, path);
- * - the pinned file tabs and the session that opened a file live here and in sessionStorage (they are local to the window).
+ * - the session that opened a file tab lives here and in sessionStorage (they are local to the window).
  */
 import { create } from 'zustand';
 import type { FsListResponse } from '@agent-hub/shared';
@@ -25,7 +25,6 @@ interface Persisted {
   expanded: Record<string, string[]>;
   selected: Record<string, string | null>;
   hidden: boolean;
-  pinned: string[];
   tabSession: Record<string, string>;
 }
 
@@ -44,13 +43,11 @@ export interface FilesState extends Persisted {
   select: (src: Source, path: string | null) => void;
   setHidden: (v: boolean) => void;
   refresh: (src: Source) => void;
-  pin: (tabId: string) => void;
-  unpin: (tabId: string) => void;
   rememberSession: (tabId: string, sessionId: string | undefined) => void;
   requestReveal: (r: { runnerId: string; sessionId?: string; path: string; dir?: boolean }) => void;
 }
 
-const DEFAULTS: Persisted = { choice: { kind: 'session' }, rootUp: {}, expanded: {}, selected: {}, hidden: false, pinned: [], tabSession: {} };
+const DEFAULTS: Persisted = { choice: { kind: 'session' }, rootUp: {}, expanded: {}, selected: {}, hidden: false, tabSession: {} };
 
 function readPersisted(): Persisted {
   try {
@@ -63,7 +60,6 @@ function readPersisted(): Persisted {
       expanded: o.expanded && typeof o.expanded === 'object' ? o.expanded : {},
       selected: o.selected && typeof o.selected === 'object' ? o.selected : {},
       hidden: o.hidden === true,
-      pinned: Array.isArray(o.pinned) ? o.pinned.filter((x): x is string => typeof x === 'string') : [],
       tabSession: o.tabSession && typeof o.tabSession === 'object' ? o.tabSession : {},
     };
   } catch {
@@ -73,8 +69,8 @@ function readPersisted(): Persisted {
 
 function persist(s: Persisted) {
   try {
-    const { choice, rootUp, expanded, selected, hidden, pinned, tabSession } = s;
-    sessionStorage.setItem(FILES_KEY, JSON.stringify({ choice, rootUp, expanded, selected, hidden, pinned, tabSession }));
+    const { choice, rootUp, expanded, selected, hidden, tabSession } = s;
+    sessionStorage.setItem(FILES_KEY, JSON.stringify({ choice, rootUp, expanded, selected, hidden, tabSession }));
   } catch {
     // blocked storage: the memory state works
   }
@@ -124,12 +120,6 @@ export const useFiles = create<FilesState>((set, get) => ({
     const outdated = { ...get().outdated };
     delete outdated[src.runnerId];
     set({ listings, outdated });
-  },
-  pin: id => {
-    if (!get().pinned.includes(id)) set({ pinned: [...get().pinned, id] });
-  },
-  unpin: id => {
-    if (get().pinned.includes(id)) set({ pinned: get().pinned.filter(x => x !== id) });
   },
   rememberSession: (id, sessionId) => {
     const next = { ...get().tabSession };

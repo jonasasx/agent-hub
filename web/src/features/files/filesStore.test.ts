@@ -34,14 +34,11 @@ describe('filesStore', () => {
     useFiles.getState().toggleExpanded(a, '/home/u/docs');
     expect(useFiles.getState().expanded[a.key]).toEqual([]);
     expect(JSON.parse(sessionStorage.getItem(FILES_KEY)!).selected[a.key]).toBe('/home/u/docs/a.md');
+    // change file-tabs-no-preview: no list of pinned tabs any more
+    expect(JSON.parse(sessionStorage.getItem(FILES_KEY)!)).not.toHaveProperty('pinned');
   });
 
-  it('pin and unpin of a file tab; the session of a tab is remembered', () => {
-    useFiles.getState().pin('file:x1:/a');
-    useFiles.getState().pin('file:x1:/a');
-    expect(useFiles.getState().pinned).toEqual(['file:x1:/a']);
-    useFiles.getState().unpin('file:x1:/a');
-    expect(useFiles.getState().pinned).toEqual([]);
+  it('the session of a tab is remembered and forgotten', () => {
     useFiles.getState().rememberSession('file:x1:/a', 's1');
     expect(useFiles.getState().tabSession['file:x1:/a']).toBe('s1');
     useFiles.getState().rememberSession('file:x1:/a', undefined);

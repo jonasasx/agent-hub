@@ -20,7 +20,22 @@ import { projectKey, useStore } from '../../store';
 import { hubText, t as tr, useT } from '../../i18n';
 import { Glyph } from '../sessions/Glyph';
 import { childrenWorking, clockLabel, colorVar, displayStatus, externalText, isReadOnly, readOnlyText, runnerIndex, sleepNowState, sleepsInMin, SOURCE_LABEL, statusText } from '../sessions/status';
-import { cancelResume, confirmResume, decide, idleLabel, interrupt, loadOlder, moveToBackground, retryLog, openSession, patchSession, sendMessage, sleepSession, wake } from '../workspace/actions';
+import {
+  cancelResume,
+  confirmResume,
+  decide,
+  idleLabel,
+  interrupt,
+  loadOlder,
+  moveToBackground,
+  retryLog,
+  openSession,
+  patchSession,
+  sendMessage,
+  sleepSession,
+  wake,
+  openTerminalTab,
+} from '../workspace/actions';
 import { ChatItemView, ItemBoundary } from './ChatItems';
 import { AgentProvider } from './agentName';
 import { BackgroundContext, canMoveToBackground, hasRunningMovableCall } from './background';
@@ -50,6 +65,8 @@ import { McpButton, McpMenuItem, McpPanelHost } from '../mcp/McpViews';
 import { ICON_FOLDER_BTN } from '../files/fileIcons';
 import { openFilesForSession } from '../files/open';
 import { requestRestart } from './restart';
+import { useMachineWaking, useWakeState, WakeBanner } from '../managed/WakeBanner';
+import { isManaged, terminalOffered } from '../managed/model';
 import { ContextRing } from './ContextUsage';
 
 /**
@@ -82,6 +99,8 @@ function Banner({ s }: { s: SessionView }) {
   const name = r?.name ?? s.runnerId;
   const st = displayStatus(s, idx);
   const ro = readOnlyText(s);
+  // compute-providers, UI review 1: while the managed machine wakes for this session, «Машина просыпается» is the only banner
+  const waking = useMachineWaking(s);
   if (st === 'offline')
     return (
       <div className="banner" role="status">
@@ -116,12 +135,12 @@ function Banner({ s }: { s: SessionView }) {
         </div>
       </div>
     );
-  if (st === 'sleeping')
+  if (st === 'sleeping' && !waking)
     return (
       <div className="banner" role="status">
         <span className="g-sleep" />
         <div className="b-text">
-          <b>{t('chat.banner.sleeping', { time: clockLabel(s.sleptAt) })}</b>
+          <b>{s.sleptAt ? t('chat.banner.sleeping', { time: clockLabel(s.sleptAt) }) : capitalize(statusText(s, st))}</b>
           <span className="b-long">{t('chat.banner.sleepingLong')}</span>
         </div>
         <button type="button" className="btn primary" onClick={() => void wake(s.id)}>
@@ -308,6 +327,7 @@ export function ModeModelMenu({ s }: { s: SessionView }) {
   const offline = useStore(st => displayStatus(s, runnerIndex(st.runners)) === 'offline');
   const restartWhy = offline ? t('chat.restart.offline') : ro ? t('chat.restart.readOnly') : undefined;
   const sleepNow = useStore(st => sleepNowState(s, runnerIndex(st.runners)));
+  const terminal = useStore(st => terminalOffered(st.runners.find(r => r.id === s.runnerId)));
   return (
     <span className="ctl-more" ref={box}>
       <button type="button" className="icon-btn" aria-haspopup="menu" aria-expanded={open} aria-label={t('chat.menu.label')} title={t('chat.menu.label')} onClick={() => setOpen(!open)}>
@@ -330,6 +350,20 @@ export function ModeModelMenu({ s }: { s: SessionView }) {
           </button>
           {restartWhy && <span className="hint sub-why">{restartWhy}</span>}
           <BackgroundAllItem s={s} onPick={() => setOpen(false)} />
+          {/* spec machine-terminal: the terminal of the managed machine in the folder of the session */}
+          {terminal && s.cwd && (
+            <button
+              type="button"
+              role="menuitem"
+              className="btn menu-term"
+              onClick={() => {
+                setOpen(false);
+                openTerminalTab(s.runnerId, s.cwd);
+              }}
+            >
+              {t('managed.menu.terminalHere')}
+            </button>
+          )}
           <div className="menu-narrow">
             <button
               type="button"
@@ -489,6 +523,7 @@ function PhoneInfo({ s }: { s: SessionView }) {
   const ro = readOnlyText(s);
   const source = SOURCE_LABEL[s.originSource ?? s.source];
   const ext = externalText(s);
+  const waking = useMachineWaking(s);
   const [short, long] =
     ext && st === 'external'
       ? [ext, t('chat.phone.external', { ext, name })]
@@ -500,7 +535,7 @@ function PhoneInfo({ s }: { s: SessionView }) {
               t('chat.phone.readOnlyLong', { title: s.status === 'closed' ? t('chat.banner.closed') : t('chat.banner.readOnly'), source, ro }),
             ]
           : st === 'sleeping'
-            ? [t('chat.phone.sleepShort', { time: clockLabel(s.sleptAt) }), t('chat.phone.sleepLong')]
+            ? [s.sleptAt ? t('chat.phone.sleepShort', { time: clockLabel(s.sleptAt) }) : statusText(s, st), t('chat.phone.sleepLong')]
             : st === 'closed'
               ? [t('chat.phone.closedShort'), t('chat.phone.closedLong', { source, name })]
               : [null, null];
@@ -511,7 +546,8 @@ function PhoneInfo({ s }: { s: SessionView }) {
       <SubagentsButton s={s} compact />
       <McpButton s={s} compact />
       <LimitChip s={s} phone />
-      {st === 'sleeping' && (
+      {/* re-review N7: while the machine wakes or failed to, the banner of the machine is the only action; the message stays queued */}
+      {st === 'sleeping' && !waking && (
         <button type="button" className="btn primary" onClick={() => void wake(s.id)}>
           {t('chat.banner.resume')}
         </button>
@@ -958,6 +994,38 @@ function Messages({ s, viewOnly = false, scope }: { s: SessionView; viewOnly?: b
   );
 }
 
+/** «спит» → «Спит» for the head of a banner. */
+const capitalize = (text: string) => text.charAt(0).toLocaleUpperCase() + text.slice(1);
+
+/**
+ * The status of the session in the head; a session whose managed machine wakes for it or failed to start says so (re-review N12: the head
+ * agrees with the banner of the machine instead of «спит»).
+ */
+function StatusPill({ s, st }: { s: SessionView; st: ReturnType<typeof displayStatus> }) {
+  const t = useT();
+  const wakeState = useWakeState(s);
+  if (wakeState === 'failed')
+    return (
+      <span className="pill">
+        <span className="dot bad" aria-hidden="true" />
+        {t('managed.wake.pillFailed')}
+      </span>
+    );
+  if (wakeState === 'waking')
+    return (
+      <span className="pill">
+        <span className="spinner" aria-hidden="true" />
+        {t('managed.terminal.state.waking')}
+      </span>
+    );
+  return (
+    <span className="pill">
+      <Glyph status={st} unread={s.unread} label={statusText(s, st)} />
+      {statusText(s, st)}
+    </span>
+  );
+}
+
 export function Chat({ session: s, paneId }: { session: SessionView; paneId: string }) {
   const t = useT();
   const runners = useStore(st => st.runners);
@@ -1029,6 +1097,9 @@ export function Chat({ session: s, paneId }: { session: SessionView; paneId: str
               <button type="button" className="fx-cwd" title={t('chat.head.showCwd')} onClick={() => openFilesForSession(s.id)}>
                 {s.cwd}
               </button>
+            ) : isManaged(idx[s.runnerId]) ? (
+              // compute-providers, UI review 1 B1: a new session of a managed machine has no folder yet — it starts in the home folder
+              t('managed.terminal.home')
             ) : (
               '—'
             )}
@@ -1076,10 +1147,7 @@ export function Chat({ session: s, paneId }: { session: SessionView; paneId: str
           </span>
         </div>
         <div className="head-controls">
-          <span className="pill">
-            <Glyph status={st} unread={s.unread} label={statusText(s, st)} />
-            {statusText(s, st)}
-          </span>
+          <StatusPill s={s} st={st} />
           {s.cwd && (
             <button type="button" className="btn fx-files-btn" title={t('chat.head.filesBtnTitle')} onClick={() => openFilesForSession(s.id)}>
               {ICON_FOLDER_BTN} <span className="btn-label">{t('chat.head.filesBtn')}</span>
@@ -1098,6 +1166,7 @@ export function Chat({ session: s, paneId }: { session: SessionView; paneId: str
         <>
           <MachineLoginBanner s={s} />
           <ResumeWarning s={s} />
+          <WakeBanner s={s} />
           <PhoneInfo s={s} />
         </>
       ) : (
@@ -1105,6 +1174,7 @@ export function Chat({ session: s, paneId }: { session: SessionView; paneId: str
           <Banner s={s} />
           <MachineLoginBanner s={s} />
           <ResumeWarning s={s} />
+          <WakeBanner s={s} />
           <ClassLine s={s} />
         </>
       )}

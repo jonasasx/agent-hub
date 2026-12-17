@@ -1,0 +1,57 @@
+/* The editor of a file tab (change file-editing, design D5): CodeMirror on the tokens of the app, both themes.
+   Token colours: classes `tok-*` of classHighlighter (@lezer/highlight). Loaded with the lazy chunk of FileEditor. */
+.fx-editor { height: 100%; min-height: 0; }
+.fx-editor .cm-editor { height: 100%; background: var(--surface); color: var(--fg); font-size: 12.5px; }
+.fx-editor .cm-editor.cm-focused { outline: none; }
+.fx-editor .cm-scroller { font-family: var(--f-mono); line-height: 1.6; }
+.fx-editor .cm-content { padding: 10px 0 40px; caret-color: var(--accent); }
+.fx-editor .cm-line { padding: 0 14px 0 10px; }
+.fx-editor .cm-gutters { background: var(--surface); color: var(--faint); border-right: 1px solid var(--line); }
+.fx-editor .cm-lineNumbers .cm-gutterElement { padding: 0 10px 0 14px; min-width: 32px; }
+.fx-editor .cm-activeLine { background: var(--accent-soft); }
+.fx-editor .cm-activeLineGutter { background: var(--accent-soft); color: var(--fg); }
+.fx-editor .cm-cursor, .fx-editor .cm-dropCursor { border-left: 2px solid var(--accent); }
+.fx-editor .cm-selectionBackground, .fx-editor .cm-content ::selection { background: rgba(106, 167, 255, .28) !important; }
+.fx-editor .cm-selectionMatch { background: rgba(106, 167, 255, .14); }
+.fx-editor .cm-matchingBracket { outline: 1px solid var(--line-strong); background: transparent; }
+.fx-editor .cm-searchMatch { background: rgba(242, 181, 68, .25); }
+.fx-editor .cm-searchMatch-selected { background: rgba(242, 181, 68, .5); }
+.fx-editor .cm-panels { background: var(--raised); color: var(--fg); border-color: var(--line); }
+.fx-editor .cm-panel.cm-search { padding: 6px 10px; font-family: var(--f-ui); font-size: 12px; }
+.fx-editor .cm-panel.cm-search input, .fx-editor .cm-panel.cm-search button {
+  font: inherit; color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px;
+}
+.fx-editor .cm-panel.cm-search label { color: var(--muted); }
+
+/* token colours: dark by default, light under data-theme="light" (contrast ≥ 4.5:1 on --surface) */
+.fx-editor { --tk-kw: #c792ea; --tk-str: #a5d68b; --tk-num: #f2a96b; --tk-com: #8d96a7; --tk-fn: #6aa7ff; --tk-type: #56d9f0; --tk-head: #f2b544; --tk-meta: #ff84b1; }
+:root[data-theme="light"] .fx-editor { --tk-kw: #7538be; --tk-str: #2e6b12; --tk-num: #a14a00; --tk-com: #5d6676; --tk-fn: #1f5bbf; --tk-type: #00708a; --tk-head: #8f5c00; --tk-meta: #a3285a; }
+.fx-editor .tok-keyword, .fx-editor .tok-operatorKeyword, .fx-editor .tok-modifier { color: var(--tk-kw); }
+.fx-editor .tok-string, .fx-editor .tok-string2, .fx-editor .tok-inserted { color: var(--tk-str); }
+.fx-editor .tok-number, .fx-editor .tok-bool, .fx-editor .tok-atom, .fx-editor .tok-literal { color: var(--tk-num); }
+.fx-editor .tok-comment { color: var(--tk-com); font-style: italic; }
+.fx-editor .tok-variableName.tok-definition, .fx-editor .tok-function { color: var(--tk-fn); }
+.fx-editor .tok-typeName, .fx-editor .tok-className, .fx-editor .tok-namespace { color: var(--tk-type); }
+.fx-editor .tok-propertyName { color: var(--fg); }
+.fx-editor .tok-heading { color: var(--tk-head); font-weight: 600; }
+.fx-editor .tok-link, .fx-editor .tok-url { color: var(--tk-fn); text-decoration: underline; }
+.fx-editor .tok-emphasis { font-style: italic; }
+.fx-editor .tok-strong { font-weight: 600; }
+.fx-editor .tok-meta, .fx-editor .tok-labelName { color: var(--tk-meta); }
+.fx-editor .tok-deleted, .fx-editor .tok-invalid { color: var(--bad); }
+
+/* the bar of the state of the file over the editor: conflict, the file gone, an error */
+.fx-edit-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+.fx-edit-bar.warn { background: var(--accent-soft); }
+.fx-edit-bar.bad { background: var(--diff-del); }
+.fx-edit-bar .msg { flex: 1 1 260px; min-width: 0; }
+.fx-edit-bar .msg b { display: block; }
+.fx-edit-bar .msg span { color: var(--muted); }
+.fx-edit-wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.fx-edit-wrap > .fx-editor { flex: 1 1 auto; }
+.fx-save { font-size: 11px; color: var(--faint); white-space: nowrap; }
+.fx-save.dirty { color: var(--muted); }
+.fx-save.bad { color: var(--bad); }
+
+/* the editor scrolls itself */
+.fx-vbody.editing { overflow: hidden; }

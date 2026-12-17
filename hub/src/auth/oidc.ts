@@ -1,5 +1,6 @@
 // Requirement: Вход через Google OIDC; Вход по приглашению (Google or Keycloak) — authorization code flow with PKCE, state and nonce.
 import * as client from 'openid-client';
+import { claimValue, parseGroups } from './groups.js';
 
 export interface OidcChecks {
   state: string;
@@ -16,6 +17,13 @@ export interface OidcIdentity {
   name: string | null;
   /** keycloak-auth D7: the raw ID token, the `id_token_hint` of the provider logout; absent in tests that build identities by hand. */
   idToken?: string | null;
+  /** compute-providers D10: the groups of the claim OIDC_GROUPS_CLAIM (id token, else userinfo); null — the provider sent no such claim. */
+  groups?: string[] | null;
+  /**
+   * The groups are unknown this time: userinfo failed (a fault of the provider or the network, not a missing claim). The stored groups stay — a passing
+   * fault must not take the access to the pools away (and the deactivation pass would stop the machines).
+   */
+  groupsUnknown?: boolean;
 }
 
 export interface OidcClient {
@@ -27,7 +35,8 @@ export interface OidcClient {
   endSessionUrl(opts: { idToken: string | null; postLogoutRedirectUri: string }): Promise<string | null>;
 }
 
-export function createOidcClient(opts: { issuer: string; clientId: string; clientSecret: string }): OidcClient {
+export function createOidcClient(opts: { issuer: string; clientId: string; clientSecret: string; groupsClaim?: string }): OidcClient {
+  const groupsClaim = opts.groupsClaim ?? 'groups';
   let configPromise: Promise<client.Configuration> | null = null;
   const issuer = new URL(opts.issuer);
   // Plain http is accepted only for a loopback test provider.
@@ -84,7 +93,19 @@ export function createOidcClient(opts: { issuer: string; clientId: string; clien
       const ev = claims?.email_verified as unknown;
       const subject = typeof claims?.sub === 'string' && claims.sub ? claims.sub : null;
       const name = typeof claims?.name === 'string' && claims.name.trim() ? claims.name.trim().slice(0, 200) : null;
-      return { email, emailVerified: ev === true || ev === 'true', subject, name, idToken: tokens.id_token ?? null };
+      // compute-providers D10: the groups of the id token, else of userinfo (a provider that keeps them out of the id token)
+      let groups = parseGroups(claimValue(claims as Record<string, unknown> | undefined, groupsClaim));
+      let groupsUnknown = false;
+      if (groups === null && subject && cfg.serverMetadata().userinfo_endpoint) {
+        try {
+          const info = await client.fetchUserInfo(cfg, tokens.access_token, subject);
+          groups = parseGroups(claimValue(info as Record<string, unknown>, groupsClaim));
+        } catch {
+          groups = null;
+          groupsUnknown = true;
+        }
+      }
+      return { email, emailVerified: ev === true || ev === 'true', subject, name, idToken: tokens.id_token ?? null, groups, ...(groupsUnknown ? { groupsUnknown } : {}) };
     },
 
     async endSessionUrl({ idToken, postLogoutRedirectUri }) {

@@ -26,10 +26,11 @@ export interface PeerToolDef {
   run: (args: Record<string, unknown>) => Promise<ToolResult>;
 }
 
-/** `spawn` — the hub is ≥1.12; `projects` — the hub is ≥1.18 (agent-project-tools D5). */
+/** `spawn` — the hub is ≥1.12; `projects` — the hub is ≥1.18 (agent-project-tools D5); `homeRepo` — the hub is ≥1.27 (compute-providers D9). */
 export interface PeerToolOptions {
   spawn?: boolean;
   projects?: boolean;
+  homeRepo?: boolean;
   mcpDraft?: Pick<McpDraftClient, 'request'>;
   machineId?: string;
 }
@@ -110,6 +111,8 @@ export function peersToolDefs(sessionId: string, client: Pick<PeersClient, 'requ
     });
   // agent-project-tools: the catalogue of the owner's projects and their folders
   if (o.projects) defs.push(...projectToolDefs(sessionId, call));
+  // compute-providers D9: the home repository of the owner, the same for the sessions of every provider; no confirmation of the user (Q29)
+  if (o.homeRepo) defs.push(...homeRepoToolDefs(sessionId, call));
   if (o.mcpDraft && o.machineId) defs.push(...mcpDraftTools(sessionId, o.machineId, o.mcpDraft));
   return defs;
 }
@@ -160,6 +163,33 @@ function projectToolDefs(sessionId: string, call: (payload: Parameters<PeersClie
       shape: updateShape,
       readOnly: false,
       run: a => call({ op: 'project_update', sessionId, id: String(a.id), ...pick(a, ['name', 'description', 'remote', 'folder', 'linkSession']) }),
+    },
+  ];
+}
+
+function homeRepoToolDefs(sessionId: string, call: (payload: Parameters<PeersClient['request']>[0]) => Promise<ToolResult>): PeerToolDef[] {
+  const setShape = {
+    remote: z.string().max(2000).nullable().describe('git remote of the home repository: https://host/path.git or git@host:path.git; null removes the home repository'),
+    folder: z.string().max(200).optional().describe('name of the folder under the home directory; defaults to the last segment of the remote without .git'),
+  };
+  return [
+    {
+      name: PEERS_TOOLS.homeRepoGet,
+      description:
+        "The owner's home repository in Agent Hub: its git remote and the folder under the home directory of a managed machine where it is cloned and where " +
+        'new sessions start; null when none is set.',
+      shape: {},
+      readOnly: true,
+      run: () => call({ op: 'home_repo_get', sessionId }),
+    },
+    {
+      name: PEERS_TOOLS.homeRepoSet,
+      description:
+        "Set or remove the owner's home repository in Agent Hub. A running managed machine of the owner clones it at once into ~/<folder>; " +
+        'it is also the default folder of new sessions there. The git remote of a project is changed with project_update.',
+      shape: setShape,
+      readOnly: false,
+      run: a => call({ op: 'home_repo_set', sessionId, remote: (a.remote as string | null | undefined) ?? null, ...(typeof a.folder === 'string' ? { folder: a.folder } : {}) }),
     },
   ];
 }

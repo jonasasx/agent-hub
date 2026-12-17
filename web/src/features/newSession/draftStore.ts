@@ -33,6 +33,11 @@ export interface Draft {
   error: { field: DraftField; message: string } | null;
   canRetry: boolean;
   busy: boolean;
+  /**
+   * compute-providers D4: the managed machine of the draft is being started after the hub's 202 `machine_starting` («Запускаю машину»), or it
+   * connected and the launch is repeated («Машина подключилась»); null — no stage.
+   */
+  stage?: 'starting' | 'connected' | null;
 }
 
 export function newDraft(runnerId = ''): Draft {

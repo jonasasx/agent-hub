@@ -1,6 +1,6 @@
 // Unit tests of the client of the file routes. Requirements (file-explorer): Просмотрщик; Машина не в сети и ошибки; Совместимость со старым агентом.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FsError, fsDownloadProbe, fsDownloadUrl, fsFileUrl, fsList, fsListUrl, fsOpenFile, isUnsupported, limitFor } from './filesApi';
+import { FsError, fsDownloadProbe, fsDownloadUrl, fsFileUrl, fsList, fsListUrl, fsOpenFile, fsWriteFile, isUnsupported, KEEPALIVE_MAX_BYTES, limitFor } from './filesApi';
 import { dir, stubFs } from './testkit';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -81,5 +81,28 @@ describe('filesApi', () => {
     const p = fsList('x1', {}, ctl.signal);
     ctl.abort();
     await expect(p).rejects.toMatchObject({ code: 'aborted' });
+  });
+  // change file-editing
+  it('fsWriteFile: PUT with JSON, keepalive only for a small body, the codes of the hub as FsError', async () => {
+    const seen: Array<{ url: string; init: RequestInit }> = [];
+    let answer: Response = Response.json({ size: 3, mtimeMs: 42 });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit) => {
+        seen.push({ url, init });
+        return answer;
+      }),
+    );
+    expect(await fsWriteFile('vm', '/a/b.md', 's1', { text: 'abc', baseMtimeMs: 7 }, { keepalive: true })).toEqual({ size: 3, mtimeMs: 42 });
+    expect(seen[0]!.url).toBe('/api/runners/vm/fs/file?path=%2Fa%2Fb.md&sessionId=s1');
+    expect(seen[0]!.init).toMatchObject({ method: 'PUT', keepalive: true, body: JSON.stringify({ text: 'abc', baseMtimeMs: 7 }) });
+    answer = Response.json({ size: 3, mtimeMs: 43 });
+    await fsWriteFile('vm', '/a/b.md', undefined, { text: 'x'.repeat(KEEPALIVE_MAX_BYTES) }, { keepalive: true });
+    expect(seen[1]!.init.keepalive).toBe(false);
+    answer = Response.json({ error: 'conflict' }, { status: 409 });
+    const e = await fsWriteFile('vm', '/a/b.md', undefined, { text: 'x' }).catch((err: unknown) => err);
+    expect(e).toBeInstanceOf(FsError);
+    expect((e as FsError).code).toBe('conflict');
+    expect((e as FsError).text()).toBe('Файл изменён на машине');
   });
 });

@@ -10,6 +10,7 @@ describe('commands', () => {
     expect(ids).toEqual([
       'page:machines',
       'page:mcp',
+      'page:git',
       'page:sessions',
       'page:notifications',
       'page:language',
@@ -23,6 +24,7 @@ describe('commands', () => {
     ]);
     const admin = buildCommands({ isAdmin: true, hasSubs: true, hasDesktop: true, canSleep: true }).map(c => c.id);
     expect(admin).toContain('page:users');
+    expect(admin).toContain('page:git-hosts');
     expect(admin).toContain('page:subscriptions');
     expect(admin).toContain('page:desktop');
     expect(admin).toContain('action:sleep');

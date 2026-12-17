@@ -89,7 +89,7 @@ describe('«Файлы» opened from outside the window', () => {
   });
 
   it('the phone list «Сессии» has the group «Файлы» with the open file; the desktop list has not', () => {
-    openFileTab('x1', '/a/one.txt', { pin: true });
+    openFileTab('x1', '/a/one.txt');
     useStore.setState({ device: 'phone' });
     const { unmount } = render(<Sidebar onLogout={() => {}} />);
     expect(within(screen.getByRole('region', { name: 'Файлы' })).getByText('one.txt')).toBeInTheDocument();

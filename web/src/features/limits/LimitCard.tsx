@@ -12,7 +12,22 @@ import { clock } from '../subscriptions/model';
 import { closeLimitCard, refreshLimits } from './actions';
 import type { LimitOverageView, SubscriptionLimitsView } from '../../api/types';
 import { exhaustionRules, heldText, isKnownWindow, overageDesc, quietText, reasonAdvice, reasonText, refreshHint, unknownWindowDesc, windowText } from './limitTexts';
-import { beforeQuiet, fmtPct, heldOverQuiet, isReset, lastSource, limitedUntil, levelLong, noFiveHour, outdatedMachines, refreshLeft, relIn, sourceLabel, windowLevel } from './limitsModel';
+import {
+  beforeQuiet,
+  fmtPct,
+  heldOverQuiet,
+  isReset,
+  lastSource,
+  limitedUntil,
+  levelLong,
+  noFiveHour,
+  orderedWindows,
+  outdatedMachines,
+  refreshLeft,
+  relIn,
+  sourceLabel,
+  windowLevel,
+} from './limitsModel';
 import { LevelBadge, LimitBar, useHubNow } from './parts';
 
 const CARD_W = 380;
@@ -198,10 +213,11 @@ function Card({ id, from, pane }: { id: string; from: 'row' | 'chip'; pane?: str
                 </div>
               </div>
             ))}
-          {lim?.windows.map(w => {
-            const hold = lim.state === 'ok' && heldOverQuiet(w, lim, now);
-            return <WindowBlock key={w.type} w={w} now={now} neutral={stale || !!reason} quietAt={beforeQuiet(w, lim) ? lim.quietAt : null} held={hold} />;
-          })}
+          {lim &&
+            orderedWindows(lim.windows).map(w => {
+              const hold = lim.state === 'ok' && heldOverQuiet(w, lim, now);
+              return <WindowBlock key={w.type} w={w} now={now} neutral={stale || !!reason} quietAt={beforeQuiet(w, lim) ? lim.quietAt : null} held={hold} />;
+            })}
           {lim && noFiveHour(lim) && <p className="lw-desc">{t('limits.card.noFiveHour')}</p>}
           {lim?.overage && (
             <div className="lc-over">

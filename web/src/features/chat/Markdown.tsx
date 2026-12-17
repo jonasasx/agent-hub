@@ -162,18 +162,18 @@ function MdLink({ href, children }: { href?: string; children?: ReactNode }) {
         {children}
       </a>
     );
-  // a file: a single click is a preview, a double click keeps the tab — as in the tree (Requirement: Файловые вкладки);
+  // a file opens in its own tab, as in the tree (Requirement: Файловые вкладки);
   // a folder is revealed in the tree (Requirement: Ссылки на папки)
-  const open = (e: MouseEvent, pin: boolean) => {
+  const open = (e: MouseEvent) => {
     e.preventDefault();
-    void openFileLink(file, pin);
+    void openFileLink(file);
   };
   // the middle button would open the path as an address of the hub in a new tab (change desktop-hub-non-page-urls)
   const openAux = (e: MouseEvent) => {
-    if (e.button === 1) open(e, false);
+    if (e.button === 1) open(e);
   };
   return (
-    <a href={href} className="md-file-link" title={file.path} onClick={e => open(e, false)} onAuxClick={openAux} onDoubleClick={e => open(e, true)}>
+    <a href={href} className="md-file-link" title={file.path} onClick={open} onAuxClick={openAux}>
       {children}
     </a>
   );

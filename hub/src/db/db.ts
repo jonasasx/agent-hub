@@ -1,15 +1,22 @@
 import { Kysely, PostgresDialect, type ColumnType, type Generated } from 'kysely';
 import pg from 'pg';
 import type {
+  GitCredentialKind,
+  GitCredentialState,
+  GitHostKind,
+  MachinePhase,
   McpGatewayFailureReason,
   McpGatewayLimits,
   McpServerSnapshot,
   ModelOption,
+  PoolStatus,
   Provider,
   ProviderRegistryEntry,
   ProviderStatus,
+  ScheduledItem,
   SessionContextPayload,
   SubscriptionProvider,
+  WakeReason,
 } from '@agent-hub/shared';
 
 type Timestamp = ColumnType<Date, Date | string | undefined, Date | string>;
@@ -33,6 +40,10 @@ export interface UsersTable {
   last_login_at: Date | null;
   /** keycloak-auth (047): how the user came; `legacy` — created before the change. */
   source: Generated<'legacy' | 'invite' | 'signup'>;
+  /** compute-providers (069, D10): the groups of the last sign-in (claim `OIDC_GROUPS_CLAIM`), the access to a managed pool. */
+  groups: Generated<string[]>;
+  /** 069: when the groups were last read from the provider; null — never. */
+  groups_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
 }
 
 export interface InvitesTable {
@@ -103,7 +114,7 @@ export interface RunnersTable {
   id: string;
   user_id: string;
   name: string;
-  kind: ColumnType<'machine' | 'k8s', 'machine' | 'k8s' | undefined, 'machine' | 'k8s'>;
+  kind: ColumnType<'machine' | 'managed', 'machine' | 'managed' | undefined, 'machine' | 'managed'>;
   os: string | null;
   hostname: string | null;
   home_dir: string | null;
@@ -202,6 +213,8 @@ export interface SessionsTable {
   model: string | null;
   /** 059 (session-effort D2): the effort level; null — the model's default. */
   effort: string | null;
+  /** 070 (compute-providers D6): the work the session left scheduled, as the agent reported it; null — never reported, [] — nothing. */
+  scheduled_work: ColumnType<ScheduledItem[] | null, string | null | undefined, string | null>;
   /** 031 (agent-providers D3): the vendor of the session, fixed at creation. */
   provider: ColumnType<Provider, Provider | undefined, Provider>;
   idle_timeout_min: number | null;
@@ -390,6 +403,9 @@ export interface UserPreferencesTable {
   /** change provider-unification D4: the provider and the model of the utility turns (title, handoff, classifier); NULL — not chosen yet. */
   utility_provider: Generated<Provider | null>;
   utility_model: Generated<string | null>;
+  /** compute-providers (069, D9): the home repository of the user, `https://host/path.git`, and its folder name; both null — none. */
+  home_repo_remote: ColumnType<string | null, string | null | undefined, string | null>;
+  home_repo_folder: ColumnType<string | null, string | null | undefined, string | null>;
 }
 export interface ProjectSuggestionsTable {
   user_id: string;
@@ -772,6 +788,87 @@ export interface UserLastSubscriptionTable {
   subscription_id: string;
 }
 
+/** compute-providers (066, D11): a pool of managed machines. The secrets are ciphertexts (AAD `managed-pool:<id>`). */
+export interface ManagedPoolsTable {
+  id: Generated<string>;
+  name: string;
+  provider_id: string;
+  config: ColumnType<Record<string, unknown>, string | undefined, string>;
+  secrets_enc: Buffer | null;
+  /** [{name, secret, value?}]: `value` only of a plain variable; the secret ones are in `agent_env_enc`. */
+  agent_env: ColumnType<Array<{ name: string; secret: boolean; value?: string }>, string | undefined, string>;
+  agent_env_enc: Buffer | null;
+  access_groups: Generated<string[]>;
+  sleep_after_min: Generated<number>;
+  disk_retention_days: Generated<number>;
+  hub_url: string | null;
+  status: Generated<PoolStatus>;
+  status_reason: string | null;
+  checked_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  created_by: string | null;
+  created_at: Generated<Date>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** compute-providers (067, D3-D5, D10): the managed machine of a user in a pool; `runner_id` is its runner (kind `managed`). */
+export interface ManagedMachinesTable {
+  runner_id: string;
+  pool_id: string;
+  user_id: string;
+  phase: Generated<MachinePhase>;
+  phase_reason: string | null;
+  idle_since: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  wake_reasons: ColumnType<WakeReason[], string | undefined, string>;
+  sleep_deferred_until: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  disk_delete_after: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  started_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  stopped_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  created_at: Generated<Date>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  /** 071: the build of the last recreate and the build the machine had then (B4 of the review); NULL — none pending. */
+  update_target: ColumnType<string | null, string | null | undefined, string | null>;
+  update_from: ColumnType<string | null, string | null | undefined, string | null>;
+}
+
+/** compute-providers (068, D8): a git host of the administrator's list; the secret of the OAuth application is a ciphertext (AAD `git-host:<id>:secret`). */
+export interface GitHostsTable {
+  id: Generated<string>;
+  host: string;
+  kind: GitHostKind;
+  oauth_client_id: string | null;
+  oauth_secret_enc: Buffer | null;
+  scopes: Generated<string>;
+  created_at: Generated<Date>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** 068: the credential of a user for a host; the tokens are ciphertexts (AAD `git-cred:<id>:access`, `git-cred:<id>:refresh`). */
+export interface GitCredentialsTable {
+  id: Generated<string>;
+  user_id: string;
+  host_id: string;
+  kind: GitCredentialKind;
+  username: string;
+  access_enc: Buffer;
+  refresh_enc: Buffer | null;
+  expires_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  state: Generated<GitCredentialState>;
+  last_used_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  rejected_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  created_at: Generated<Date>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** 068: a sign-in in progress on a git host; `state_hash` is sha256 of the one-time `state`, the verifier is a ciphertext (AAD `git-oauth:<state_hash>`). */
+export interface GitOauthStatesTable {
+  state_hash: Buffer;
+  user_id: string;
+  host_id: string;
+  verifier_enc: Buffer;
+  expires_at: Date | string;
+  created_at: Generated<Date>;
+}
+
 export interface Database {
   users: UsersTable;
   auth_sessions: AuthSessionsTable;
@@ -827,6 +924,11 @@ export interface Database {
   mcp_gateway_statuses: McpGatewayStatusesTable;
   mcp_registry_session_updates: McpRegistrySessionUpdatesTable;
   mcp_registry_audit: McpRegistryAuditTable;
+  managed_pools: ManagedPoolsTable;
+  managed_machines: ManagedMachinesTable;
+  git_hosts: GitHostsTable;
+  git_credentials: GitCredentialsTable;
+  git_oauth_states: GitOauthStatesTable;
 }
 
 export type Db = Kysely<Database>;

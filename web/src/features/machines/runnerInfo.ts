@@ -6,16 +6,6 @@
 import type { RunnerView } from '../../api/types';
 import { fmt, t } from '../../i18n';
 
-/** "06:41" for today, "24.10 06:41" for earlier days, in the browser time zone. */
-export function formatLastSeen(iso: string | null, now: Date = new Date()): string | null {
-  if (!iso) return null;
-  const d = new Date(iso);
-  const time = fmt.time(d);
-  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-  if (sameDay) return time;
-  return `${fmt.dayMonth(d)} ${time}`;
-}
-
 export function runnerStatusText(r: RunnerView): string {
   if (r.incompatible && !r.online) return t('machines.status.incompatible');
   return r.online ? t('machines.status.online') : t('machines.status.offline');
@@ -35,7 +25,7 @@ export function runnerTooltip(r: RunnerView, now: Date = new Date()): string {
   if (r.agentVersion) parts.push(t('machines.tip.agent', { version: r.agentVersion }));
   if (!r.online) {
     if (r.incompatible) parts.push(t('machines.status.incompatible'));
-    const seen = formatLastSeen(r.lastSeenAt, now);
+    const seen = r.lastSeenAt ? fmt.when(r.lastSeenAt, now) : null;
     parts.push(seen ? t('machines.tip.offlineSince', { since: seen }) : t('machines.tip.neverConnected'));
   }
   return parts.join(' · ');

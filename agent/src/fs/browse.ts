@@ -1,10 +1,12 @@
-// Read-only file explorer on the machine: fs.list and fs.read (change `tool-windows-file-explorer`, design D1-D2).
-// Requirement: Безопасный доступ к файлам машины; Ленивое дерево; Просмотрщик файлов.
-// Nothing here changes the file system. Paths and file contents are never put into messages or logs.
+// File explorer on the machine: fs.list and fs.read (change `tool-windows-file-explorer`, design D1-D2), fs.write (change `file-editing`).
+// Requirement: Безопасный доступ к файлам машины; Ленивое дерево; Просмотрщик файлов; Команда fs.write хаб↔агент.
+// Only writeTextFile changes the file system, and only the content of an existing text file. Paths and file contents are never
+// put into messages or logs.
 import { lstat, open, readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import {
   FS_LIST_LIMIT,
+  FS_TEXT_MAX,
   fsMaxBytes,
   isLocalPosixPath,
   isLocalWindowsPath,
@@ -17,6 +19,7 @@ import {
   type FsListResult,
   type FsReadChunkResult,
   type FsReadResult,
+  type FsWriteResult,
 } from '@agent-hub/shared';
 
 /** A refusal of fs.list / fs.read with a code of the protocol; the message never carries a path. */
@@ -228,10 +231,10 @@ export interface FsReadAnswer {
 type FileHandle = Awaited<ReturnType<typeof open>>;
 
 /**
- * Opens a plain file of the root for reading: resolveInside, then the opened file is checked once more (the path may
- * have been swapped for a link between realpath and open). The caller closes the handle.
+ * Opens a plain file of the root (for reading, or with `r+` for fs.write): resolveInside, then the opened file is checked once
+ * more (the path may have been swapped for a link between realpath and open). The caller closes the handle.
  */
-async function openInside(requested: string, root: string, o?: BrowseOptions): Promise<{ real: string; handle: FileHandle }> {
+async function openInside(requested: string, root: string, o?: BrowseOptions, flags: 'r' | 'r+' = 'r'): Promise<{ real: string; handle: FileHandle }> {
   const { real, rootReal } = await resolveInside(requested, root, o);
   // a FIFO or a device would block open(): a plain file is required before the descriptor is taken
   try {
@@ -241,7 +244,7 @@ async function openInside(requested: string, root: string, o?: BrowseOptions): P
   }
   let handle: FileHandle;
   try {
-    handle = await open(real, 'r');
+    handle = await open(real, flags);
   } catch (error) {
     throw fsFailure(error);
   }
@@ -325,6 +328,44 @@ export async function readFileChunk(requested: string, root: string, offset: num
       got += bytesRead;
     }
     return { result: { ...meta, bytes: got, binary: true }, data: buf.subarray(0, got) };
+  } catch (error) {
+    throw fsFailure(error);
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
+const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+
+/**
+ * fs.write (change file-editing, D2-D3): the new content of an existing text file of the root, written in place — the file
+ * keeps its identity, rights and hard links. The class is checked on the file as it is (text or markdown only); a `baseMtimeMs`
+ * that differs from the modification time of the file is a `conflict` and nothing is written. A byte order mark of the file is
+ * kept when the text comes without one (the browser drops it on reading).
+ */
+export async function writeTextFile(requested: string, root: string, text: string, baseMtimeMs: number | undefined, o?: BrowseOptions): Promise<FsWriteResult> {
+  let body = Buffer.from(text, 'utf8');
+  if (body.length > FS_TEXT_MAX) throw new FsError('too_large');
+  const { real, handle } = await openInside(requested, root, o, 'r+');
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) throw new FsError('not_file');
+    const head = Buffer.alloc(Math.min(HEAD_BYTES, st.size));
+    const headRead = head.length ? (await handle.read(head, 0, head.length, 0)).bytesRead : 0;
+    const { kind } = classifyFile(real, head.subarray(0, headRead));
+    if (kind !== 'text' && kind !== 'markdown') throw new FsError('unsupported');
+    if (baseMtimeMs !== undefined && Math.floor(st.mtimeMs) !== Math.floor(baseMtimeMs)) throw new FsError('conflict');
+    const hadBom = headRead >= 3 && head.subarray(0, 3).equals(BOM);
+    if (hadBom && !body.subarray(0, 3).equals(BOM)) body = Buffer.concat([BOM, body]);
+    if (body.length > FS_TEXT_MAX) throw new FsError('too_large');
+    let done = 0;
+    while (done < body.length) {
+      const { bytesWritten } = await handle.write(body, done, body.length - done, done);
+      done += bytesWritten;
+    }
+    await handle.truncate(body.length);
+    const after = await handle.stat();
+    return { path: real, size: after.size, mtimeMs: Math.floor(after.mtimeMs) };
   } catch (error) {
     throw fsFailure(error);
   } finally {

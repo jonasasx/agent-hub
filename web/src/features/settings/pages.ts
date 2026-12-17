@@ -31,6 +31,7 @@ export const SETTINGS_GROUPS: PageGroup[] = [
     pages: [
       { id: 'machines', label: 'settings.tab.machines' },
       { id: 'mcp', label: 'settings.tab.mcp' },
+      { id: 'git', label: 'git.tab' },
       { id: 'subscriptions', label: 'settings.tab.subscriptions', subs: true },
       { id: 'usage', label: 'settings.tab.usage', subs: true },
     ],
@@ -55,7 +56,10 @@ export const SETTINGS_GROUPS: PageGroup[] = [
   {
     id: 'admin',
     label: 'settings.group.admin',
-    pages: [{ id: 'users', label: 'settings.tab.users', admin: true }],
+    pages: [
+      { id: 'users', label: 'settings.tab.users', admin: true },
+      { id: 'git-hosts', label: 'git.hosts.tab', admin: true },
+    ],
   },
 ];
 
@@ -81,6 +85,8 @@ export function availablePages(a: PageAccess): PageDef[] {
 const ICONS: Record<SettingsPage, () => ReactNode> = {
   machines: () => railIcon('machines'),
   mcp: () => menuIcon('mcp'),
+  git: () => menuIcon('git'),
+  'git-hosts': () => menuIcon('git'),
   subscriptions: () => railIcon('subs'),
   usage: () => profileIcon('usage'),
   sessions: () => profileIcon('clock'),

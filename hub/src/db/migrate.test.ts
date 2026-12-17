@@ -119,6 +119,12 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
       '063_user_last_subscription',
       '064_provider_without_check',
       '065_session_mcp_disabled',
+      '066_managed_pools',
+      '067_managed_machines',
+      '068_git_hosts',
+      '069_user_groups_home_repo',
+      '070_session_scheduled_work',
+      '071_managed_update_target',
     ]);
     const second = await migrate(t.pool);
     expect(second).toEqual([]);
@@ -134,10 +140,15 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
       'codex_subscription_logins',
       'enroll_codes',
       'events',
+      'git_credentials',
+      'git_hosts',
+      'git_oauth_states',
       'handoff_drafts',
       'hidden_project_groups',
       'import_runs',
       'invites',
+      'managed_machines',
+      'managed_pools',
       'mcp_gateway_statuses',
       'mcp_oauth_statuses',
       'mcp_oauth_tokens',
@@ -180,6 +191,226 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
       'user_preferences',
       'users',
     ]);
+  });
+
+  // compute-providers 2.1–2.5: migrations 066–070 are additive and reversible
+  describe('066–070 (compute-providers)', () => {
+    const NAMES = ['066_managed_pools', '067_managed_machines', '068_git_hosts', '069_user_groups_home_repo', '070_session_scheduled_work'];
+    const run = async (pool: TestDb['pool'], file: string, direction: 'up' | 'down') => pool.query(await readFile(`${MIGRATIONS_DIR}/${file}.${direction}.sql`, 'utf8'));
+    const downAll = async (pool: TestDb['pool']) => {
+      for (const name of [...NAMES].reverse()) await run(pool, name, 'down');
+    };
+    const upAll = async (pool: TestDb['pool']) => {
+      for (const name of NAMES) await run(pool, name, 'up');
+    };
+    const NEW_TABLES = ['git_credentials', 'git_hosts', 'git_oauth_states', 'managed_machines', 'managed_pools'];
+    const tablesOf = async (pool: TestDb['pool']) =>
+      (await pool.query<{ table_name: string }>(`SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name = ANY($1) ORDER BY table_name`, [NEW_TABLES])).rows.map(
+        r => r.table_name,
+      );
+    const hasColumn = async (pool: TestDb['pool'], table: string, column: string) =>
+      ((await pool.query(`SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=$1 AND column_name=$2`, [table, column])).rowCount ?? 0) > 0;
+
+    it('066/067/068/069/070: up, down, up leaves no table or column behind and brings them all back', async () => {
+      const db = await createTestDb();
+      try {
+        expect(await tablesOf(db.pool)).toEqual(NEW_TABLES);
+        expect(await hasColumn(db.pool, 'users', 'groups')).toBe(true);
+        expect(await hasColumn(db.pool, 'sessions', 'scheduled_work')).toBe(true);
+        await downAll(db.pool);
+        expect(await tablesOf(db.pool)).toEqual([]);
+        expect(await hasColumn(db.pool, 'users', 'groups')).toBe(false);
+        expect(await hasColumn(db.pool, 'users', 'groups_at')).toBe(false);
+        expect(await hasColumn(db.pool, 'user_preferences', 'home_repo_remote')).toBe(false);
+        expect(await hasColumn(db.pool, 'user_preferences', 'home_repo_folder')).toBe(false);
+        expect(await hasColumn(db.pool, 'sessions', 'scheduled_work')).toBe(false);
+        await upAll(db.pool);
+        expect(await tablesOf(db.pool)).toEqual(NEW_TABLES);
+        expect(await hasColumn(db.pool, 'users', 'groups_at')).toBe(true);
+        expect(await hasColumn(db.pool, 'user_preferences', 'home_repo_folder')).toBe(true);
+        expect(await hasColumn(db.pool, 'sessions', 'scheduled_work')).toBe(true);
+      } finally {
+        await db.drop();
+      }
+    });
+
+    it('066: runners.kind takes machine and managed only; a stray kind of an older hub becomes a revoked machine', async () => {
+      const db = await createTestDb();
+      try {
+        const q = (text: string, values: unknown[] = []) => db.pool.query(text, values);
+        const uid = (await q(`INSERT INTO users(email) VALUES ('m066@test.local') RETURNING id`)).rows[0].id as string;
+        await q(`INSERT INTO runners(id,user_id,name,kind) VALUES ('m066-machine',$1,'A','machine'), ('m066-managed',$1,'B','managed')`, [uid]);
+        await expect(q(`INSERT INTO runners(id,user_id,name,kind) VALUES ('m066-bad',$1,'C','teleport')`, [uid])).rejects.toThrow(/runners_kind_check/);
+        // the state of the database before 066: undo it, drop the check, put a row of an unknown kind in, apply 066 again
+        await q(`DELETE FROM runners WHERE id = 'm066-managed'`);
+        await downAll(db.pool);
+        await q(`ALTER TABLE runners DROP CONSTRAINT runners_kind_check`);
+        await q(`INSERT INTO runners(id,user_id,name,kind,token_hash) VALUES ('m066-stray',$1,'D','legacy-kind',decode('00ff','hex'))`, [uid]);
+        await upAll(db.pool);
+        const rows = (await q(`SELECT id, kind, state, token_hash IS NULL AS no_token FROM runners WHERE user_id=$1 ORDER BY id`, [uid])).rows;
+        expect(rows).toEqual([
+          { id: 'm066-machine', kind: 'machine', state: 'active', no_token: true },
+          { id: 'm066-stray', kind: 'machine', state: 'disabled', no_token: true },
+        ]);
+        await q(`INSERT INTO runners(id,user_id,name,kind) VALUES ('m066-managed2',$1,'E','managed')`, [uid]);
+      } finally {
+        await db.drop();
+      }
+    });
+
+    it('066 down: a managed runner stays as a revoked machine with its sessions, the old image can still write a machine', async () => {
+      const db = await createTestDb();
+      try {
+        const q = (text: string, values: unknown[] = []) => db.pool.query(text, values);
+        const uid = (await q(`INSERT INTO users(email) VALUES ('m066d@test.local') RETURNING id`)).rows[0].id as string;
+        await q(`INSERT INTO runners(id,user_id,name,kind,token_hash) VALUES ('m066d-managed',$1,'M','managed',decode('00ff','hex'))`, [uid]);
+        await q(`INSERT INTO sessions(user_id,runner_id,provider_session_id,source,status) VALUES ($1,'m066d-managed','00000000-0000-4000-8000-000000000066','hub','working')`, [uid]);
+        await downAll(db.pool);
+        expect((await q(`SELECT kind, state, token_hash IS NULL AS no_token FROM runners WHERE id='m066d-managed'`)).rows).toEqual([{ kind: 'machine', state: 'disabled', no_token: true }]);
+        expect((await q(`SELECT count(*)::int AS n FROM sessions WHERE runner_id='m066d-managed'`)).rows[0].n).toBe(1);
+        await q(`INSERT INTO runners(id,user_id,name,kind) VALUES ('m066d-new',$1,'N','machine')`, [uid]);
+        await expect(q(`INSERT INTO runners(id,user_id,name,kind) VALUES ('m066d-bad',$1,'O','managed')`, [uid])).rejects.toThrow(/runners_kind_check/);
+      } finally {
+        await db.drop();
+      }
+    });
+
+    it('066: the settings of a pool are bounded and have defaults', async () => {
+      const db = await createTestDb();
+      try {
+        const q = (text: string, values: unknown[] = []) => db.pool.query(text, values);
+        const row = (await q(`INSERT INTO managed_pools(name, provider_id) VALUES ('Dev', 'process') RETURNING *`)).rows[0];
+        expect(row).toMatchObject({ sleep_after_min: 120, disk_retention_days: 30, status: 'ok', config: {}, agent_env: [], access_groups: [], secrets_enc: null, hub_url: null });
+        await expect(q(`INSERT INTO managed_pools(name, provider_id, sleep_after_min) VALUES ('A', 'process', 14)`)).rejects.toThrow(/sleep_after_min/);
+        await expect(q(`INSERT INTO managed_pools(name, provider_id, sleep_after_min) VALUES ('A', 'process', 1441)`)).rejects.toThrow(/sleep_after_min/);
+        await expect(q(`INSERT INTO managed_pools(name, provider_id, disk_retention_days) VALUES ('A', 'process', 0)`)).rejects.toThrow(/disk_retention_days/);
+        await expect(q(`INSERT INTO managed_pools(name, provider_id, disk_retention_days) VALUES ('A', 'process', 366)`)).rejects.toThrow(/disk_retention_days/);
+        await expect(q(`INSERT INTO managed_pools(name, provider_id, status) VALUES ('A', 'process', 'on')`)).rejects.toThrow(/status/);
+        await expect(q(`INSERT INTO managed_pools(name, provider_id) VALUES ('', 'process')`)).rejects.toThrow(/name/);
+      } finally {
+        await db.drop();
+      }
+    });
+
+    it('067: one machine per user and pool, a pool with machines cannot be deleted, the machine goes with its runner', async () => {
+      const db = await createTestDb();
+      try {
+        const q = (text: string, values: unknown[] = []) => db.pool.query(text, values);
+        const alice = (await q(`INSERT INTO users(email) VALUES ('alice067@test.local') RETURNING id`)).rows[0].id as string;
+        const bob = (await q(`INSERT INTO users(email) VALUES ('bob067@test.local') RETURNING id`)).rows[0].id as string;
+        const pool = (await q(`INSERT INTO managed_pools(name, provider_id) VALUES ('Dev', 'process') RETURNING id`)).rows[0].id as string;
+        const other = (await q(`INSERT INTO managed_pools(name, provider_id) VALUES ('Other', 'process') RETURNING id`)).rows[0].id as string;
+        await q(`INSERT INTO runners(id,user_id,name,kind) VALUES ('a1',$1,'Dev','managed'), ('a2',$1,'Other','managed'), ('a3',$1,'Dev again','managed'), ('b1',$2,'Dev','managed')`, [alice, bob]);
+        const machine = (await q(`INSERT INTO managed_machines(runner_id,pool_id,user_id) VALUES ('a1',$1,$2) RETURNING *`, [pool, alice])).rows[0];
+        expect(machine).toMatchObject({ phase: 'absent', wake_reasons: [], idle_since: null, disk_delete_after: null });
+        // the second machine of the same user in the same pool is refused; in another pool, or of another user, it is not
+        await expect(q(`INSERT INTO managed_machines(runner_id,pool_id,user_id) VALUES ('a3',$1,$2)`, [pool, alice])).rejects.toThrow(/managed_machines_pool_id_user_id_key/);
+        await q(`INSERT INTO managed_machines(runner_id,pool_id,user_id) VALUES ('a2',$1,$2), ('b1',$3,$4)`, [other, alice, pool, bob]);
+        await expect(q(`UPDATE managed_machines SET phase = 'teleporting' WHERE runner_id = 'a1'`)).rejects.toThrow(/phase/);
+        for (const phase of ['starting', 'running', 'stopping', 'asleep', 'failed', 'deleting', 'absent']) await q(`UPDATE managed_machines SET phase = $1 WHERE runner_id = 'a1'`, [phase]);
+        await expect(q(`DELETE FROM managed_pools WHERE id = $1`, [pool])).rejects.toThrow(/foreign key/);
+        await q(`DELETE FROM runners WHERE id = 'a1'`);
+        expect((await q(`SELECT count(*)::int AS n FROM managed_machines WHERE pool_id = $1`, [pool])).rows[0].n).toBe(1);
+      } finally {
+        await db.drop();
+      }
+    });
+
+    it('068: deleting a host deletes the credentials and sign-in states of it; one credential per user and host; the host is lower case', async () => {
+      const db = await createTestDb();
+      try {
+        const q = (text: string, values: unknown[] = []) => db.pool.query(text, values);
+        const uid = (await q(`INSERT INTO users(email) VALUES ('m068@test.local') RETURNING id`)).rows[0].id as string;
+        const host = (await q(`INSERT INTO git_hosts(host, kind, oauth_client_id) VALUES ('gitlab.example.com', 'gitlab', 'app') RETURNING *`)).rows[0];
+        expect(host.scopes).toBe('read_user read_repository write_repository');
+        const keep = (await q(`INSERT INTO git_hosts(host, kind) VALUES ('git.example.org', 'token') RETURNING id`)).rows[0].id as string;
+        await expect(q(`INSERT INTO git_hosts(host, kind) VALUES ('gitlab.example.com', 'token')`)).rejects.toThrow(/git_hosts_host_key/);
+        await expect(q(`INSERT INTO git_hosts(host, kind) VALUES ('GitLab.Example.com', 'token')`)).rejects.toThrow(/git_hosts_host_check/);
+        await expect(q(`INSERT INTO git_hosts(host, kind) VALUES ('gitlab.example.com/x', 'token')`)).rejects.toThrow(/git_hosts_host_check/);
+        await expect(q(`INSERT INTO git_hosts(host, kind) VALUES ('h.example.com', 'ssh')`)).rejects.toThrow(/git_hosts_kind_check/);
+        await q(`INSERT INTO git_credentials(user_id, host_id, kind, username, access_enc) VALUES ($1, $2, 'oauth', 'alice', decode('aa', 'hex')), ($1, $3, 'token', 'alice', decode('bb', 'hex'))`, [
+          uid,
+          host.id,
+          keep,
+        ]);
+        await expect(q(`INSERT INTO git_credentials(user_id, host_id, kind, username, access_enc) VALUES ($1, $2, 'token', 'alice', decode('cc', 'hex'))`, [uid, host.id])).rejects.toThrow(
+          /git_credentials_user_id_host_id_key/,
+        );
+        await expect(q(`UPDATE git_credentials SET state = 'broken' WHERE host_id = $1`, [host.id])).rejects.toThrow(/git_credentials_state_check/);
+        await q(`INSERT INTO git_oauth_states(state_hash, user_id, host_id, verifier_enc, expires_at) VALUES (decode('01', 'hex'), $1, $2, decode('dd', 'hex'), now() + interval '10 minutes')`, [
+          uid,
+          host.id,
+        ]);
+        await q(`DELETE FROM git_hosts WHERE id = $1`, [host.id]);
+        expect((await q(`SELECT host_id FROM git_credentials`)).rows).toEqual([{ host_id: keep }]);
+        expect((await q(`SELECT count(*)::int AS n FROM git_oauth_states`)).rows[0].n).toBe(0);
+        // the user goes, the credentials go
+        await q(`DELETE FROM users WHERE id = $1`, [uid]);
+        expect((await q(`SELECT count(*)::int AS n FROM git_credentials`)).rows[0].n).toBe(0);
+      } finally {
+        await db.drop();
+      }
+    });
+
+    it('069/070: groups, the home repository and the scheduled work have defaults that keep old rows valid', async () => {
+      const db = await createTestDb();
+      try {
+        const q = (text: string, values: unknown[] = []) => db.pool.query(text, values);
+        // rows of the state before 069 and 070 keep their meaning: down, the rows, up
+        await downAll(db.pool);
+        const uid = (await q(`INSERT INTO users(email) VALUES ('m069@test.local') RETURNING id`)).rows[0].id as string;
+        await q(`INSERT INTO user_preferences(user_id) VALUES ($1)`, [uid]);
+        await q(`INSERT INTO runners(id,user_id,name) VALUES ('m069',$1,'R')`, [uid]);
+        await q(`INSERT INTO sessions(user_id,runner_id,provider_session_id,source,status) VALUES ($1,'m069','00000000-0000-4000-8000-000000000069','hub','working')`, [uid]);
+        await upAll(db.pool);
+        expect((await q(`SELECT groups, groups_at FROM users WHERE id = $1`, [uid])).rows[0]).toEqual({ groups: [], groups_at: null });
+        expect((await q(`SELECT home_repo_remote, home_repo_folder FROM user_preferences WHERE user_id = $1`, [uid])).rows[0]).toEqual({ home_repo_remote: null, home_repo_folder: null });
+        expect((await q(`SELECT scheduled_work FROM sessions WHERE user_id = $1`, [uid])).rows[0].scheduled_work).toBeNull();
+        const items = [{ id: 'c1', cron: '0 * * * *', recurring: true, prompt: 'check' }];
+        await q(`UPDATE sessions SET scheduled_work = $2::jsonb WHERE user_id = $1`, [uid, JSON.stringify(items)]);
+        await q(`UPDATE users SET groups = ARRAY['dev','ops'] WHERE id = $1`, [uid]);
+        await q(`UPDATE user_preferences SET home_repo_remote = 'https://gitlab.example.com/alice/notes.git', home_repo_folder = 'notes' WHERE user_id = $1`, [uid]);
+        expect((await q(`SELECT scheduled_work FROM sessions WHERE user_id = $1`, [uid])).rows[0].scheduled_work).toEqual(items);
+        expect((await q(`SELECT groups FROM users WHERE id = $1`, [uid])).rows[0].groups).toEqual(['dev', 'ops']);
+      } finally {
+        await db.drop();
+      }
+    });
+
+    it('066–070 are not on the list of migrations an old image cannot run on', async () => {
+      const list = await readFile(`${MIGRATIONS_DIR}/NON_BACKWARD_COMPATIBLE`, 'utf8');
+      const numbers = list
+        .split(/\r?\n/)
+        .map(line => /^(\d{3})\b/.exec(line)?.[1])
+        .filter((n): n is string => !!n);
+      for (const name of NAMES) expect(numbers).not.toContain(name.slice(0, 3));
+    });
+  });
+
+  // compute-providers, B4 of the review: 071 — the build of the last recreate of a managed machine, additive and reversible
+  it('071: up adds update_target and update_from (NULL for existing machines), down drops them, up again brings them back', async () => {
+    const db = await createTestDb();
+    try {
+      const q = (text: string, values: unknown[] = []) => db.pool.query(text, values);
+      const has = async (column: string) =>
+        ((await q(`SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='managed_machines' AND column_name=$1`, [column])).rowCount ?? 0) > 0;
+      expect(await has('update_target')).toBe(true);
+      expect(await has('update_from')).toBe(true);
+      await q(await readFile(`${MIGRATIONS_DIR}/071_managed_update_target.down.sql`, 'utf8'));
+      expect(await has('update_target')).toBe(false);
+      expect(await has('update_from')).toBe(false);
+      // a machine of the state before 071 keeps its meaning: no recreate pending
+      const uid = (await q(`INSERT INTO users(email) VALUES ('m071@test.local') RETURNING id`)).rows[0].id as string;
+      const pid = (await q(`INSERT INTO managed_pools(name, provider_id) VALUES ('P071', 'process') RETURNING id`)).rows[0].id as string;
+      await q(`INSERT INTO runners(id,user_id,name,kind) VALUES ('m071',$1,'R','managed')`, [uid]);
+      await q(`INSERT INTO managed_machines(runner_id,pool_id,user_id,phase) VALUES ('m071',$1,$2,'running')`, [pid, uid]);
+      await q(await readFile(`${MIGRATIONS_DIR}/071_managed_update_target.up.sql`, 'utf8'));
+      expect((await q(`SELECT update_target, update_from FROM managed_machines WHERE runner_id = 'm071'`)).rows[0]).toEqual({ update_target: null, update_from: null });
+      const list = await readFile(`${MIGRATIONS_DIR}/NON_BACKWARD_COMPATIBLE`, 'utf8');
+      expect(list.split(/\r?\n/).some(line => line.startsWith('071'))).toBe(false);
+    } finally {
+      await db.drop();
+    }
   });
 
   it('041 backfills stable colors, preserves links across down/up, and reports normalized duplicates', async () => {
@@ -521,6 +752,12 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
         '063_user_last_subscription',
         '064_provider_without_check',
         '065_session_mcp_disabled',
+        '066_managed_pools',
+        '067_managed_machines',
+        '068_git_hosts',
+        '069_user_groups_home_repo',
+        '070_session_scheduled_work',
+        '071_managed_update_target',
       ]);
       expect((await q(`SELECT count(*)::int AS n FROM events`)).rows[0].n).toBe(3);
       expect((await q(`SELECT rel_key, runner_id, provider_session_id, acked_line::int AS l FROM transcript_files`)).rows[0]).toEqual({
@@ -614,6 +851,12 @@ describe('migrations (Postgres)', { timeout: 90_000 }, () => {
         '063_user_last_subscription',
         '064_provider_without_check',
         '065_session_mcp_disabled',
+        '066_managed_pools',
+        '067_managed_machines',
+        '068_git_hosts',
+        '069_user_groups_home_repo',
+        '070_session_scheduled_work',
+        '071_managed_update_target',
       ]);
       expect((await q(`SELECT git_remote FROM sessions ORDER BY git_remote`)).rows.map(r => r.git_remote)).toEqual([
         'git@git.example.com:a/b.git',

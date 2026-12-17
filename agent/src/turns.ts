@@ -3,7 +3,9 @@
 // has an active background task (system/background_tasks_changed, fed by the session manager), or its active tasks
 // ended less than 30 s ago (the release hold).
 // Consumers: caffeinate on macOS (onChange → Caffeinator.setBusy) and the self-update (Updater.isBusy), which waits
-// until the agent is not busy.
+// until the agent is not busy. The sleep check of a managed machine (change compute-providers, D5) reads the same facts as
+// wake reasons, plus the scheduled work of the sessions (`session.scheduled`, D6), which keeps a machine awake but not the agent busy.
+import type { ScheduledItem, WakeReason } from '@agent-hub/shared';
 
 /** One element of system/background_tasks_changed, normalised by the session manager. */
 export interface BackgroundTask {
@@ -36,6 +38,8 @@ interface Background {
 export class TurnTracker {
   private readonly states = new Map<string, string>();
   private readonly background = new Map<string, Background>();
+  /** The last `session.scheduled` of each session with a non-empty list (D6). */
+  private readonly scheduled = new Map<string, ScheduledItem[]>();
   private listeners: Array<(busy: boolean) => void> = [];
   private last = false;
   private readonly now: () => number;
@@ -52,13 +56,20 @@ export class TurnTracker {
 
   /** Feed every outgoing message. */
   observe(type: string, payload: unknown): void {
-    const p = payload as { sessionId?: unknown; state?: unknown };
+    const p = payload as { sessionId?: unknown; state?: unknown; items?: unknown };
     if (typeof p?.sessionId !== 'string') return;
+    if (type === 'session.scheduled') {
+      // the whole list replaces the previous one; it is not a matter of «busy»
+      if (Array.isArray(p.items) && p.items.length) this.scheduled.set(p.sessionId, p.items as ScheduledItem[]);
+      else this.scheduled.delete(p.sessionId);
+      return;
+    }
     if (type === 'session.state' && typeof p.state === 'string') this.states.set(p.sessionId, p.state);
     else if (type === 'session.exited') {
       // the process ended (stop, sleep, crash): its turn and its background tasks are gone at once, no hold (design D5)
       this.states.delete(p.sessionId);
       this.background.delete(p.sessionId);
+      this.scheduled.delete(p.sessionId);
     } else return;
     this.update();
   }
@@ -102,6 +113,30 @@ export class TurnTracker {
     const now = this.now();
     for (const b of this.background.values()) if (this.holds(b, now) || this.held(b, now)) return true;
     return false;
+  }
+
+  /**
+   * Why the machine must stay awake now (compute-providers D5): a running turn or a permission request of any provider, the active background
+   * tasks of a session process (the same 120-min guard and release hold as `busy`), the scheduled work of a session. Empty — nothing runs.
+   */
+  wakeReasons(): WakeReason[] {
+    const reasons: WakeReason[] = [];
+    for (const [sessionId, state] of this.states) {
+      if (state === 'working') reasons.push({ kind: 'turn', sessionId });
+      else if (state === 'permission') reasons.push({ kind: 'permission', sessionId });
+    }
+    const now = this.now();
+    for (const [sessionId, b] of this.background) {
+      if (!this.holds(b, now) && !this.held(b, now)) continue;
+      const active = b.tasks.filter(isActiveTask);
+      const types = [...new Set(active.map(t => t.taskType ?? 'task'))].join(', ');
+      reasons.push({ kind: 'background', sessionId, ...(types ? { detail: `${active.length} × ${types}`.slice(0, 500) } : {}) });
+    }
+    for (const [sessionId, items] of this.scheduled) {
+      const first = items[0]!;
+      reasons.push({ kind: 'scheduled', sessionId, detail: `${first.cron}${items.length > 1 ? ` (+${items.length - 1})` : ''}`.slice(0, 500) });
+    }
+    return reasons;
   }
 
   onChange(l: (busy: boolean) => void): void {

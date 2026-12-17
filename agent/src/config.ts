@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { managedFromEnv, type ManagedConfig } from './managed/mode.js';
 
 /** wss:// everywhere; ws:// only to a hub on this machine (tests, local trial), never over the network. */
 export function isAllowedHubUrl(url: string): boolean {
@@ -71,6 +72,8 @@ export interface AgentConfig {
   logLevel: 'error' | 'warn' | 'info' | 'debug';
   /** change qwen-provider: null — Qwen is not configured on this machine. */
   qwen: QwenConfig | null;
+  /** compute-providers D12: AGENT_HUB_MANAGED=1 — the agent of a managed machine; null — an ordinary one. */
+  managed: ManagedConfig | null;
 }
 
 export function loadAgentConfig(env: NodeJS.ProcessEnv = process.env): AgentConfig {
@@ -88,5 +91,6 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv = process.env): AgentConf
     replHistoryInflight: c.REPL_HISTORY_INFLIGHT,
     logLevel: c.LOG_LEVEL,
     qwen: qwenFromEnv(env),
+    managed: managedFromEnv(env),
   };
 }

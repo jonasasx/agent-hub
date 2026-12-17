@@ -65,7 +65,8 @@ describe('Sidebar', () => {
     expect(screen.getByRole('heading', { name: /Сейчас/ })).toHaveTextContent('Сейчас 4');
     const rows = [...document.querySelectorAll('.side-scroll > .srow')].map(r => r.querySelector('.title')!.firstChild!.textContent);
     expect(rows).toEqual(['Непрочитанный', 'Просит разрешение', 'Работает', 'Прочитанный']);
-    expect(screen.getByText('Без проекта · X1 · ждёт разрешения')).toBeInTheDocument();
+    // the line is split into parts (the status is never cut, design re-review 3); its text reads as before
+    expect([...document.querySelectorAll('.now-sub')].map(el => el.textContent)).toContain('Без проекта · X1 · ждёт разрешения');
   });
 
   it('shows explicit catalog projects in the sidebar without rendering their directory paths', () => {

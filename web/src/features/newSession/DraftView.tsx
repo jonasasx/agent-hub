@@ -25,6 +25,9 @@ import { ProjectPicker, type Row } from '../projects/ProjectButton';
 import { startFolder } from '../projects/ProjectFolderField';
 import { effortLevels, hasSubscriptions, loginKind, providerModels, providerSubline, providerUnavailable, resolveProvider } from '../providers/providers';
 import { chooseInDraft, patchDraft, useDrafts, type Draft, type DraftField } from './draftStore';
+import { isManaged, machineUp, phaseText, reachable } from '../managed/model';
+import { runnerProvider } from '../providers/providers';
+import { openSettings } from '../settings/Settings';
 
 export function DraftView({ draftId, paneId }: { draftId: string; paneId: string }) {
   const d = useDrafts(s => s.byId[draftId]);
@@ -38,7 +41,7 @@ function useLaunch(draftId: string, d: Draft) {
   const hubModels = useStore(s => s.models);
   const subs = useStore(s => s.subs);
   const runners = all.filter(usableRunner);
-  const runner = d.runnerId ? runners.find(r => r.id === d.runnerId) : runners.find(r => r.online);
+  const runner = d.runnerId ? runners.find(r => r.id === d.runnerId) : (runners.find(r => r.online) ?? runners.find(reachable));
   // another machine that cannot start the chosen agent (or none chosen yet): the first agent it can start
   const provider = resolveProvider(runner, d.provider, p => sendsSubscription(subs, runner, p, p === d.provider ? (d.subPicked ?? null) : null));
   const noBypass = bypassUnavailable(runner);
@@ -57,26 +60,35 @@ function useLaunch(draftId: string, d: Draft) {
     id => chooseInDraft(draftId, 'subscription', { subPicked: id }),
     id => patchDraft(draftId, { subUnavailable: id }),
   );
-  return { runners, runner, provider, noBypass, mode, models, model, efforts, effort, sub, subs };
+  // spec subscriptions «Подписки на управляемой машине»: no active subscription of the provider and no sign-in of the machine — no launch
+  // (a hub without the subscriptions API — `subs` null — has nothing to add, the launch goes as before)
+  const needsSub = !!subs && isManaged(runner) && hasSubscriptions(provider) && !activeSubs(subs, provider).length && runnerProvider(runner, provider)?.login !== 'ok';
+  return { runners, runner, provider, noBypass, mode, models, model, efforts, effort, sub, subs, needsSub };
 }
 
 const FIELD_OF: Record<string, DraftField> = { cwd: 'project', runner: 'runner', subscription: 'subscription', form: 'form' };
+
+/** «Клонирую …» shows only for a launch that takes this long: a project folder that exists answers sooner. */
+const CLONE_HINT_MS = 1500;
 
 function DraftBody({ draftId, paneId, d }: { draftId: string; paneId: string; d: Draft }) {
   const t = useT();
   const l = useLaunch(draftId, d);
   const projects = useDrafts(s => s.projects);
   const folder = projects?.find(p => p.id === d.project)?.folder;
-  const launch = async () => {
+  const [slow, setSlow] = useState(false);
+  const launch = async (again = false) => {
     const text = useStore.getState().drafts[draftId] ?? '';
     const images = readyRefs(draftId);
-    if (d.busy || attachmentsBusy(draftId) || (!text.trim() && !images.length)) return;
-    const fail = (field: DraftField, message: string) => patchDraft(draftId, { error: { field, message }, canRetry: false });
-    if (!l.runner || !l.runner.online) return fail('runner', t('newSession.err.runner'));
+    if ((d.busy && !again) || attachmentsBusy(draftId) || (!text.trim() && !images.length)) return;
+    const fail = (field: DraftField, message: string) => patchDraft(draftId, { error: { field, message }, canRetry: false, stage: null, busy: false });
+    if (!l.runner || !reachable(l.runner)) return fail('runner', isManaged(l.runner) ? phaseText(l.runner) : t('newSession.err.runner'));
+    if (l.needsSub) return fail('subscription', t('managed.subscriptionNeeded', { provider: PROVIDER_LABELS[l.provider] }));
     if (l.sub.blocked) return fail('subscription', l.sub.blocked);
     if (!l.model) return fail('model', t('newSession.err.noModels'));
     const explicit = d.project !== 'auto' && d.project !== 'none' ? d.project : undefined;
     patchDraft(draftId, { busy: true, error: null, canRetry: false });
+    const slowTimer = setTimeout(() => setSlow(true), CLONE_HINT_MS);
     const r = await createSession(
       {
         runnerId: l.runner.id,
@@ -92,19 +104,52 @@ function DraftBody({ draftId, paneId, d }: { draftId: string; paneId: string; d:
       l.runner.name,
       draftId,
     );
+    clearTimeout(slowTimer);
+    setSlow(false);
     if (r.ok) {
       clearAttachments(draftId);
       // «Без проекта»: the manual pin right after the launch overrides the classifier (design: Проект)
       if (d.project === 'none') await moveToProject(r.session.id, 'none');
       return;
     }
+    // compute-providers D4: the machine is starting; the launch is repeated when `managed.machine` says it is up (the effect below)
+    if (r.field === 'starting') return patchDraft(draftId, { busy: true, stage: 'starting' });
     if (r.field === 'subscription') l.sub.markUnavailable();
-    patchDraft(draftId, { busy: false, error: { field: FIELD_OF[r.field] ?? 'form', message: r.message }, canRetry: r.retry === true });
+    patchDraft(draftId, { busy: false, stage: null, error: { field: FIELD_OF[r.field] ?? 'form', message: r.message }, canRetry: r.retry === true });
   };
+  // the machine came up: «Машина подключилась» and the launch once more with the same text and images; a failure — the banner with «Повторить»
+  const up = isManaged(l.runner) && machineUp(l.runner);
+  const failure = isManaged(l.runner) && l.runner.managed.phase === 'failed' ? phaseText(l.runner) : null;
+  const repeat = useRef(launch);
+  repeat.current = launch;
+  useEffect(() => {
+    if (d.stage !== 'starting') return;
+    if (failure) {
+      patchDraft(draftId, { busy: false, stage: null, error: { field: 'runner', message: failure }, canRetry: true });
+      return;
+    }
+    if (!up) return;
+    patchDraft(draftId, { stage: 'connected' });
+    void repeat.current(true);
+  }, [d.stage, up, failure, draftId]);
+  const project = projects?.find(p => p.id === d.project);
+  const stageText =
+    d.stage === 'starting'
+      ? t('newSession.stage.starting', { name: l.runner?.name ?? '' })
+      : d.busy && isManaged(l.runner) && (d.stage === 'connected' || slow) && project?.remote
+        ? t('newSession.stage.cloning', { remote: project.remote })
+        : d.stage === 'connected'
+          ? t('newSession.stage.connected')
+          : null;
   return (
     <div className="draft">
       <div className="draft-space" />
       <DraftChips draftId={draftId} d={d} l={l} folder={folder} />
+      {stageText && (
+        <div className="draft-stage" role="status">
+          <span className="spinner" aria-hidden="true" /> {stageText}
+        </div>
+      )}
       {d.error && (
         <div className="err-box draft-err" role="alert">
           {d.error.field === 'subscription' && d.subUnavailable ? unavailableText(l.subs, d.subUnavailable, l.sub.value) : d.error.message}
@@ -139,9 +184,9 @@ function DraftChips({ draftId, d, l, folder }: { draftId: string; d: Draft; l: L
             <Option
               key={r.id}
               on={r.id === l.runner?.id}
-              disabled={!r.online}
+              disabled={!reachable(r)}
               title={r.name}
-              sub={r.online ? (r.os ?? t('machines.status.online')) : t('machines.status.offline')}
+              sub={isManaged(r) ? phaseText(r) : r.online ? (r.os ?? t('machines.status.online')) : t('machines.status.offline')}
               onPick={() => {
                 pickRunner(r);
                 close();
@@ -242,6 +287,14 @@ function DraftChips({ draftId, d, l, folder }: { draftId: string; d: Draft; l: L
       {!hasSubscriptions(l.provider) && (
         <span className="chip-hint" role="note">
           {t(loginKind(l.provider) === 'endpoint' ? 'newSession.subs.endpoint' : 'newSession.subs.none', { provider: PROVIDER_LABELS[l.provider] })}
+        </span>
+      )}
+      {l.needsSub && (
+        <span className="chip-hint" role="note">
+          {t('managed.subscriptionNeeded', { provider: PROVIDER_LABELS[l.provider] })}{' '}
+          <button type="button" className="linkish" onClick={() => openSettings('subscriptions')}>
+            {t('managed.openSubscriptions')}
+          </button>
         </span>
       )}
       {subField === 'outdated' && (

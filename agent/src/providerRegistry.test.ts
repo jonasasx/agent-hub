@@ -86,6 +86,7 @@ describe('what the adapters report now', () => {
       limits: 'probe-turn',
       subscriptions: true,
       backgroundCommand: true,
+      scheduledWork: true,
     });
   });
   it('Codex: effort; MCP actions by restart', () => {

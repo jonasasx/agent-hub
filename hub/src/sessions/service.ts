@@ -42,6 +42,9 @@ import {
   MACHINE_NAME_PROTOCOL,
   agentPredates,
   agentSupports,
+  gitRemoteFolder,
+  MANAGED_PROTOCOL,
+  normalizeGitRemote,
   protocolAtLeast,
   PROVIDER_LABELS,
   UI_PERMISSION_MODES,
@@ -63,6 +66,7 @@ import {
 import type { Database, Db } from '../db/db.js';
 import type { Insertable } from 'kysely';
 import type { HubBus } from '../bus.js';
+import { MANAGED_NOTES, managedError, subscriptionRequired } from '../managed/messages.js';
 import { CommandError, type AgentConnection, type AgentGateway } from '../runners/agentGateway.js';
 import type { UiGateway } from '../ui/uiGateway.js';
 import { getRunner, type RunnerRow } from '../runners/repo.js';
@@ -199,6 +203,54 @@ export const DEFAULT_MODELS: ModelOption[] = [
   { value: 'haiku', displayName: 'Haiku' },
 ];
 
+/**
+ * compute-providers D3, D4, D9: what the sessions need of the managed machines (ManagedService; set by app.ts, the services do not import each other).
+ * A managed machine is started or woken by the hub; its default folder and the clones of the project repositories are the hub's too.
+ */
+export interface ManagedLaunchPort {
+  isManagedId(runnerId: string): boolean;
+  /** Access and the pool: 403 `managed_access_denied`, 409 `pool_unavailable`. */
+  assertLaunchable(userId: string, runnerId: string): Promise<unknown>;
+  /** The connection of a running machine (after its home clone); else the machine starts in the background and null comes back. */
+  readyOrStart(userId: string, runnerId: string): Promise<AgentConnection | null>;
+  /** The connection of a running machine, or null. */
+  connected(runnerId: string): Promise<AgentConnection | null>;
+  /** Waits for the machine to run (one start shared by every caller). */
+  ensureRunning(userId: string, runnerId: string): Promise<AgentConnection>;
+  /** A message or a resume to a session of a machine that does not run: done after the machine connects (D4 `waking`). */
+  wakeFor(userId: string, runnerId: string, sessionId: string, run: () => Promise<void>): Promise<void>;
+  /** The agent answered `machine_sleeping` to a start or a resume: the action runs again as a wake (the sleep is cancelled if it did not happen). */
+  wakeAfterSleepRefusal(userId: string, runnerId: string, sessionId: string, run: () => Promise<void>): Promise<void>;
+  /** The default folder of the machine: the home repository folder, else the home folder. */
+  defaultDir(runner: RunnerRow): Promise<string | null>;
+  /** Clones a remote into a folder by the agent; the error message is the reason the user sees. */
+  clone(conn: AgentConnection, runnerId: string, remote: string, dir: string): Promise<{ cloned: boolean }>;
+  /** A session of the machine changed: its wake reasons are counted again. */
+  markDirty(runnerId: string): void;
+  /** The name of the machine: the name of its pool. */
+  poolName(runnerId: string): Promise<string | null>;
+}
+
+/**
+ * compute-providers D9, session-folder «Рабочая папка сессии» on a managed machine. `home` — the home folder of the machine, `base` — its default folder
+ * (the home repository, else `home`). A project with a folder: `base/<folder>`, cloned from its remote when missing; a project with a remote and no
+ * folder: `home/<the last segment of the remote without .git>`; otherwise `base`. A remote the hub cannot clone (not https, not `git@host:path`) is ignored.
+ */
+export function managedProjectDir(home: string, base: string, windows: boolean, project: { folder: string | null; remote: string | null } | undefined): { cwd: string; cloneFrom: string | null } {
+  let remote: string | null = null;
+  if (project?.remote) {
+    try {
+      remote = normalizeGitRemote(project.remote);
+    } catch {
+      remote = null;
+    }
+  }
+  if (project?.folder) return { cwd: projectDir(base, project.folder, windows), cloneFrom: remote };
+  const name = remote ? gitRemoteFolder(remote) : null;
+  if (remote && name) return { cwd: projectDir(home, name, windows), cloneFrom: remote };
+  return { cwd: base, cloneFrom: null };
+}
+
 /** voice-conversation D3: what the Custom LLM bridge hears of a session's turn (hub session ids). */
 export type TurnEvent =
   | { kind: 'partial'; sessionId: string; messageId: string; blockIndex: number; textDelta: string }
@@ -240,7 +292,15 @@ export interface SessionServiceOptions {
   switchStopTimeoutMs?: number;
   /** web-push-notifications D2: sees every upsert of a session; absent — no push. */
   push?: PushObserver;
+  /**
+   * compute-providers, A4 of the review: how long session_spawn waits for a managed machine that does not run (MANAGED_SPAWN_WAIT_MS, 110 s): less than
+   * the agent waits for the answer of the hub (PEERS_REQUEST_TIMEOUT_MS, 130 s). Past it the spawn answers «starting, retry»; the start goes on.
+   */
+  managedSpawnWaitMs?: number;
 }
+
+/** A4 of the review: the wait of session_spawn for a managed machine by default. */
+export const MANAGED_SPAWN_WAIT_MS = 110_000;
 
 /** The last user message of a session, repeated by «Продолжить под другой подпиской» and the auto switch (P6). */
 interface LastMessage {
@@ -346,6 +406,8 @@ export class SessionService {
   private readonly blobLinks = new BlobLinks();
   /** mcp-management M7: a session with an active MCP sign-in attempt does not fall asleep before this time. */
   private sleepHold: ((sessionId: string) => Date | null) | null = null;
+  /** compute-providers: the managed machines (null — the hub serves none). */
+  private managed: ManagedLaunchPort | null = null;
 
   constructor(private readonly o: SessionServiceOptions) {
     this.defaults = { idle: o.idleTimeoutMin, permission: o.permissionIdleTimeoutMin };
@@ -424,7 +486,10 @@ export class SessionService {
     return this.withSession(userId, id, async s => {
       this.assertWritable(s);
       // a turn, subagents, background commands and hub children are not killed
-      if (s.status === 'working' || Number(s.children_working ?? 0) > 0) throw new HttpError(409, 'turn_running', { key: 'hub.sessions.turnRunning' });
+      // compute-providers D6: scheduled work (a cron, `/loop`) is background work of the session too
+      if (s.status === 'working' || Number(s.children_working ?? 0) > 0 || (s.process_alive && (s.scheduled_work?.length ?? 0) > 0)) {
+        throw new HttpError(409, 'turn_running', { key: 'hub.sessions.turnRunning' });
+      }
       if (!s.process_alive || (s.status !== 'waiting' && s.status !== 'permission')) throw new HttpError(409, 'not_running', { key: 'hub.sessions.notRunning' });
       await this.onlineRunner(userId, s.runner_id);
       await this.sleep(s);
@@ -442,6 +507,41 @@ export class SessionService {
   /** mcp-management M7: the hold of an MCP sign-in attempt (set by McpService). */
   setSleepHold(fn: (sessionId: string) => Date | null): void {
     this.sleepHold = fn;
+  }
+
+  /** compute-providers: the managed machines (set by app.ts). */
+  setManaged(port: ManagedLaunchPort): void {
+    this.managed = port;
+  }
+
+  /**
+   * compute-providers D4, D5: every live session of the runner falls asleep (the machine stops); `note` — a note in each feed («Машина остановилась вне
+   * хаба»). Returns how many.
+   */
+  async sleepLive(runnerId: string, note?: I18nText): Promise<number> {
+    const rows = await this.o.db
+      .selectFrom('sessions')
+      .select(['id', 'provider_session_id'])
+      .where('runner_id', '=', runnerId)
+      .where(eb => eb.or([eb('process_alive', '=', true), eb('status', 'in', ['working', 'waiting', 'permission'])]))
+      .execute();
+    let n = 0;
+    for (const r of rows) {
+      await this.queue.run(sessionKey(runnerId, r.provider_session_id), async () => {
+        const s = await getSession(this.o.db, r.id);
+        if (!s || (!s.process_alive && !isLiveStatus(s.status))) return;
+        if (note) await this.emitEvents(s, [await addNote(this.o.db, s.id, 'managed_stopped', note)]);
+        await this.sleep(s);
+        n++;
+      });
+    }
+    return n;
+  }
+
+  /** compute-providers: a note in the feed of a session (the managed machines: «Бужу машину», a failed wake). */
+  async note(sessionId: string, kind: string, text: I18nText): Promise<void> {
+    const s = await getSession(this.o.db, sessionId);
+    if (s) await this.emitEvents(s, [await addNote(this.o.db, sessionId, kind, text)]);
   }
 
   /** sessionSleepsAt, not earlier than an MCP sign-in hold (Requirement: Защита потока входа MCP). */
@@ -745,18 +845,100 @@ export class SessionService {
    * project that is missing or archived is 404; an inherited archived one does not count.
    */
   private async resolveCwd(userId: string, runner: RunnerRow, explicitProjectId: string | undefined, source: SessionRow | undefined): Promise<string> {
+    const project = await this.sessionProject(userId, explicitProjectId, source);
+    const base = runner.default_dir ?? runner.home_dir;
+    if (!base) throw new HttpError(422, 'cwd_not_found', { key: 'hub.sessions.cwdNotFound', params: { name: runner.name } });
+    return projectDir(base, project?.folder ?? null, platformOfHome(runner.home_dir) === 'windows');
+  }
+
+  /** The catalogue project of a new session: the chosen one (404 when missing or archived), else the one of the handoff source or the spawn parent. */
+  private async sessionProject(userId: string, explicitProjectId: string | undefined, source: SessionRow | undefined): Promise<{ folder: string | null; remote: string | null } | undefined> {
     let projectId = explicitProjectId;
     if (!projectId && source) {
       const link = await this.o.db.selectFrom('session_projects').select('project_id').where('user_id', '=', userId).where('session_id', '=', source.id).executeTakeFirst();
       projectId = link?.project_id;
     }
     const project = projectId
-      ? await this.o.db.selectFrom('catalog_projects').select('folder').where('user_id', '=', userId).where('id', '=', projectId).where('archived', '=', false).executeTakeFirst()
+      ? await this.o.db.selectFrom('catalog_projects').select(['folder', 'remote']).where('user_id', '=', userId).where('id', '=', projectId).where('archived', '=', false).executeTakeFirst()
       : undefined;
     if (explicitProjectId && !project) throw new HttpError(404, 'project_not_found', { key: 'hub.api.projectNotFound' });
-    const base = runner.default_dir ?? runner.home_dir;
-    if (!base) throw new HttpError(422, 'cwd_not_found', { key: 'hub.sessions.cwdNotFound', params: { name: runner.name } });
-    return projectDir(base, project?.folder ?? null, platformOfHome(runner.home_dir) === 'windows');
+    return project;
+  }
+
+  /**
+   * compute-providers D9, session-folder «Рабочая папка сессии» on a managed machine: the default folder is the home repository (else the home folder);
+   * a project with a folder — inside it; a project with a git remote and no folder — `<home>/<the last segment of the remote>`. `cloneFrom` — the remote
+   * cloned into the folder when it is missing (a project with a remote).
+   */
+  private async managedCwd(userId: string, runner: RunnerRow, explicitProjectId: string | undefined, source: SessionRow | undefined): Promise<{ cwd: string; cloneFrom: string | null }> {
+    const project = await this.sessionProject(userId, explicitProjectId, source);
+    const home = runner.home_dir;
+    if (!home) throw new HttpError(422, 'cwd_not_found', { key: 'hub.sessions.cwdNotFound', params: { name: runner.name } });
+    const windows = platformOfHome(home) === 'windows';
+    const base = (await this.managed?.defaultDir(runner)) ?? home;
+    return managedProjectDir(home, base, windows, project);
+  }
+
+  /**
+   * compute-providers 3.8: a launch on a managed machine — access and the pool, a subscription of a provider with subscriptions when the machine has no
+   * sign-in of its own (422 `subscription_required`, before anything starts), then the running machine; one that does not run starts and the answer is
+   * 202 `machine_starting` (a spawned session waits for it instead). Null — not a managed machine.
+   */
+  private async managedLaunch(
+    userId: string,
+    runnerId: string,
+    provider: Provider,
+    subscriptionId: string | null | undefined,
+    wait: boolean,
+  ): Promise<{ runner: RunnerRow; conn: AgentConnection } | null> {
+    const port = this.managed;
+    if (!port?.isManagedId(runnerId)) return null;
+    const runner = await this.ownedRunner(userId, runnerId);
+    await port.assertLaunchable(userId, runnerId);
+    // a managed machine always speaks the protocol of the managed machines, also before its first hello
+    const cred = await this.credFor(userId, { ...runner, protocol_version: runner.protocol_version ?? MANAGED_PROTOCOL }, subscriptionId, provider);
+    if (isSubscriptionProvider(provider) && !cred && runnerProvider(runner, provider)?.login !== 'ok') {
+      throw subscriptionRequired(PROVIDER_LABELS[provider], { provider });
+    }
+    const conn = wait ? await this.waitManaged(port, userId, runnerId) : await port.readyOrStart(userId, runnerId);
+    if (!conn) throw managedError(202, 'machine_starting');
+    // the hello filled the home folder and the providers of the machine; the machine is named by its pool
+    const fresh = await this.ownedRunner(userId, runnerId);
+    return { runner: { ...fresh, name: (await port.poolName(runnerId)) ?? fresh.name }, conn };
+  }
+
+  /**
+   * A4 of the review: session_spawn waits for the managed machine at most MANAGED_SPAWN_WAIT_MS — the tool call of the agent ends with an answer, not with
+   * its own timeout (after which a retry of the model would make a second child). Past it: 202 `machine_starting` (the spawn answers «retry»); the start
+   * goes on, and no child is made by this call.
+   */
+  private async waitManaged(port: ManagedLaunchPort, userId: string, runnerId: string): Promise<AgentConnection> {
+    const running = port.ensureRunning(userId, runnerId);
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<null>(resolve => {
+      timer = setTimeout(() => resolve(null), this.o.managedSpawnWaitMs ?? MANAGED_SPAWN_WAIT_MS);
+    });
+    // the start may fail after the answer: its failure is on the card
+    running.catch(() => undefined);
+    try {
+      const conn = await Promise.race([running, late]);
+      if (!conn) throw managedError(202, 'machine_starting');
+      return conn;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** compute-providers D9: a missing folder of a project with a remote is cloned by the agent; a failed clone is 502 `workspace_prepare_failed`. */
+  private async prepareFolder(conn: AgentConnection, runner: RunnerRow, cwd: string, cloneFrom: string | null): Promise<StatResponse> {
+    const st = await this.fsStat(conn, cwd, runner);
+    if (st.exists || !cloneFrom || !this.managed) return st;
+    try {
+      await this.managed.clone(conn, runner.id, cloneFrom, cwd);
+    } catch (err) {
+      throw managedError(502, 'workspace_prepare_failed', (err as Error).message, { remote: cloneFrom });
+    }
+    return this.fsStat(conn, cwd, runner);
   }
 
   /** POST /api/sessions. Requirement: Запуск сессии из UI; without `cwd` the hub resolves the folder (session-folder D3). */
@@ -781,8 +963,11 @@ export class SessionService {
     const provider: Provider = b.provider ?? MACHINE_LOGIN_PROVIDER;
     // hub-subagents D9: a spawned session belongs to the project of its parent, as a fork does
     const parent = spawn ? await getSession(this.o.db, spawn.parentId) : undefined;
-    const { runner, conn } = await this.onlineRunner(userId, b.runnerId);
-    const cwd = b.cwd ?? (await this.resolveCwd(userId, runner, b.catalogProjectId, fork?.source ?? parent));
+    // compute-providers 3.8: a managed machine is started (or waited for) by the hub
+    const managed = await this.managedLaunch(userId, b.runnerId, provider, b.subscriptionId, spawn !== undefined);
+    const { runner, conn } = managed ?? (await this.onlineRunner(userId, b.runnerId));
+    const target = managed ? await this.managedCwd(userId, runner, b.catalogProjectId, fork?.source ?? parent) : null;
+    const cwd = target?.cwd ?? b.cwd ?? (await this.resolveCwd(userId, runner, b.catalogProjectId, fork?.source ?? parent));
     this.checkPath(runner, cwd);
     assertModeAllowed(runner, b.permissionMode);
     if (b.effort) await this.assertEffort(runner.id, provider, b.model, b.effort);
@@ -793,7 +978,7 @@ export class SessionService {
     const cred = await this.credFor(userId, runner, b.subscriptionId, provider);
     assertProviderReady(runner, provider, !!cred);
     const attachments = await this.attachments(userId, runner, b.attachments);
-    const st = await this.fsStat(conn, cwd, runner);
+    const st = target ? await this.prepareFolder(conn, runner, cwd, target.cloneFrom) : await this.fsStat(conn, cwd, runner);
     if (!st.exists || !st.isDir) throw new HttpError(422, 'cwd_not_found', { key: 'hub.sessions.cwdNotFound', params: { name: runner.name } });
     // D19: the images are on the machine before the session exists; a failure is 502 and nothing is created.
     await this.prefetch(conn, runner, attachments);
@@ -1065,6 +1250,37 @@ export class SessionService {
 
   /** POST /api/sessions/:id/messages. Requirement: Обмен сообщениями; Продолжение (resume) */
   async sendMessage(userId: string, id: string, b: { text: string; clientUuid: string; force?: boolean | undefined; peerFrom?: string | undefined }): Promise<SessionView> {
+    return (await this.sendMessageEx(userId, id, b)).session;
+  }
+
+  /**
+   * compute-providers D4 «Пробуждение машины»: a session of a managed machine that does not run — the message is taken at once (`waking`), the machine
+   * wakes, the message goes after its agent connects. Null — not such a session.
+   */
+  private async wakeManaged(userId: string, id: string, run: () => Promise<void>): Promise<SessionView | null> {
+    const port = this.managed;
+    if (!port) return null;
+    const s = await this.get(userId, id);
+    if (!port.isManagedId(s.runner_id) || (await port.connected(s.runner_id))) return null;
+    this.assertWritable(s);
+    await port.wakeFor(userId, s.runner_id, s.id, run);
+    return this.view(s);
+  }
+
+  /** POST /api/sessions/:id/messages: the view, `waking` when the message waits for the managed machine to wake (202 `waking`). */
+  async sendMessageEx(
+    userId: string,
+    id: string,
+    b: { text: string; clientUuid: string; force?: boolean | undefined; peerFrom?: string | undefined },
+  ): Promise<{ session: SessionView; waking?: true }> {
+    const waking = await this.wakeManaged(userId, id, async () => {
+      await this.sendMessage(userId, id, b);
+    });
+    if (waking) return { session: waking, waking: true };
+    return { session: await this.sendMessageNow(userId, id, b) };
+  }
+
+  private async sendMessageNow(userId: string, id: string, b: { text: string; clientUuid: string; force?: boolean | undefined; peerFrom?: string | undefined }): Promise<SessionView> {
     // QA B2: a waiting process launched with a token since replaced stops first; the message goes in a later step of
     // the queue, behind session.exited of that process (as a switch does), and resumes with the current token
     await this.withSession(userId, id, async s => {
@@ -1161,7 +1377,16 @@ export class SessionService {
 
   /** POST /api/sessions/:id/wake — «Продолжить»: resume without a message. */
   async wake(userId: string, id: string, force: boolean): Promise<SessionView> {
-    return this.withSession(userId, id, s => this.doWake(s, userId, force));
+    return (await this.wakeEx(userId, id, force)).session;
+  }
+
+  /** «Продолжить»: on a managed machine that does not run, the resume waits for the machine (`waking`). */
+  async wakeEx(userId: string, id: string, force: boolean): Promise<{ session: SessionView; waking?: true }> {
+    const waking = await this.wakeManaged(userId, id, async () => {
+      await this.wake(userId, id, force);
+    });
+    if (waking) return { session: waking, waking: true };
+    return { session: await this.withSession(userId, id, s => this.doWake(s, userId, force)) };
   }
 
   private async doWake(s: SessionRow, userId: string, force: boolean): Promise<SessionView> {
@@ -1382,6 +1607,18 @@ export class SessionService {
       }
       case 'session.exited':
         return this.onExited(runnerId, m.payload);
+      case 'session.scheduled': {
+        // compute-providers D6: the whole list replaces the previous one; it holds the session (and its managed machine) awake while not empty
+        const s = await findSessionByProviderSessionId(this.o.db, runnerId, m.payload.sessionId);
+        if (!s) return;
+        await this.o.db
+          .updateTable('sessions')
+          .set({ scheduled_work: JSON.stringify(m.payload.items) })
+          .where('id', '=', s.id)
+          .execute();
+        await this.upsert(s.id);
+        return;
+      }
       case 'permission.request':
         return this.onPermissionRequest(runnerId, m.payload);
       case 'repl.chunk':
@@ -1777,7 +2014,7 @@ export class SessionService {
       // D8: working → waiting on a crash; the next message resumes.
       await this.o.db
         .updateTable('sessions')
-        .set({ process_alive: false, status: isLiveStatus(s.status) ? 'waiting' : s.status, last_turn_end_at: this.now() })
+        .set({ process_alive: false, status: isLiveStatus(s.status) ? 'waiting' : s.status, last_turn_end_at: this.now(), scheduled_work: null })
         .where('id', '=', s.id)
         .execute();
       await this.emitEvents(s, [
@@ -1791,7 +2028,7 @@ export class SessionService {
     } else {
       await this.o.db
         .updateTable('sessions')
-        .set({ process_alive: false, ...(isLiveStatus(s.status) ? { status: 'sleeping' as const, slept_at: this.now() } : {}) })
+        .set({ process_alive: false, scheduled_work: null, ...(isLiveStatus(s.status) ? { status: 'sleeping' as const, slept_at: this.now() } : {}) })
         .where('id', '=', s.id)
         .execute();
     }
@@ -1875,7 +2112,7 @@ export class SessionService {
     await this.closeOpenPermissions(s, 'The process was not found after the agent reconnected');
     await this.o.db
       .updateTable('sessions')
-      .set({ process_alive: false, ...(isLiveStatus(s.status) ? { status: 'sleeping' as const, slept_at: this.now() } : {}) })
+      .set({ process_alive: false, scheduled_work: null, ...(isLiveStatus(s.status) ? { status: 'sleeping' as const, slept_at: this.now() } : {}) })
       .where('id', '=', s.id)
       .execute();
     await this.upsert(s.id);
@@ -2087,7 +2324,7 @@ export class SessionService {
     } catch (err) {
       this.o.log.warn({ err: (err as Error).message, sessionId: s.id }, 'session.stop for sleep failed; marking asleep');
     }
-    await this.o.db.updateTable('sessions').set({ status: 'sleeping', process_alive: false, slept_at: this.now() }).where('id', '=', s.id).execute();
+    await this.o.db.updateTable('sessions').set({ status: 'sleeping', process_alive: false, slept_at: this.now(), scheduled_work: null }).where('id', '=', s.id).execute();
     this.o.log.info({ sessionId: s.id }, 'session put to sleep');
     await this.upsert(s.id);
   }
@@ -2214,13 +2451,40 @@ export class SessionService {
     const runner = await getRunner(this.o.db, s.runner_id);
     if (!pathFitsPlatform(s.cwd, platformOfHome(runner?.home_dir))) throw new HttpError(423, 'read_only', { key: 'hub.sessions.readOnlyForeignPath' });
     assertModeAllowed(runner, s.permission_mode);
-    const st = await this.fsStat(conn, s.cwd, runner);
+    let st = await this.fsStat(conn, s.cwd, runner);
+    // compute-providers D9: on a managed machine the folder of a project with a remote is cloned again before the resume
+    if (!st.exists && runner && this.managed?.isManagedId(runner.id)) st = await this.recloneForResume(conn, runner, s, s.cwd);
     if (!st.exists || !st.isDir) {
       await this.o.db.updateTable('sessions').set({ read_only_reason: 'cwd_missing' }).where('id', '=', s.id).execute();
       await this.upsert(s.id);
       throw new HttpError(423, 'read_only', { key: 'hub.sessions.readOnlyCwdGone' });
     }
     return { cwd: s.cwd, runner };
+  }
+
+  /**
+   * The folder of a session of a managed machine is missing: when it is the folder of the session's project with a remote, the remote is cloned into it
+   * (a note «Клонирую …»); a failed clone leaves a note and answers 502 `workspace_prepare_failed`.
+   */
+  private async recloneForResume(conn: AgentConnection, runner: RunnerRow, s: SessionRow, cwd: string): Promise<StatResponse> {
+    const link = await this.o.db.selectFrom('session_projects').select('project_id').where('user_id', '=', s.user_id).where('session_id', '=', s.id).executeTakeFirst();
+    const project = link
+      ? await this.o.db.selectFrom('catalog_projects').select(['folder', 'remote']).where('user_id', '=', s.user_id).where('id', '=', link.project_id).executeTakeFirst()
+      : undefined;
+    const home = runner.home_dir;
+    if (!project?.remote || !home || !this.managed) return { exists: false, isDir: false };
+    const windows = platformOfHome(home) === 'windows';
+    const target = managedProjectDir(home, (await this.managed.defaultDir(runner)) ?? home, windows, project);
+    if (!target.cloneFrom || target.cwd !== cwd) return { exists: false, isDir: false };
+    await this.emitEvents(s, [await addNote(this.o.db, s.id, 'managed_clone', MANAGED_NOTES.cloning(target.cloneFrom))]);
+    try {
+      await this.managed.clone(conn, runner.id, target.cloneFrom, cwd);
+    } catch (err) {
+      const reason = (err as Error).message;
+      await this.emitEvents(s, [await addNote(this.o.db, s.id, 'managed_clone_failed', MANAGED_NOTES.cloneFailed(reason))]);
+      throw managedError(502, 'workspace_prepare_failed', reason, { remote: target.cloneFrom });
+    }
+    return this.fsStat(conn, cwd, runner);
   }
 
   private async resume(
@@ -2487,8 +2751,18 @@ export class SessionService {
     await this.emitEvents(s, [await addNote(this.o.db, s.id, 'restore', { key: 'hub.sessions.noteRestored', params: { count: r.lines } })]);
   }
 
-  /** Sends start/resume and waits for init in the background (up to 180 s); a failure puts the session to sleep. */
-  private launch<T extends 'session.start' | 'session.resume'>(conn: AgentConnection, id: string, type: T, payload: PayloadOf<HubMessage, T>, onLaunch?: (err?: unknown) => void): void {
+  /**
+   * Sends start/resume and waits for init in the background (up to 180 s); a failure puts the session to sleep. compute-providers, A7 of the review: the
+   * agent of a managed machine that agreed to a sleep answers `machine_sleeping`: the command is sent again as a wake (once).
+   */
+  private launch<T extends 'session.start' | 'session.resume'>(
+    conn: AgentConnection,
+    id: string,
+    type: T,
+    payload: PayloadOf<HubMessage, T>,
+    onLaunch?: (err?: unknown) => void,
+    retried = false,
+  ): void {
     // request() is typed per command; the two payload shapes are checked at the call sites.
     const req = conn.request(type as 'session.resume', payload as PayloadOf<HubMessage, 'session.resume'>, this.initTimeoutMs);
     req.then(
@@ -2516,6 +2790,12 @@ export class SessionService {
         }
       },
       (err: unknown) => {
+        if (!retried && err instanceof CommandError && err.code === 'machine_sleeping' && this.managed?.isManagedId(conn.runnerId)) {
+          // the two payload shapes are checked at the call sites (as for request() above)
+          const again = payload as PayloadOf<HubMessage, 'session.resume'>;
+          void this.relaunchAfterSleep(conn.runnerId, id, type, again, onLaunch).catch((e: unknown) => this.o.log.warn({ err: e, sessionId: id }, 'launch after the sleep failed'));
+          return;
+        }
         onLaunch?.(err);
         // The message did not reach a live process: a repeat with the same clientUuid must go through. A broken
         // connection is different: the agent may have started the process and queued the message, so a repeat
@@ -2532,6 +2812,29 @@ export class SessionService {
           .catch((e: unknown) => this.o.log.error({ err: e }, 'launch failure handling failed'));
       },
     );
+  }
+
+  /** A7 of the review: the start or resume refused by a falling-asleep agent goes again once the machine runs (the wake path, note «Бужу машину»). */
+  private async relaunchAfterSleep(
+    runnerId: string,
+    id: string,
+    type: 'session.start' | 'session.resume',
+    payload: PayloadOf<HubMessage, 'session.resume'>,
+    onLaunch: ((err?: unknown) => void) | undefined,
+  ): Promise<void> {
+    const s = await getSession(this.o.db, id);
+    if (!s || !this.managed) return;
+    this.o.log.info({ sessionId: id, runnerId, type }, 'the managed machine falls asleep, the launch waits for its wake');
+    try {
+      await this.managed.wakeAfterSleepRefusal(s.user_id, runnerId, id, async () => {
+        const conn = this.o.agents.get(runnerId);
+        if (!conn) throw new Error('the machine is not connected');
+        this.launch(conn, id, type as 'session.resume', payload, onLaunch, true);
+      });
+    } catch (err) {
+      onLaunch?.(err);
+      await this.onLaunchFailed(id, type, err);
+    }
   }
 
   private async onLaunchFailed(id: string, type: string, err: unknown): Promise<void> {
@@ -2585,6 +2888,8 @@ export class SessionService {
     if (!r) throw new HttpError(404, 'not_found');
     const view = this.view(r);
     this.o.ui.broadcast(r.user_id, { type: 'session.upsert', session: view, activeVisible: this.o.ui.isActiveVisible(r.user_id, id) });
+    // compute-providers D5: the wake reasons of a managed machine follow its sessions
+    this.managed?.markDirty(r.runner_id);
     // mcp-status-actualization D2a: a session without a process (asleep, closed, crashed) holds no MCP gateway rows
     if (!r.process_alive)
       await deleteSessionGatewayStatuses(this.o.db, r.user_id, id).catch((err: unknown) => this.o.log.warn({ err: (err as Error).message, sessionId: id }, 'mcp gateway statuses cleanup failed'));

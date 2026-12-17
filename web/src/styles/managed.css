@@ -1,0 +1,243 @@
+/* Managed machines, pools, git settings and the terminal tab (change compute-providers). Tokens of tokens.css only. */
+
+/* UI review 1, M4: the state of a machine is not only a colour — asleep is a hollow ring (as a sleeping session), not created — a dashed one */
+.dot.off { background: var(--faint); }
+.tw-st.off { background: var(--faint); }
+.dot.sleep, .tw-st.sleep { width: 9px; height: 9px; box-sizing: border-box; background: transparent; border: 1.5px solid var(--faint); }
+.dot.none, .tw-st.none { width: 9px; height: 9px; box-sizing: border-box; background: transparent; border: 1.5px dashed var(--faint); }
+
+/* a text button that reads as a link («Почему не спит», «Настройки → Git») */
+.linkish { border: 0; background: none; padding: 0; color: var(--info); font: inherit; cursor: pointer; text-align: left; text-decoration: underline; text-underline-offset: 2px; }
+.linkish:hover { color: var(--fg); }
+.linkish:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+
+/* UI review 1, M5: the chip of a managed machine — the name cut with an ellipsis, the state under it */
+.tw-mch.mg { max-width: 100%; min-width: 0; text-align: left; padding-top: 4px; padding-bottom: 4px; }
+.mg-chip { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.mg-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-chip-state { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* what keeps a machine awake: the line «Не спит: … · Почему не спит · [Усыпить машину]» (M3) and the list of reasons */
+.mg-wake { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); min-width: 0; }
+.mg-wake-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.mg-sum { color: var(--fg); overflow-wrap: anywhere; }
+.mg-why { font-size: 12.5px; }
+.mg-acts { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 10px; }
+/* re-review N6: the «·» belongs to the actions and shows only while they share the line with the summary (never left dangling at a line end) */
+@media (min-width: 761px) { .mg-sum + .mg-acts::before { content: "·"; color: var(--faint); } }
+@media (max-width: 760px) { .mg-wake-line > .mg-acts { flex: 1 0 100%; } }
+.mg-reasons { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.mg-reasons li { display: block; padding-left: 12px; position: relative; overflow-wrap: anywhere; }
+.mg-reasons li::before { content: ""; position: absolute; left: 2px; top: .75em; width: 4px; height: 4px; border-radius: 50%; background: var(--warn); }
+/* M1–M2: one clickable row per reason — the words as a link, the detail under them */
+.mg-reason { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; padding: 3px 0; border: 0; background: none; font: inherit; color: inherit; text-align: left; }
+button.mg-reason { cursor: pointer; }
+.mg-r-title { color: var(--info); text-decoration: underline; text-underline-offset: 2px; }
+button.mg-reason:hover .mg-r-title { color: var(--fg); }
+button.mg-reason:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.mg-detail { font-family: var(--f-mono); font-size: 11.5px; color: var(--muted); }
+/* the menu of the machine chip: its touch rules for items (.tw-menu button) do not apply to the reasons and «Почему не спит» */
+.tw-mh .mg-wake { margin-top: 4px; font-size: 12px; max-width: 380px; }
+.tw-mh .mg-wake .mg-sum { color: var(--muted); }
+/* the narrow menu: «Почему не спит» goes under the summary without a separator */
+.tw-mh .mg-acts { flex: 1 0 100%; }
+.tw-mh .mg-sum + .mg-acts::before { content: none; }
+.tw-mh .mg-blocked { display: block; margin-top: 2px; color: var(--muted); }
+.tw-menu .tw-mh .linkish { display: inline; width: auto; min-height: 0; padding: 0; border-radius: 3px; font-size: 12px; color: var(--info); }
+.tw-menu .tw-mh .linkish:hover { background: none; color: var(--fg); }
+.tw-menu .mg-reasons .mg-reason {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%;
+  min-height: 0; padding: 3px 0; border-radius: 4px; font-size: 12px; color: inherit;
+}
+.tw-menu .mg-reasons .mg-reason:hover { background: none; }
+@media (max-width: 760px) {
+  .mg-reasons .mg-reason, .tw-menu .mg-reasons .mg-reason { min-height: 44px; justify-content: center; }
+  .tw-menu .tw-mh .linkish { display: inline-flex; align-items: center; min-height: 32px; }
+}
+.mg-card .mc-head .tag { margin-left: 0; }
+.mg-hint { margin-top: 2px; }
+.mg-cards + .mcards, .mg-cards + .empty-note { margin-top: 8px; }
+/* the providers of the machine in three columns; one line for those the hub brings with the next update */
+.mc-facts.mg-provs { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 16px; }
+.mc-facts.mg-provs .prov-row { grid-column: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding: 0; }
+@media (max-width: 760px) { .mc-facts.mg-provs { grid-template-columns: minmax(0, 1fr); } }
+.mg-prov-auto { color: var(--muted); }
+
+/* the session waits for its machine; re-review N1–N2: these banners wrap on a narrow pane (no ellipsis), «Повторить» goes under the text */
+.mg-waking .spinner { flex: none; }
+.mg-b-hint { display: block; margin-top: 2px; color: var(--muted); }
+@container leaf (max-width: 520px) or (max-height: 520px) {
+  .banner.mg-waking, .banner.mg-wake-failed { flex-wrap: wrap; }
+  .banner.mg-waking .b-text, .banner.mg-wake-failed .b-text { white-space: normal; overflow: visible; text-overflow: clip; flex-basis: 0; }
+  .banner.mg-wake-failed > .btn { flex: 1 0 100%; }
+}
+
+/* re-review N4: a session row keeps its title; the machine is short, cut with an ellipsis, its full name in the tooltip (every machine) */
+.srow .rn { flex: 0 1 auto; max-width: 8ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srow .title { flex: 1 1 60%; }
+
+/* re-review N14: a disabled main action of a managed machine is plainly off, the reason is under it */
+/* design re-review 3: every disabled main action looks the same — neutral, not a faded accent (the composer's «Отправить» included) */
+.btn.primary:disabled { background: var(--raised); border-color: var(--line-strong); color: var(--muted); opacity: 1; filter: none; }
+.mg-blocked { color: var(--muted); }
+
+/* re-review N5: the phone header of a session — the title, and «<машина> · <папка>» under it */
+.mbar .mt .mt-sess .mt-sess-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.mbar .mt .mt-sess .mt-sess-row > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mbar .mt .mt-sess .mt-where { white-space: nowrap; }
+
+/* the stage of a draft on a managed machine */
+.draft-stage { display: flex; align-items: center; gap: 8px; margin: 0 auto 8px; width: min(820px, 100%); padding: 0 20px; color: var(--muted); font-size: 13px; }
+
+/* a disabled card (a paused pool, a disabled machine) is told by its tag and the muted name, not by opacity: its text keeps 4.5:1 */
+.set-body .mcard.disabled { opacity: 1; }
+.set-body .mcard.disabled .mc-name { color: var(--muted); }
+
+/* inline confirmations; a destructive action set apart from the others */
+.mg-confirm { gap: 8px 12px; }
+.mg-push { margin-left: auto; }
+.mg-danger-item { color: var(--bad) !important; }
+
+/* pools of the administrator */
+.pools { margin-top: 28px; }
+.pools .set-head { margin-bottom: 4px; }
+/* M8: the head and the foot of the wizard stay, its body scrolls; the shadow over the foot says there is more */
+.pool-modal { width: 640px; overflow: hidden; }
+.pool-modal > form { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
+.pool-modal .modal-body { scroll-padding-bottom: 24px; padding-bottom: 18px; }
+.pool-modal .modal-foot { box-shadow: 0 -8px 16px -12px rgba(0, 0, 0, .45); position: relative; }
+.pool-set { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px 12px; margin: 0; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.pool-set legend { padding: 0 6px; font-size: 12px; color: var(--muted); font-weight: 600; }
+details.pool-set { display: block; }
+details.pool-set > * + * { margin-top: 12px; }
+.pool-set summary, .pool-more summary { cursor: pointer; font-size: 12px; color: var(--muted); font-weight: 600; padding: 2px 0; }
+.pool-set summary:focus-visible, .pool-more summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.pool-more { display: block; }
+.pool-more > .field { margin-top: 12px; }
+.pool-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.pool-check { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.pool-check-r { font-size: 13px; overflow-wrap: anywhere; }
+.pool-check-r.ok { color: var(--ok); }
+.pool-check-r.bad { color: var(--bad); }
+.pool-env { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
+.pool-env .field-error { grid-column: 1 / -1; }
+.pool-save-rule { color: var(--muted); }
+.input-unit { display: flex; align-items: center; gap: 8px; }
+.input-unit > input { flex: 1 1 auto; min-width: 0; }
+.input-unit > span { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.check-row { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--fg); white-space: nowrap; }
+.check-row .tag { margin-left: 2px; }
+.field > label .tag { margin-left: 6px; }
+.pool-machines { border-top: 1px solid var(--line); padding-top: 8px; }
+/* design re-review 3: one grid for the whole list, every row on its columns (subgrid), so the columns line up from row to row */
+.pm-list {
+  list-style: none; margin: 0; padding: 0; display: grid; column-gap: 12px;
+  grid-template-columns: minmax(10em, 1.6fr) minmax(5em, 1fr) minmax(6em, .9fr) minmax(8em, 1.2fr) auto;
+}
+.pm-row {
+  display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; gap: 4px 12px;
+  align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px;
+}
+.pm-row:last-child { border-bottom: 0; }
+.mg-wide { grid-column: 1 / -1; }
+.pm-owner { overflow-wrap: anywhere; color: var(--fg); }
+.pm-state, .pm-ver, .pm-seen { color: var(--muted); overflow-wrap: anywhere; }
+.pm-disk { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.pm-disk .tag { margin-left: 0; }
+.pm-disk .hint { color: var(--muted); }
+.pm-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+.mg-more { min-width: var(--ctl-h); padding: 0 8px; letter-spacing: 1px; }
+.pm-confirm {
+  grid-column: 1 / -1; display: flex; flex-direction: column; gap: 10px;
+  padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--bad) 45%, var(--line)); border-radius: 10px; background: var(--raised);
+}
+.pm-confirm .pm-q { margin: 0; color: var(--fg); }
+.pm-confirm .field { max-width: 420px; }
+@media (max-width: 760px) {
+  .pool-env { grid-template-columns: minmax(0, 1fr) auto; }
+  .pool-env > input:nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+  /* re-review N13: «⋯» stays top right, the state and the disk under the e-mail; each row its own grid */
+  .pm-list { display: flex; flex-direction: column; }
+  .pm-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "owner acts" "disk disk" "state state" "ver ver" "seen seen" "sleep sleep" "confirm confirm"; }
+  .pm-owner { grid-area: owner; align-self: center; }
+  /* the e-mail keeps its line: «Усыпить машину» goes under the facts, «⋯» stays top right */
+  .pm-actions { display: contents; }
+  .pm-actions > .tw-pop { grid-area: acts; justify-self: end; }
+  .pm-actions > .btn { grid-area: sleep; justify-self: start; }
+  .pm-disk { grid-area: disk; }
+  .pm-state { grid-area: state; }
+  .pm-ver { grid-area: ver; }
+  .pm-seen { grid-area: seen; }
+  .pm-confirm { grid-area: confirm; }
+}
+
+/* «Настройки → Git» */
+.git-token, .git-host-form, .git-home-form { display: flex; flex-direction: column; gap: 12px; max-width: 520px; }
+.git-host-form { padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--side); margin-bottom: 8px; }
+.git-home { margin-top: 28px; }
+/* design re-review 3, N3: «Скопировать» sits inside the box of the address, on the right */
+.git-redirect-row {
+  display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 4px 4px 8px;
+  border-radius: 6px; background: var(--bg); border: 1px solid var(--line);
+}
+.git-redirect-row > .btn { flex-shrink: 0; white-space: nowrap; }
+.git-redirect { display: block; flex: 1 1 auto; min-width: 0; padding: 2px 0; overflow-wrap: anywhere; font-size: 12px; }
+.mc-facts dd.mono { font-family: var(--f-mono); font-size: 12px; }
+
+/* M6: one height, font and radius of the controls on the settings pages, as in dialogs; selects and checkboxes follow the theme */
+.set-body .input:not(textarea), .set-body select.input { min-height: var(--ctl-h); height: var(--ctl-h); padding-top: 0; padding-bottom: 0; font-size: var(--ctl-fs); border-radius: 8px; }
+.set-body textarea.input { font-size: var(--ctl-fs); border-radius: 8px; }
+.set-body .btn { border-radius: 8px; }
+.set-body select.input {
+  appearance: none;
+  padding-right: 34px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-repeat: no-repeat;
+  background-position: calc(100% - 16px) center, calc(100% - 11px) center;
+  background-size: 5px 5px;
+}
+.set-body select.input option { background: var(--surface); color: var(--fg); }
+.set-body input[type="checkbox"], .pool-modal input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; }
+
+/* the terminal tab */
+.term-view { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; background: var(--bg); }
+.term-bar {
+  display: flex; align-items: center; gap: 6px 12px; padding: 6px 12px; min-height: 36px;
+  border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--muted); background: var(--surface);
+}
+.term-bar .btn { flex: none; }
+.term-where { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 120px; }
+.term-where b { color: var(--fg); font-weight: 600; }
+.term-state { display: inline-flex; align-items: center; gap: 6px; flex: none; white-space: nowrap; }
+.term-state.closed { color: var(--muted); }
+/* UI review 1: no black strip — xterm's own background stays transparent over the theme's */
+.term-box { flex: 1 1 auto; min-height: 0; padding: 6px 0 0 8px; overflow: hidden; background: var(--bg); }
+.term-box.ended { opacity: .6; }
+.term-box .xterm { height: 100%; }
+.term-box .xterm, .term-box .xterm-viewport, .term-box .xterm-screen { background-color: transparent !important; }
+.term-box .xterm-viewport { scrollbar-color: var(--line-strong) transparent; }
+/* the phone: the key bar over the keyboard; the name of the machine is in the header already */
+.term-keys { display: flex; gap: 6px; padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); background: var(--surface); overflow-x: auto; flex: none; }
+.term-key {
+  flex: 1 1 0; min-width: 0; min-height: 40px; padding: 0 4px; border: 1px solid var(--line-strong);
+  border-radius: 8px; background: var(--raised); color: var(--fg); font: inherit; font-size: 14px; font-family: var(--f-mono);
+}
+.term-key.on { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.term-key:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.term-tab-state { color: var(--muted); font-weight: 400; font-size: 12px; }
+@media (max-width: 760px) {
+  .term-name, .term-sep { display: none; }
+  .term-bar { flex-wrap: nowrap; height: 44px; min-height: 44px; overflow: hidden; }
+}
+
+/* UI review 1: forced colours keep the marks visible; spinners do not spin for reduced motion (app.css) */
+@media (forced-colors: active) {
+  .tag { border: 1px solid CanvasText; }
+  .dot, .tw-st { forced-color-adjust: none; border: 1px solid CanvasText; }
+}
+
+/* design re-review 3: the line under a «Сейчас» row — the project and the machine give way, the status stays whole */
+.srow .title > .now-sub { display: flex; white-space: pre; }
+.now-sub .ns-cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+.now-sub .ns-m { max-width: 12ch; }
+.now-sub .ns-st { flex: none; }

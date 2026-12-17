@@ -54,7 +54,7 @@ export function toRunnerView(r: RunnerRow, latestAgent: string | null = null): R
 }
 
 /**
- * Machine runners of a user in registration order (k8s runners are not shown in MVP). By default only `active` ones:
+ * Machine runners of a user in registration order (managed runners are not listed until the managed machines are served). By default only `active` ones:
  * the sidebar footer and the new-session form (a pending machine is not connected yet, a disabled one is gone).
  */
 export async function listRunnerViews(db: Db, userId: string, opts: { all?: boolean; latestAgent?: string | null } = {}): Promise<RunnerView[]> {
@@ -120,8 +120,12 @@ export async function addRunner(db: Db, r: { id: string; userId: string; name: s
     .executeTakeFirstOrThrow();
 }
 
-/** Issues a new token (revoking the previous one) and notifies running hubs. Returns the token, shown once. Tests only since multi-user. */
-export async function issueRunnerToken(db: Db, id: string): Promise<string> {
+/**
+ * Issues a new token (revoking the previous one) and notifies running hubs. Returns the token, shown once. Tests only since multi-user. `notify: false`
+ * — the first token of a new runner: it has no connection to close, and a notification that reaches the hub late would close the connection just
+ * opened with this very token (4401 «token revoked»).
+ */
+export async function issueRunnerToken(db: Db, id: string, o: { notify?: boolean } = {}): Promise<string> {
   const token = newSecret();
   const r = await db
     .updateTable('runners')
@@ -129,7 +133,7 @@ export async function issueRunnerToken(db: Db, id: string): Promise<string> {
     .where('id', '=', id)
     .executeTakeFirst();
   if (Number(r.numUpdatedRows) !== 1) throw new Error(`runner not found: ${id}`);
-  await sql`SELECT pg_notify(${TOKEN_CHANNEL}, ${id})`.execute(db);
+  if (o.notify !== false) await sql`SELECT pg_notify(${TOKEN_CHANNEL}, ${id})`.execute(db);
   return token;
 }
 

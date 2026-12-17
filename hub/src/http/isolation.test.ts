@@ -194,7 +194,7 @@ describe('isolation of users (integration)', () => {
     B.sub = await addSubscription(bob, K_SUB_NAME, K_SUB_TOKEN);
     await subscriptionData(bobId, B.session, K_RUNNER, B.sub, 888001);
     // Her machine online: a command of the administrator that reached it would be seen here.
-    kAgent = connectFakeAgent(t.wsBase, await issueRunnerToken(t.tdb.db, K_RUNNER), { hostname: 'HP-Elitebook', homeDir: '/home/ubuntu', vaultRoot: null, os: 'Ubuntu' });
+    kAgent = connectFakeAgent(t.wsBase, await issueRunnerToken(t.tdb.db, K_RUNNER, { notify: false }), { hostname: 'HP-Elitebook', homeDir: '/home/ubuntu', vaultRoot: null, os: 'Ubuntu' });
     await kAgent.next('welcome');
     autoReply(kAgent, type => {
       kCommands.push(type);
@@ -285,7 +285,8 @@ describe('isolation of users (integration)', () => {
     'auth-bob',
   ];
 
-  type Case = { url: string; body?: unknown; list?: true };
+  /** `admin` — an administrator's route (compute-providers): a user gets 403, the administrator the usual rules. */
+  type Case = { url: string; body?: unknown; list?: true; admin?: true };
   /** Every route: the request aimed at the objects `o` of another user (`victim` — his id). */
   const ROUTES = (o: Objects = A, victim = ivanId): Record<string, Case> => ({
     'GET /healthz': { url: '/healthz', list: true },
@@ -383,6 +384,7 @@ describe('isolation of users (integration)', () => {
     'GET /api/runners/:runnerId/fs/html': { url: `/api/runners/${o.runner}/fs/html?path=${encodeURIComponent('/home/ubuntu/report.html')}` },
     'GET /api/runners/:runnerId/fs/download': { url: `/api/runners/${o.runner}/fs/download?path=${encodeURIComponent('/home/ubuntu/notes.md')}` },
     'GET /api/runners/:runnerId/fs/stat': { url: `/api/runners/${o.runner}/fs/stat?path=${encodeURIComponent('/home/ubuntu/notes.md')}` },
+    'PUT /api/runners/:runnerId/fs/file': { url: `/api/runners/${o.runner}/fs/file?path=${encodeURIComponent('/home/ubuntu/notes.md')}`, body: { text: 'overwritten' } },
     'PATCH /api/runners/:id': { url: `/api/runners/${o.runner}`, body: { name: 'x' } },
     'POST /api/runners/:id/enroll-code': { url: `/api/runners/${o.runner}/enroll-code`, body: {} },
     'POST /api/runners/:id/disable': { url: `/api/runners/${o.runner}/disable`, body: {} },
@@ -461,6 +463,28 @@ describe('isolation of users (integration)', () => {
     'POST /api/runners/:id/providers/:provider/login': { url: `/api/runners/${o.runner}/providers/codex/login`, body: {} },
     'DELETE /api/runners/:id/providers/:provider/login/:loginId': { url: `/api/runners/${o.runner}/providers/codex/login/x` },
     'POST /api/runners/:id/providers/:provider/logout': { url: `/api/runners/${o.runner}/providers/codex/logout`, body: {} },
+    // compute-providers: pools and providers are the administrator's; the machine of another user (or an ordinary one) → 404
+    'GET /api/managed/providers': { url: '/api/managed/providers', list: true, admin: true },
+    'GET /api/managed/pools': { url: '/api/managed/pools', list: true, admin: true },
+    'POST /api/managed/pools': { url: '/api/managed/pools', body: {}, admin: true },
+    'POST /api/managed/pools/check': { url: '/api/managed/pools/check', body: {}, admin: true },
+    'PATCH /api/managed/pools/:id': { url: `/api/managed/pools/${randomUUID()}`, body: { name: 'x' }, admin: true },
+    'DELETE /api/managed/pools/:id': { url: `/api/managed/pools/${randomUUID()}`, admin: true },
+    'GET /api/managed/pools/:id/machines': { url: `/api/managed/pools/${randomUUID()}/machines`, admin: true },
+    'POST /api/managed/machines/:id/sleep': { url: `/api/managed/machines/${o.runner}/sleep`, body: { force: true } },
+    'DELETE /api/managed/machines/:id': { url: `/api/managed/machines/${o.runner}?force=true`, admin: true },
+    // git: the hosts are listed for everybody and changed by the administrator; the credentials and the home repository are the user's own
+    'GET /api/git/hosts': { url: '/api/git/hosts', list: true },
+    'POST /api/git/hosts': { url: '/api/git/hosts', body: {}, admin: true },
+    'PATCH /api/git/hosts/:id': { url: `/api/git/hosts/${randomUUID()}`, body: { scopes: 'x' }, admin: true },
+    'DELETE /api/git/hosts/:id': { url: `/api/git/hosts/${randomUUID()}`, admin: true },
+    'GET /api/git/credentials': { url: '/api/git/credentials', list: true },
+    'PUT /api/git/credentials/:hostId': { url: `/api/git/credentials/${randomUUID()}`, body: { username: 'x', token: 'y' } },
+    'DELETE /api/git/credentials/:hostId': { url: `/api/git/credentials/${randomUUID()}` },
+    'GET /git/oauth/start': { url: `/git/oauth/start?hostId=${randomUUID()}` },
+    'GET /git/oauth/callback': { url: '/git/oauth/callback?code=x&state=y' },
+    'GET /api/preferences/home-repo': { url: '/api/preferences/home-repo', list: true },
+    'PUT /api/preferences/home-repo': { url: '/api/preferences/home-repo', body: { remote: null }, list: true },
   });
 
   /**
@@ -484,7 +508,11 @@ describe('isolation of users (integration)', () => {
       });
       for (const s of leakOf) if (r.body.includes(s)) leaks.push(`${key}: ${s}`);
       if (r.statusCode >= 500) wrongStatus.push(`${key}: ${r.statusCode}`);
-      const adminScreen = admin && key.includes(' /api/admin/');
+      if (c.admin && !admin) {
+        if (r.statusCode !== 403) wrongStatus.push(`${key}: ${r.statusCode} (403 expected)`);
+        continue;
+      }
+      const adminScreen = admin && (key.includes(' /api/admin/') || (c.admin === true && c.list === true));
       // An object of the other user answers like a missing one (404); admin routes 403 for a user; never 2xx.
       if (!c.list && !adminScreen && r.statusCode < 400) wrongStatus.push(`${key}: ${r.statusCode}`);
       if (!c.list && /:id|:requestId|:sha256/.test(key) && !key.startsWith('POST /api/admin') && !key.startsWith('DELETE /api/admin') && r.statusCode !== 404)

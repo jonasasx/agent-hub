@@ -11,7 +11,7 @@ import { t as tNow, useT } from '../../i18n';
 import { IconChev } from '../toolwindows/icons';
 import { clock } from '../subscriptions/model';
 import { LimitRing, type RingTone } from './LimitRing';
-import { effectivePct, fmtPct, isReset, windowLevel } from './limitsModel';
+import { effectivePct, fmtPct, isReset, orderedWindows, windowLevel } from './limitsModel';
 import { windowText } from './limitTexts';
 import { useHubNow, useLimitRows } from './parts';
 
@@ -92,7 +92,7 @@ export function SubscriptionsWindow() {
       {rows.map(({ sub }) => {
         const lim = limits?.limits.find(l => l.subscriptionId === sub.id);
         const expanded = open.includes(sub.id);
-        const wins = (lim?.state === 'ok' ? lim.windows : []).filter(w => effectivePct(w) != null);
+        const wins = orderedWindows(lim?.state === 'ok' ? lim.windows : []).filter(w => effectivePct(w) != null);
         const ring = !expanded && wins.length ? <LimitRing {...ringOf(wins, date, now)} /> : null;
         return (
           <div key={sub.id} className={`tw-sub${expanded ? '' : ' col'}`}>

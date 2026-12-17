@@ -13,6 +13,7 @@ import { clearAttachments, readyRefs, sent as attachmentsSent, setNote, settleOp
 import { dropDraft, newDraft, patchDraft, useDrafts } from '../newSession/draftStore';
 import type { UiSocket } from '../../api/uiSocket';
 import { projectKey, useStore, type ChatLog, type PendingResume } from '../../store';
+import { noteWakeAnswer } from '../managed/waking';
 import * as L from '../layout/layout';
 import { useFiles } from '../files/filesStore';
 import { parseSnapshot, readWindow, toIso, toMs, writeWindow } from './windowState';
@@ -149,7 +150,7 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let loading = false;
 let openedWhileLoading: string[] = [];
 /** File tabs opened while the layout loads: they go through `openFileTab` (never through the session fetch). */
-let filesOpenedWhileLoading: Array<{ runnerId: string; path: string; opts: { pin?: boolean; sessionId?: string } }> = [];
+let filesOpenedWhileLoading: Array<{ runnerId: string; path: string; opts: { sessionId?: string } }> = [];
 /** Generation of loadWorkspace calls: only the result of the latest call is applied. */
 let loadGen = 0;
 /** Window clock (ms) of the last change in this window — `clientTs` of the PUT, so a late PUT cannot win (D10). */
@@ -339,7 +340,7 @@ function clearUnread(sid: string) {
 }
 
 /**
- * A file tab that left the window (closed, evicted, replaced) takes its pin and its session with it; a draft tab — its
+ * A file tab that left the window (closed, evicted) takes its session with it; a draft tab — its
  * text, attachments and launch choices.
  */
 function forgetLostLocalTabs(before: L.Workspace, after: L.Workspace) {
@@ -348,7 +349,6 @@ function forgetLostLocalTabs(before: L.Workspace, after: L.Workspace) {
   for (const t of L.allTabs(before)) {
     if (kept.has(t)) continue;
     if (L.isFileTab(t)) {
-      files.unpin(t);
       files.rememberSession(t, undefined);
     } else if (L.isDraftTab(t)) {
       forgetDraft(t);
@@ -641,12 +641,11 @@ export function activateTab(pid: string, sid: string) {
 }
 
 /**
- * A file as a tab of the active pane (spec file-explorer «Файловые вкладки»): a single click opens a preview that
- * replaces the previous preview, a double click (or `pin`) keeps the tab; a file open already is activated, not
- * duplicated. `sessionId` is the session whose folder the file was opened from (the hub reads by its folder).
+ * A file as a tab of the active pane (spec file-explorer «Файловые вкладки», change file-tabs-no-preview): every file
+ * gets its own tab next to the others, nothing is replaced; a file open already is activated, not duplicated. `sessionId` is the session whose folder the file was opened from (the hub reads by its folder).
  */
 /** `beside` — the pane of a chat the file is opened from: the file goes to another pane when there is one. */
-export function openFileTab(runnerId: string, path: string, opts: { pin?: boolean; sessionId?: string; beside?: string } = {}): void {
+export function openFileTab(runnerId: string, path: string, opts: { sessionId?: string; beside?: string } = {}): void {
   const id = L.fileTabId(runnerId, path);
   const files = useFiles.getState();
   if (loading) {
@@ -658,26 +657,29 @@ export function openFileTab(runnerId: string, path: string, opts: { pin?: boolea
   const pane = Object.values(ws0.panes).find(p => p.tabs.includes(id));
   if (pane) {
     if (opts.sessionId) files.rememberSession(id, opts.sessionId);
-    if (opts.pin) files.pin(id);
     activateTab(pane.id, id);
     return;
   }
-  // a new preview takes the place of the previous one
   let ws = ws0;
-  if (!opts.pin) {
-    const pinned = new Set(files.pinned);
-    for (const t of L.allTabs(ws0)) if (L.isFileTab(t) && !pinned.has(t)) ws = L.closeTab(ws, t);
-  }
   if (opts.beside && ws.panes[opts.beside]) ws = L.focusPane(ws, L.paneBeside(ws, opts.beside));
   set({ modal: null });
   commitWithTab(L.openSession(ws, id), id, { inChat: true });
   if (opts.sessionId) files.rememberSession(id, opts.sessionId);
-  if (opts.pin) files.pin(id);
 }
 
-/** Keeps a preview file tab (double click on the tab or on the file). */
-export function pinFileTab(id: string): void {
-  useFiles.getState().pin(id);
+/**
+ * The terminal of a managed machine as a tab (spec machine-terminal «Терминал управляемой машины»): `cwd` — the folder of a session («Терминал
+ * в папке сессии»), none — the home directory. A terminal open already is activated, not duplicated.
+ */
+export function openTerminalTab(machineId: string, cwd?: string | null): void {
+  const id = L.termTabId(machineId, cwd);
+  const pane = Object.values(get().ws.panes).find(p => p.tabs.includes(id));
+  if (pane) {
+    activateTab(pane.id, id);
+    return;
+  }
+  set({ modal: null });
+  commitWithTab(L.openSession(get().ws, id), id, { inChat: true });
 }
 
 export function focusPane(pid: string) {
@@ -1008,6 +1010,7 @@ export async function sendMessage(sid: string, text: string, force = false, clie
   const afterEventId = get().logs[sid]?.events.at(-1)?.id ?? null;
   try {
     const r = await api.sendMessage(sid, t, clientUuid, force, attachments);
+    noteWakeAnswer(sid, r);
     delete unsentUuid[sid];
     set({ drafts: { ...get().drafts, [sid]: '' }, pendingResume: { ...get().pendingResume, [sid]: undefined } });
     attachmentsSent(sid, sid, clientUuid, t, afterEventId);
@@ -1063,6 +1066,7 @@ export async function verifyPending(sid: string, clientUuid: string): Promise<vo
 export async function wake(sid: string, force = false): Promise<void> {
   try {
     const r = await api.wake(sid, force);
+    noteWakeAnswer(sid, r);
     set({ pendingResume: { ...get().pendingResume, [sid]: undefined } });
     applySession(r?.session);
   } catch (err) {
@@ -1194,12 +1198,15 @@ export function openFork(sid: string, sourceId: string, right: boolean): void {
   openSession(sid);
 }
 
-export type CreateResult = { ok: true; session: SessionView } | { ok: false; field: 'cwd' | 'runner' | 'form' | 'subscription'; message: string; retry?: boolean };
+/** `starting` — compute-providers D4: the managed machine is starting (202 `machine_starting`), the draft repeats the launch when it is up. */
+export type CreateResult = { ok: true; session: SessionView } | { ok: false; field: 'cwd' | 'runner' | 'form' | 'subscription' | 'starting'; message: string; retry?: boolean };
 
 /** `draftId` — the draft tab the session is launched from: the session tab takes its place (and the draft is forgotten). */
 export async function createSession(body: CreateSessionRequest & { attachments?: AttachmentRef[] }, runnerName: string, draftId?: string): Promise<CreateResult> {
   try {
     const s = await api.createSession(body);
+    // 202 machine_starting carries the error shape, not a session
+    if ((s as unknown as { error?: unknown }).error === 'machine_starting') return { ok: false, field: 'starting', message: '' };
     get().upsertSessions([s]);
     if (draftId && L.allTabs(get().ws).includes(draftId)) {
       set({ modal: null });
@@ -1214,6 +1221,14 @@ export async function createSession(body: CreateSessionRequest & { attachments?:
     if (err instanceof ApiError && err.code === 'bad_path') return { ok: false, field: 'cwd', message: err.serverMessage ?? t('workspace.actions.badPath') };
     if (err instanceof ApiError && err.code === 'cwd_not_found') return { ok: false, field: 'cwd', message: err.serverMessage ?? t('workspace.actions.cwdNotFound', { runner: runnerName }) };
     if (err instanceof ApiError && err.code === 'runner_offline') return { ok: false, field: 'runner', message: t('workspace.actions.runnerIsOffline', { runner: runnerName }) };
+    // compute-providers D13: the pool does not start machines, the user lost the access, no subscription, the clone of the project failed
+    if (err instanceof ApiError && err.code === 'machine_starting') return { ok: false, field: 'starting', message: '' };
+    if (err instanceof ApiError && (err.code === 'pool_unavailable' || err.code === 'managed_access_denied'))
+      return { ok: false, field: 'runner', message: err.serverMessage ?? t(err.code === 'pool_unavailable' ? 'hub.managed.poolUnavailable' : 'hub.managed.accessDenied') };
+    if (err instanceof ApiError && err.code === 'subscription_required') return { ok: false, field: 'form', message: err.serverMessage ?? t('hub.managed.subscriptionRequired') };
+    if (err instanceof ApiError && err.code === 'workspace_prepare_failed') return { ok: false, field: 'cwd', message: err.serverMessage ?? t('hub.managed.workspacePrepareFailed'), retry: true };
+    // the machine did not start (a provider error, no hello in time): the reason of the hub, «Повторить» starts it again
+    if (err instanceof ApiError && err.code === 'machine_failed') return { ok: false, field: 'runner', message: errorText(err, t('workspace.actions.hubNoAnswerRetry')), retry: true };
     if (err instanceof ApiError && err.code === 'agent_outdated') return { ok: false, field: 'form', message: t('workspace.actions.agentOutdated', { runner: runnerName }) };
     // claude-subscriptions: retired in another window meanwhile — the list is reloaded, the text goes under the field
     if (err instanceof ApiError && err.code === 'subscription_unavailable') {
@@ -1300,6 +1315,12 @@ export function handleServerMessage(m: UiServerMessage) {
     case 'runner.status':
       get().upsertRunner(m.runner);
       return;
+    case 'managed.machine': {
+      // compute-providers D5: the phase and the wake reasons of a managed machine; a draft waiting for it relaunches by this
+      const r = get().runners.find(x => x.id === m.runnerId);
+      if (r) get().upsertRunner({ ...r, managed: m.machine, online: m.machine.phase === 'running' ? r.online : false });
+      return;
+    }
     case 'runner.enroll':
       // change `multi-user` M4: the enrollment window follows the stages; the machine joins the panel when active
       set({ enroll: { ...get().enroll, [m.runnerId]: { stage: m.stage, runner: m.runner } } });

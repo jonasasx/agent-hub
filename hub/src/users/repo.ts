@@ -7,6 +7,7 @@ import type { Db } from '../db/db.js';
 import { hashSecret } from '../auth/secrets.js';
 import type { AuthUser } from '../auth/sessions.js';
 import type { OidcIdentity } from '../auth/oidc.js';
+import { storeGroups } from '../auth/groups.js';
 
 /**
  * Requirement: Роли и первичный администратор — every address of OIDC_ALLOWED_EMAILS becomes (or stays) an `admin`
@@ -157,7 +158,33 @@ export type Admission =
  * (case-insensitive) and provider — the user is created with role `user` and the invite used, in one transaction;
  * anything else is refused before a user exists. One function for the browser and the desktop app.
  */
-export async function admit(db: Db, provider: TwoProvider, identity: OidcIdentity, inviteCode: string | null, now = new Date()): Promise<Admission> {
+export async function admit(db: Db, provider: TwoProvider, identity: OidcIdentity, inviteCode: string | null, now = new Date(), log?: GroupsLog): Promise<Admission> {
+  const a = await admitOnce(db, provider, identity, inviteCode, now);
+  // compute-providers D10: every sign-in replaces the groups of the user (both providers alike); unknown groups (userinfo failed) keep the stored ones
+  if (a.ok) await groupsOfSignIn(db, a.user.id, identity, now, log);
+  return a;
+}
+
+/** The logger of the sign-in for a warning about the groups. */
+export type GroupsLog = { warn: (obj: object, msg: string) => void };
+
+/** Kept groups older than this with userinfo still failing: a warning (review 2) — the access rests on old data. */
+export const STALE_GROUPS_MS = 7 * 24 * 60 * 60_000;
+
+/** The groups of a sign-in are stored; unknown ones (userinfo failed) keep the stored groups, with a warning once they are older than 7 days. */
+async function groupsOfSignIn(db: Db, userId: string, identity: OidcIdentity, now: Date, log: GroupsLog | undefined): Promise<void> {
+  if (!identity.groupsUnknown) {
+    await storeGroups(db, userId, identity.groups, now);
+    return;
+  }
+  const u = await db.selectFrom('users').select('groups_at').where('id', '=', userId).executeTakeFirst();
+  const at = u?.groups_at ?? null;
+  if (!at || now.getTime() - at.getTime() > STALE_GROUPS_MS) {
+    log?.warn({ userId, groupsAt: at ? at.toISOString() : null }, 'userinfo failed again: the stored groups of the user are older than 7 days');
+  }
+}
+
+async function admitOnce(db: Db, provider: TwoProvider, identity: OidcIdentity, inviteCode: string | null, now: Date): Promise<Admission> {
   const email = identity.email?.toLowerCase() ?? null;
   if (!email || !identity.emailVerified) return { ok: false, reason: 'unverified' };
   const cols = ['id', 'email', 'role', 'name', 'provider', 'status', 'subject'] as const;
@@ -235,14 +262,18 @@ export type SingleAdmission = { ok: true; user: AuthUser; created: boolean; sign
  * data stay); an `oidc` user of the address with another sub is refused (`mismatch`); an active invite of the address
  * creates the user (`invite`); `SIGNUP_MODE=open` creates one without an invite (`signup`); anything else is refused.
  */
-export async function admitSingle(db: Db, identity: OidcIdentity, mode: 'invite' | 'open', now = new Date()): Promise<SingleAdmission> {
+export async function admitSingle(db: Db, identity: OidcIdentity, mode: 'invite' | 'open', now = new Date(), log?: GroupsLog): Promise<SingleAdmission> {
+  let a: SingleAdmission;
   try {
-    return await admitSingleOnce(db, identity, mode, now);
+    a = await admitSingleOnce(db, identity, mode, now);
   } catch (err) {
     // The first login raced another callback of the same user (browser and desktop): the other one created the row
     if ((err as { code?: string }).code !== '23505') throw err;
-    return admitSingleOnce(db, identity, mode, now);
+    a = await admitSingleOnce(db, identity, mode, now);
   }
+  // compute-providers D10: every sign-in replaces the groups of the user; unknown groups (userinfo failed) keep the stored ones
+  if (a.ok) await groupsOfSignIn(db, a.user.id, identity, now, log);
+  return a;
 }
 
 async function admitSingleOnce(db: Db, identity: OidcIdentity, mode: 'invite' | 'open', now: Date): Promise<SingleAdmission> {
@@ -311,7 +342,7 @@ export async function listAdminUsers(db: Db, online: (runnerId: string) => boole
   const users = await db
     .selectFrom('users as u')
     .leftJoin('invites as i', 'i.user_id', 'u.id')
-    .select(['u.id', 'u.email', 'u.name', 'u.provider', 'u.source', 'u.role', 'u.status', 'u.last_login_at', 'u.created_at', 'i.created_at as invited_at'])
+    .select(['u.id', 'u.email', 'u.name', 'u.provider', 'u.source', 'u.role', 'u.status', 'u.last_login_at', 'u.created_at', 'u.groups', 'i.created_at as invited_at'])
     .orderBy('u.created_at')
     .execute();
   // Only ids and owners of machines: the online flag of the gateway, nothing else leaves this function. Only `active`
@@ -331,6 +362,7 @@ export async function listAdminUsers(db: Db, online: (runnerId: string) => boole
       lastLoginAt: u.last_login_at?.toISOString() ?? null,
       createdAt: u.created_at.toISOString(),
       machines: { total: own.length, online: own.filter(r => online(r.id)).length },
+      groups: u.groups,
     };
   });
 }

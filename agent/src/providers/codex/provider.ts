@@ -11,6 +11,7 @@ import {
   PEERS_PROTOCOL,
   PEERS_SERVER_NAME,
   PROJECT_TOOLS_PROTOCOL,
+  MANAGED_PROTOCOL,
   protocolAtLeast,
   SPAWN_PROTOCOL,
   type AgentMessage,
@@ -458,12 +459,14 @@ export class CodexProvider implements SessionProvider, EffortControl, McpPanel, 
       const peersOn = !!this.d.peers && protocolAtLeast(this.d.hubProtocol?.() ?? null, PEERS_PROTOCOL);
       const spawnOn = peersOn && this.spawnOn();
       const projectsOn = peersOn && this.projectsOn();
+      const homeRepoOn = peersOn && protocolAtLeast(this.d.hubProtocol?.() ?? null, MANAGED_PROTOCOL);
       // A machine with registry mode enabled gets registry definitions in thread/start.
       const machineId = this.d.machineId?.();
       s.peers = peersOn
         ? peersToolDefs(s.id, this.d.peers!, {
             spawn: spawnOn,
             projects: projectsOn,
+            homeRepo: homeRepoOn,
             ...(registryMode && this.d.mcpDraft && machineId ? { mcpDraft: this.d.mcpDraft, machineId } : {}),
           })
         : [];

@@ -58,7 +58,6 @@ export default {
   'workspace.panes.subagentTitle': 'Субагент · {title}',
   'workspace.panes.subagentLoading': 'Субагент…',
   'workspace.panes.loading': 'Загрузка…',
-  'workspace.panes.previewHint': 'предпросмотр, двойной клик закрепит',
   'workspace.panes.subagentOf': 'субагент сессии «{title}»',
   'workspace.panes.removeTab': 'Убрать из вкладок: {title}',
   'workspace.panes.tabList': 'Вкладки панели',

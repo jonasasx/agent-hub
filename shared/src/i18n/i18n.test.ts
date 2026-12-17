@@ -1,3 +1,5 @@
+import { readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { createT, englishMessages, LOCALES, loadMessages, matchLocale, parseAcceptLanguage, placeholders, type Dict } from './index.js';
 
@@ -52,6 +54,20 @@ describe('dictionaries (Requirement: Набор языков)', () => {
     const dict = await loadMessages(locale);
     expect(Object.keys(dict).sort()).toEqual(enKeys);
     for (const key of enKeys) expect({ key, p: placeholders(dict[key]!) }).toEqual({ key, p: placeholders(englishMessages[key]!) });
+  });
+
+  it.each(LOCALES.map(l => l.id))('%s: no key is defined in two namespace modules (a later module would hide the earlier text)', async locale => {
+    const dir = fileURLToPath(new URL(`./messages/${locale}/`, import.meta.url));
+    const seen = new Map<string, string>();
+    const twice: string[] = [];
+    for (const file of readdirSync(dir).filter(f => f.endsWith('.ts') && f !== 'index.ts')) {
+      const mod = (await import(`./messages/${locale}/${file.replace(/\.ts$/, '.js')}`)) as { default: Dict };
+      for (const key of Object.keys(mod.default)) {
+        if (seen.has(key)) twice.push(`${key}: ${seen.get(key)} and ${file}`);
+        else seen.set(key, file);
+      }
+    }
+    expect(twice).toEqual([]);
   });
 
   it('every plural message has the forms its language needs', async () => {

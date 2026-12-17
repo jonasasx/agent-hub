@@ -58,7 +58,6 @@ export default {
   'workspace.panes.subagentTitle': 'เอเจนต์ย่อย · {title}',
   'workspace.panes.subagentLoading': 'เอเจนต์ย่อย…',
   'workspace.panes.loading': 'กำลังโหลด…',
-  'workspace.panes.previewHint': 'ตัวอย่าง ดับเบิลคลิกเพื่อเก็บไว้',
   'workspace.panes.subagentOf': 'เอเจนต์ย่อยของเซสชัน “{title}”',
   'workspace.panes.removeTab': 'เอาออกจากแท็บ: {title}',
   'workspace.panes.tabList': 'แท็บของพาเนล',

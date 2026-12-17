@@ -27,7 +27,18 @@ const runner = (over: Partial<RunnerView>): RunnerView => ({
 const sidebar: SidebarResponse = {
   now: [],
   projects: [],
-  runners: [runner({}), runner({ id: 'hp', name: 'HP', online: false }), runner({ id: 'vm', name: 'ВМ .3', os: 'Ubuntu 24.04' }), runner({ id: 'k', name: 'K8s', kind: 'k8s' })],
+  runners: [
+    runner({}),
+    runner({ id: 'hp', name: 'HP', online: false }),
+    runner({ id: 'vm', name: 'ВМ .3', os: 'Ubuntu 24.04' }),
+    runner({
+      id: 'k',
+      name: 'Managed',
+      kind: 'managed',
+      online: false,
+      managed: { poolId: 'p', phase: 'absent', reasons: [], sleepsAt: null, updateTo: null, failure: null, diskDeleteAfter: null },
+    }),
+  ],
 };
 
 class FakeSocket {
@@ -90,11 +101,12 @@ describe('App', () => {
     await waitFor(() => expect(assign).toHaveBeenCalledWith('/auth/login?return=%2Fs%2F42%3Fx%3D1'));
   });
 
-  it('signed in: left panel with empty sections and the three machines (k8s hidden)', async () => {
+  it('signed in: left panel with empty sections, the three machines and the row of the managed pool', async () => {
     mockFetch(signedIn);
     render(<App />);
     expect(await screen.findByRole('list', { name: 'Машины' })).toBeInTheDocument();
-    expect(screen.getAllByRole('listitem').map(i => i.textContent)).toEqual(['X1', 'HP · не в сети', 'ВМ .3']);
+    // the managed row: the name and, on a second line, the state (UI review 1 of compute-providers, M5)
+    expect(screen.getAllByRole('listitem').map(i => i.textContent)).toEqual(['X1', 'HP · не в сети', 'ВМ .3', 'ManagedБудет создана при первой сессии']);
     expect(screen.getByText('Нет активных сессий')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: /Сейчас/ })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: /^Проекты/ })).toBeInTheDocument();

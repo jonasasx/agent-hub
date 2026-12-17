@@ -119,6 +119,23 @@ export const fmt = {
   dayMonth: (value: Date | number) => fmt.date(value, { day: '2-digit', month: '2-digit' }),
   /** Date and time in the language's medium form. */
   dateTime: (value: Date | number) => fmt.date(value, { dateStyle: 'medium', timeStyle: 'short' }),
+  /**
+   * One date of the screens of managed machines and git (UI review 1 of compute-providers): today — `19:48`, this year — `11 дек, 19:48`,
+   * otherwise `10 янв 2027`; the month is short in the language of the interface, Russian without the abbreviation dot and «г.».
+   */
+  when: (value: Date | number | string, now: Date = new Date()): string => {
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return '—';
+    if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) return fmt.time(d);
+    const options: Intl.DateTimeFormatOptions =
+      d.getFullYear() === now.getFullYear() ? { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' } : { day: '2-digit', month: 'short', year: 'numeric' };
+    const parts = cached('date', options, l => new Intl.DateTimeFormat(l, options)).formatToParts(d);
+    if (currentLocale() !== 'ru') return parts.map(p => p.value).join('');
+    return parts
+      .map(p => (p.type === 'month' ? p.value.replace(/\.$/, '') : p.type === 'literal' ? p.value.replace(/\s*г\.$/, '') : p.value))
+      .join('')
+      .trim();
+  },
   number: (value: number, options: Intl.NumberFormatOptions = {}) => cached('number', options, l => new Intl.NumberFormat(l, options)).format(value),
   relative: (value: number, unit: Intl.RelativeTimeFormatUnit, options: Intl.RelativeTimeFormatOptions = { numeric: 'auto' }) =>
     cached('relative', options, l => new Intl.RelativeTimeFormat(l, options)).format(value, unit),

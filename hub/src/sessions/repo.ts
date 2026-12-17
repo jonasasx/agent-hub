@@ -116,6 +116,7 @@ export function sleepInputOf(r: SessionRow): SleepInput {
     permissionSince: r.permission_since,
     lastActivityAt: activity ? new Date(activity) : null,
     workingChildren: Number(r.children_working ?? 0),
+    scheduledWork: (r.scheduled_work?.length ?? 0) > 0,
   };
 }
 
@@ -177,6 +178,7 @@ export function toSessionView(r: SessionRow, hubDefaults: TimeoutDefaults, proje
     lastExternalWriteAt: iso(r.last_external_write_at),
     externalActive: external,
     externalSince: external ? iso(r.external_since ?? r.external_seen_at) : null,
+    scheduledWork: r.process_alive ? (r.scheduled_work?.length ?? 0) : 0,
     // the running ones count only while the session is alive (S3: else they are «прерван»)
     subagents: {
       total: Number(r.subagents_total ?? 0),

@@ -58,7 +58,6 @@ export default {
   'workspace.panes.subagentTitle': 'Subagent · {title}',
   'workspace.panes.subagentLoading': 'Subagent…',
   'workspace.panes.loading': 'Wird geladen…',
-  'workspace.panes.previewHint': 'Vorschau, Doppelklick zum Behalten',
   'workspace.panes.subagentOf': 'Subagent der Sitzung „{title}“',
   'workspace.panes.removeTab': 'Aus den Tabs entfernen: {title}',
   'workspace.panes.tabList': 'Tabs des Bereichs',

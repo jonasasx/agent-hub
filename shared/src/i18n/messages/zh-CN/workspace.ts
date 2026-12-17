@@ -58,7 +58,6 @@ export default {
   'workspace.panes.subagentTitle': '子代理 · {title}',
   'workspace.panes.subagentLoading': '子代理…',
   'workspace.panes.loading': '加载中…',
-  'workspace.panes.previewHint': '预览，双击可保留',
   'workspace.panes.subagentOf': '会话「{title}」的子代理',
   'workspace.panes.removeTab': '从标签中移除：{title}',
   'workspace.panes.tabList': '窗格标签',
