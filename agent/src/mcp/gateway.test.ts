@@ -2533,3 +2533,80 @@ describe('defaultRequestTimeoutMs', () => {
     for (const bad of ['0', '3601', '-5', 'abc', '', '1.5']) expect(defaultRequestTimeoutMs({ AGENT_MCP_REQUEST_TIMEOUT_SEC: bad })).toBe(120_000);
   });
 });
+
+// managed-open-access 3.4 (spec mcp-gateway «Запросы сервера к клиенту»): a stdio server that asks its client for the roots before it answers a call
+describe('requests of a stdio server to its client', () => {
+  let gateway: McpGateway | undefined;
+  afterEach(async () => {
+    await gateway?.stop();
+    gateway = undefined;
+  });
+
+  it('the gateway answers roots/list (no roots) and ping, and says «not supported» to the rest, so the call is not stalled', async () => {
+    const script = `
+      const out = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n');
+      const answers = {};
+      let call = null;
+      const finish = () => { if (call && answers[77] && answers[78] && answers[79]) out({ id: call, result: { roots: answers[77].result, ping: answers[78].result, sampling: answers[79].error } }); };
+      let buf = '';
+      process.stdin.on('data', d => {
+        buf += d;
+        let i;
+        while ((i = buf.indexOf('\\n')) >= 0) {
+          const line = buf.slice(0, i); buf = buf.slice(i + 1);
+          if (!line.trim()) continue;
+          const m = JSON.parse(line);
+          if (m.method === 'tools/call') { call = m.id; out({ id: 77, method: 'roots/list' }); out({ id: 78, method: 'ping' }); out({ id: 79, method: 'sampling/createMessage', params: {} }); }
+          else if (m.id !== undefined && m.method === undefined) { answers[m.id] = m; finish(); }
+        }
+      });
+    `;
+    gateway = new McpGateway(createLogger({ level: 'error', write: () => undefined }), () => undefined, {
+      maxProcesses: 8,
+      maxSessions: 64,
+      maxPending: 256,
+      maxPerServerSessions: 4,
+      idleMs: 1000,
+      backoffBaseMs: 10,
+      backoffMaxMs: 30,
+      backoffWindowMs: 100,
+      maxRestarts: 5,
+      healthyResetMs: 100,
+      requestTimeoutMs: 3000,
+    });
+    await gateway.start();
+    const serverId = randomUUID();
+    gateway.setRegistry({
+      protocol: '1.13',
+      revision: 1,
+      generatedAt: 1,
+      registryEnabled: true,
+      servers: [
+        {
+          id: serverId,
+          name: 'asks-roots',
+          enabled: true,
+          transport: 'stdio',
+          mode: 'machine-shared',
+          command: process.execPath,
+          args: ['-e', script],
+          machineScope: { allMachines: true, machineIds: [] },
+          projectIds: [],
+          revision: 1,
+          secrets: [],
+        },
+      ],
+    });
+    const sessionId = randomUUID();
+    const bearer = gateway.authorize(serverId, sessionId);
+    const started = Date.now();
+    const response = await fetch(`${gateway.url}?server=${serverId}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${bearer}`, 'x-agent-session': sessionId, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'browser_navigate', arguments: {} } }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ jsonrpc: '2.0', id: 5, result: { roots: { roots: [] }, ping: {}, sampling: { code: -32601, message: 'Method not found' } } });
+    expect(Date.now() - started).toBeLessThan(2500);
+  });
+});

@@ -1002,10 +1002,21 @@ export class McpGateway {
           p.response.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': p.session });
           p.response.end(JSON.stringify(msg));
         } else if (msg.method === 'notifications/tools/list_changed') for (const stream of e.streams.values()) stream.write(`event: message\ndata: ${JSON.stringify(msg)}\n\n`);
+        else if (typeof msg.method === 'string' && msg.id !== undefined) this.answerServerRequest(e, msg.id, msg.method);
       } catch {
         /* malformed server stdout is ignored and never logged */
       }
     }
+  }
+  /**
+   * A request of the server to its client (managed-open-access D7): the gateway has no client behind the pipe of a process, a request that nobody answers
+   * stalls the server (Playwright MCP asks `roots/list` before the first browser call and waits 60 s, the first call of every session was cut off). The gateway
+   * answers for the client: no roots, `ping` is alive, anything else (sampling, elicitation) is not supported.
+   */
+  private answerServerRequest(e: ProcessEntry, id: string | number, method: string): void {
+    const reply = method === 'roots/list' ? { result: { roots: [] } } : method === 'ping' ? { result: {} } : { error: { code: -32601, message: 'Method not found' } };
+    if (!e.child.stdin?.writable) return;
+    e.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, ...reply })}\n`);
   }
   private logRpcError(e: ProcessEntry, method: string | undefined, error: unknown): void {
     const { code, message } = (typeof error === 'object' && error ? error : {}) as { code?: unknown; message?: unknown };
